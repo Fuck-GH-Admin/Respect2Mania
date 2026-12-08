@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Respect2Mania
+Comment=Convert installed DJMAX skins to osu!mania
+Exec=Respect2Mania
+Icon=respect2mania
+Terminal=false
+Categories=Game;Utility;

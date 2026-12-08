@@ -1,0 +1,67 @@
+"""Preview DJMAX RESPECT V components and export osu!mania skins."""
+
+import argparse
+from pathlib import Path
+import sys
+
+from catalog import CATEGORIES, load_catalog
+from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, Converter, write_skin
+from steam import manual_installation, steam_installation
+
+DEFAULT_NAME = "DJMAX Mania"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game", type=Path, help="DJMAX game, aa resource, or Steam installation directory")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--list", action="store_true", help="List available skin components")
+    actions.add_argument("--output", type=Path, help="Export directly to an .osk file")
+    actions.add_argument("--self-test", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--name", default=DEFAULT_NAME, help="Displayed name of the exported skin")
+    parser.add_argument("--modes", nargs="+", type=int, choices=MODES, default=MODES)
+    for category, default in DEFAULTS.items():
+        parser.add_argument(f"--{category}", default=default, help=f"Component name or 'none' (default: {default})")
+    for slot in DECORATION_SLOTS:
+        parser.add_argument(f"--{slot}", default=FOLLOW_GEAR, help="Gear name, 'none', or 'follow'")
+    args = parser.parse_args()
+
+    try:
+        if args.self_test:
+            from smoke import run_smoke
+            return run_smoke(args.self_test)
+        if not (args.list or args.output):
+            from studio import run
+            return run(args.game)
+
+        install = manual_installation(args.game) if args.game else steam_installation()
+        if install is None:
+            raise ValueError("Steam 清单里没有找到 DJMAX。可用 --game 指定游戏或 Steam 目录。")
+        if args.list:
+            print(f"DJMAX · {install.game_directory}")
+            for category, assets in load_catalog(install.aa).items():
+                print(f"{CATEGORIES[category]} ({len(assets)})")
+                for asset in assets:
+                    print(f"  {asset.name}")
+            return 0
+        converter = Converter(install.aa)
+        try:
+            selection = {name: getattr(args, name) for name in CATEGORIES
+                         if getattr(args, name).casefold() != "none"}
+            for slot in DECORATION_SLOTS:
+                value = getattr(args, slot)
+                selection[slot] = None if value.casefold() == "none" else value
+            skin = converter.prepare(selection, args.modes, lambda message: print(message, file=sys.stderr))
+            print(write_skin(skin, args.output, args.name))
+            for warning in skin.warnings:
+                print(warning, file=sys.stderr)
+        finally:
+            converter.close()
+    except (OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

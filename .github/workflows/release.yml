@@ -1,0 +1,115 @@
+name: Build and release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux
+            asset: Respect2Mania-linux-x86_64.AppImage
+          - runner: windows-latest
+            platform: windows
+            asset: Respect2Mania-windows-x86_64.exe
+    name: Build ${{ matrix.platform }} x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          architecture: x64
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            packaging/requirements.txt
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 xvfb xauth
+      - name: Install Python dependencies
+        run: python -m pip install -r packaging/requirements.txt
+      - name: Run source tests
+        run: python -m unittest discover -s tests -v
+      - name: Collect license notices
+        run: python packaging/prepare_notices.py
+      - name: Build Windows EXE
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name Respect2Mania --icon packaging/respect2mania.png --collect-data UnityPy --hidden-import UnityPy.resources --add-data "build/notices:licenses" --specpath build app.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item dist/Respect2Mania.exe dist/Respect2Mania-windows-x86_64.exe
+          python packaging/verify_windows_manifest.py dist/Respect2Mania-windows-x86_64.exe
+      - name: Build Linux AppImage
+        if: matrix.platform == 'linux'
+        run: |
+          python -m PyInstaller --noconfirm --clean --noupx --onedir --name Respect2Mania --collect-data UnityPy --hidden-import UnityPy.resources --add-data "build/notices:licenses" --specpath build app.py
+          bash packaging/linux-appimage.sh
+      - name: Test Windows release binary
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $app = Start-Process -FilePath "dist/Respect2Mania-windows-x86_64.exe" -ArgumentList "--self-test", "build/smoke/windows.json" -PassThru
+          if (!$app.WaitForExit(60000)) { $app.Kill(); throw "Windows smoke test timed out" }
+          if (Test-Path build/smoke/windows.json) { Get-Content build/smoke/windows.json }
+          if ($app.ExitCode -ne 0 -or !(Test-Path build/smoke/windows.json)) { throw "Windows smoke test failed" }
+      - name: Test Linux release binary
+        if: matrix.platform == 'linux'
+        run: |
+          timeout 60s xvfb-run -a dist/Respect2Mania-linux-x86_64.AppImage --appimage-extract-and-run --self-test build/smoke/linux.json
+          cat build/smoke/linux.json
+      - name: Keep build verification report
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: verification-${{ matrix.platform }}
+          path: build/smoke/*.json
+          if-no-files-found: ignore
+      - name: Upload release binary
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish verified binaries
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Respect2Mania $GITHUB_REF_NAME" \
+            --notes-file packaging/release-notes.md \
+            dist/Respect2Mania-windows-x86_64.exe dist/Respect2Mania-linux-x86_64.AppImage
