@@ -4,8 +4,8 @@ import json
 from io import BytesIO
 from zipfile import ZipFile
 
-from PIL import Image
 from PySide6.QtWidgets import QApplication
+from UnityPy.enums import BuildTarget, TextureFormat
 from UnityPy.helpers.Tpk import get_typetree
 
 from converter import Lane, Skin, populate, write_archive
@@ -18,7 +18,16 @@ def run_smoke(report):
         app = QApplication(["Respect2Mania"])
         if 1 not in get_typetree().ClassInformation:
             raise RuntimeError("Missing Unity type information")
-        sprite = Image.new("RGBA", (10, 10), (180, 100, 45, 255))
+        # Loading the sprite export package also exercises its dependency loader.
+        from UnityPy.export import SpriteHelper, Texture2DConverter
+        if not callable(SpriteHelper.get_image_from_sprite):
+            raise RuntimeError("Missing Unity sprite decoder")
+        sprite = Texture2DConverter.parse_image_data(bytes((180, 100, 45, 255))*16, 4, 4,
+                    TextureFormat.RGBA32, (6000, 3, 28, 1), BuildTarget.StandaloneWindows64)
+        compressed = Texture2DConverter.parse_image_data(b"\x40" + bytes(15), 4, 4, TextureFormat.BC7,
+                         (6000, 3, 28, 1), BuildTarget.StandaloneWindows64)
+        if sprite.getpixel((0, 0)) != (180, 100, 45, 255) or compressed.size != (4, 4):
+            raise RuntimeError("Unity texture decoding produced unexpected data")
         lane = Lane(sprite, sprite, sprite, sprite)
         skin = Skin(notes={4: [lane]*4})
         populate(skin, (4,))
@@ -36,7 +45,8 @@ def run_smoke(report):
                 raise RuntimeError("The packaged application did not produce a valid skin archive")
         stage.close()
         report.write_text(json.dumps({"result": "pass", "platform": app.platformName(),
-                                      "checks": ["Unity type database", "Qt preview", "OSK writer"]}),
+                                      "checks": ["Unity type database", "Unity sprite and BC7 loading",
+                                                 "Qt preview", "OSK writer"]}),
                           encoding="utf-8")
         return 0
     except Exception as error:

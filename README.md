@@ -33,6 +33,6 @@ python -m scripts.verify_installed_skins --report test-results/installed-skins.j
 
 ## 构建
 
-[GitHub Actions 工作流](.github/workflows/release.yml) 在各自的平台上构建及验证单文件发行包。Windows 步骤会检查 PE 清单中的 asInvoker 和 uiAccess=false。v 开头的版本标签会在两个平台构建均通过后发布。
+[GitHub Actions 工作流](.github/workflows/release.yml) 在各自的平台上构建及验证单文件发行包。Windows 步骤会检查 PE 清单中的 asInvoker 和 uiAccess=false。v 开头的版本标签会在两个平台均通过后生成发布草稿。用打包后的程序读过实际安装并核对下载文件后，再发布草稿。
 
 本地复现构建可安装 packaging/requirements.txt，然后运行工作流中的同平台命令。发行包内含 [第三方声明](packaging/THIRD_PARTY.md) 和依赖提供的许可证。

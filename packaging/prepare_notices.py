@@ -16,7 +16,7 @@ roots.append("pyinstaller")
 visited = set()
 while roots:
     name = roots.pop().casefold().replace("_", "-")
-    if name in visited:
+    if name in visited or name in ("fmod-toolkit", "pyfmodex"):
         continue
     visited.add(name)
     package = packages.get(name)
