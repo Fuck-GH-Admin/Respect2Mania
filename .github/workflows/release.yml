@@ -57,14 +57,14 @@ jobs:
         shell: pwsh
         run: |
           $root = (Get-Location).Path
-          python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name Respect2Mania --icon "$root/packaging/respect2mania.png" --collect-data UnityPy --hidden-import UnityPy.resources --exclude-module fmod_toolkit --exclude-module pyfmodex --add-data "$root/build/notices:licenses" --specpath build app.py
+          python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name Respect2Mania --icon "$root/packaging/respect2mania.png" --collect-data UnityPy --collect-data archspec --hidden-import UnityPy.resources --exclude-module fmod_toolkit --exclude-module pyfmodex --add-data "$root/build/notices:licenses" --specpath build app.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item dist/Respect2Mania.exe dist/Respect2Mania-windows-x86_64.exe
           python packaging/verify_windows_manifest.py dist/Respect2Mania-windows-x86_64.exe
       - name: Build Linux AppImage
         if: matrix.platform == 'linux'
         run: |
-          python -m PyInstaller --noconfirm --clean --noupx --onedir --name Respect2Mania --collect-data UnityPy --hidden-import UnityPy.resources --exclude-module fmod_toolkit --exclude-module pyfmodex --add-data "$PWD/build/notices:licenses" --specpath build app.py
+          python -m PyInstaller --noconfirm --clean --noupx --onedir --name Respect2Mania --collect-data UnityPy --collect-data archspec --hidden-import UnityPy.resources --exclude-module fmod_toolkit --exclude-module pyfmodex --add-data "$PWD/build/notices:licenses" --specpath build app.py
           bash packaging/linux-appimage.sh
       - name: Test Windows release binary
         if: matrix.platform == 'windows'
@@ -81,7 +81,11 @@ jobs:
         run: |
           mkdir -p build/smoke
           if ! QT_DEBUG_PLUGINS=1 timeout 60s xvfb-run -a dist/Respect2Mania-linux-x86_64.AppImage --appimage-extract-and-run --self-test build/smoke/linux.json > build/smoke/linux.log 2>&1; then
-            rg -n 'Cannot load|not found|cannot open|failed to start' build/smoke/linux.log || tail -80 build/smoke/linux.log
+            if [ -f build/smoke/linux.json ]; then
+              cat build/smoke/linux.json
+            else
+              grep -En 'Cannot load|not found|cannot open|failed to start' build/smoke/linux.log || tail -80 build/smoke/linux.log
+            fi
             exit 1
           fi
           cat build/smoke/linux.json
