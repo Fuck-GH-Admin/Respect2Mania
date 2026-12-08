@@ -80,7 +80,12 @@ class PreviewStage(QWidget):
         tail = ImageOps.flip(tile.tail)
         head_height = width * tile.head.height / tile.head.width
         tail_height = width * tail.height / tail.width
-        self.sprite(painter, tile.body, QRectF(x, y, width, length), stretch=True)
+        if tile.head.height >= .7 * tile.head.width and tail.height >= .7 * tail.width:
+            body_top = y + min(tail_height/2, length/3)
+            body_length = length - (body_top-y) - min(head_height/2, length/3)
+        else:
+            body_top, body_length = y, length
+        self.sprite(painter, tile.body, QRectF(x, body_top, width, body_length), stretch=True)
         self.sprite(painter, tail, QRectF(x, y, width, tail_height), stretch=True)
         self.images.pop(id(tail), None)
         self.sprite(painter, tile.head, QRectF(x, y + length - head_height, width, head_height), stretch=True)

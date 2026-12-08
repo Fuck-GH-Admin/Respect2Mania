@@ -51,14 +51,15 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name Respect2Mania --icon packaging/respect2mania.png --collect-data UnityPy --hidden-import UnityPy.resources --add-data "build/notices:licenses" --specpath build app.py
+          $root = (Get-Location).Path
+          python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name Respect2Mania --icon "$root/packaging/respect2mania.png" --collect-data UnityPy --hidden-import UnityPy.resources --add-data "$root/build/notices:licenses" --specpath build app.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item dist/Respect2Mania.exe dist/Respect2Mania-windows-x86_64.exe
           python packaging/verify_windows_manifest.py dist/Respect2Mania-windows-x86_64.exe
       - name: Build Linux AppImage
         if: matrix.platform == 'linux'
         run: |
-          python -m PyInstaller --noconfirm --clean --noupx --onedir --name Respect2Mania --collect-data UnityPy --hidden-import UnityPy.resources --add-data "build/notices:licenses" --specpath build app.py
+          python -m PyInstaller --noconfirm --clean --noupx --onedir --name Respect2Mania --collect-data UnityPy --hidden-import UnityPy.resources --add-data "$PWD/build/notices:licenses" --specpath build app.py
           bash packaging/linux-appimage.sh
       - name: Test Windows release binary
         if: matrix.platform == 'windows'
