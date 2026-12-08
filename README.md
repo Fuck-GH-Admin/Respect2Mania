@@ -14,10 +14,10 @@
 ## 选择和导出
 
 1. 左侧搜索并挑选音符、Gear、判定和 Coolbomb。
-2. 右侧为左侧、右侧和底部各选一款 Gear，或使用「跟随 Gear」。中间可以切换预览键数。
+2. 左侧、右侧和底部饰件默认跟随 Gear 一起切换。在右侧开启「取消绑定饰件」可分别选择。中间可以切换预览键数。
 3. 勾选要导出的键数，给皮肤命名并导出 OSK。osu! 会按目标客户端的判定规则游玩。
 
-底部会尽可能将原始二维动画转换成受 osu!mania 支持的底部动画帧。左右插槽在客户端显示静态图，转换得到的侧边动画帧保存在 OSK 内的 respect2mania/left 和 respect2mania/right。Unity 的 2D 定位、变换和透明度曲线用于烘焙饰件。材质、粒子、运行时效果和特定游玩事件的触发由目标客户端决定。 [osu!mania 皮肤格式](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage)
+底部动画按原始宽高比预览和导出。使用默认按键图的键数会等比缩小底部饰件，给默认按键留出空间。左右插槽在客户端显示静态图，转换得到的侧边动画帧保存在 OSK 内的 respect2mania/left 和 respect2mania/right。Unity 的 2D 定位、变换和透明度曲线用于烘焙饰件。材质、粒子、运行时效果和特定游玩事件的触发由目标客户端决定。 [osu!mania 皮肤格式](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage)
 
 ## 从源码运行和验证
 

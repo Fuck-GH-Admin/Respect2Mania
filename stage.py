@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 from PIL import ImageOps
 
-from converter import FOOTER_HEIGHT
+from converter import COLUMN_WIDTHS
 
 INK = QColor("#93a1bb")
 ACCENT = QColor("#7eedcc")
@@ -126,6 +126,15 @@ class PreviewStage(QWidget):
         left = (outer.width() - play_width) / 2
         top, bottom = 35, outer.bottom() - 26
         hit = top + (bottom - top) * .82
+        footer = self.decoration("bottom")
+        if footer:
+            prefix = skin.rows.get(mode, {}).get("StageBottom")
+            exported = skin.images.get(f"{prefix}.png") or skin.images.get(f"{prefix}-0.png")
+            fraction = exported.width / (COLUMN_WIDTHS[mode] * mode) if exported else 1
+            width = play_width * fraction
+            height = width * footer.height / footer.width
+            footer_rect = QRectF(left + (play_width-width)/2, bottom-height, width, height)
+            hit = min(hit, footer_rect.top() - 42)
         field = QRectF(left, top, play_width, bottom - top)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(7, 10, 19, 108))
@@ -151,8 +160,8 @@ class PreviewStage(QWidget):
                 # Use the same width transform for taps, hold markers and body.
                 width = lane_width - 8
                 if index == 1:
-                    y = top + (hit-top)*.43
                     caps = width * (tile.head.height / tile.head.width + tile.tail.height / tile.tail.width)
+                    y = max(top + (hit-top)*.28, min(top + (hit-top)*.43, hit - (caps+24)/.89))
                     length = min((hit-y)*.89, max((hit-top)*.34, caps+24))
                     self.hold(painter, tile, x+4, y, width, length)
                 else:
@@ -173,9 +182,8 @@ class PreviewStage(QWidget):
         painter.drawLine(QPointF(left, hit), QPointF(left+play_width, hit))
         if gear and gear.line is not None:
             self.sprite(painter, gear.line, QRectF(left, hit-8, play_width, 16))
-        if footer := self.decoration("bottom"):
-            height = (bottom-top) * (FOOTER_HEIGHT*1.6/480)
-            self.sprite(painter, footer, QRectF(left, bottom-height, play_width, height), stretch=True)
+        if footer:
+            self.sprite(painter, footer, footer_rect)
         if skin.judgements:
             image = skin.judgements.get("300g", next(iter(skin.judgements.values())))
             self.sprite(painter, image, QRectF(left, top+20, play_width, 47))

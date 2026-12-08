@@ -3,6 +3,7 @@
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from io import BytesIO
+from math import ceil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_STORED, ZipFile
@@ -18,7 +19,8 @@ from catalog import CATEGORIES, load_catalog
 MODES = (4, 5, 6, 8)
 DECORATION_SLOTS = {"left": "左侧", "right": "右侧", "bottom": "底部"}
 FOLLOW_GEAR = "follow"
-FOOTER_HEIGHT = 29
+COLUMN_WIDTHS = {4: 46, 5: 42, 6: 38, 8: 32}
+LEGACY_SCALE = 1.6
 DEFAULTS = {
     "note": "NoteTradition",
     "gear": "GearBus",
@@ -438,7 +440,7 @@ def populate(skin, modes):
                 for i, frame in enumerate(effect.frames):
                     put(skin, f"respect2mania/{slot}/{i:03}", frame)
     for mode in modes:
-        width = {4: 46, 5: 42, 6: 38, 8: 32}[mode]
+        width = COLUMN_WIDTHS[mode]
         row = {
             "ColumnStart": str(320 - width * mode // 2),
             "ColumnWidth": ",".join([str(width)] * mode),
@@ -448,13 +450,39 @@ def populate(skin, modes):
             "NoteFlipWhenUpsideDownT": "1",
             "KeysUnderNotes": "1",
         }
+        keys = skin.gear.keys[mode] if skin.gear else ()
+        key_padding = 0
+        if bottom := skin.decorations.get("bottom"):
+            frame = bottom.frames[0]
+            # osu! scales both the legacy column widths and StageBottom from 480p.
+            scale = width * mode / frame.width
+            if not keys or any(idle is None and active is None for idle, active in keys):
+                # The client positions fallback keys itself, so keep their lower overlay shallow.
+                scale = min(scale, 29 / frame.height)
+            size = (max(1, round(frame.width * scale)), max(1, round(frame.height * scale)))
+            prefix = f"mania-stage-bottom-{mode}k"
+            for i, frame in enumerate(bottom.frames):
+                name = prefix if len(bottom.frames) == 1 else f"{prefix}-{i}"
+                put(skin, name, frame.resize(size, Image.Resampling.LANCZOS))
+            row["StageBottom"] = prefix
+            # StageBottom overlays the stage. Keep the printed keys and hit line above it.
+            key_padding = ceil(size[1] * LEGACY_SCALE)
+            key_height = max((image.height for pair in keys for image in pair if image is not None), default=0)
+            hit_position = 480 - ceil((key_padding + key_height) / LEGACY_SCALE) - 8
+            row["HitPosition"] = str(max(240, min(405, hit_position)))
         if skin.gear:
             if skin.gear.line is not None and skin.gear.line.getbbox():
                 row["StageHint"] = put(skin, "mania-stage-hint", skin.gear.line)
             missing_keys = 0
-            for index, (idle, active) in enumerate(skin.gear.keys[mode]):
+            for index, (idle, active) in enumerate(keys):
                 row[f"Colour{index + 1}"] = ",".join(map(str, (*skin.gear.color, 255)))
                 if idle is not None or active is not None:
+                    if key_padding:
+                        border = (0, 0, 0, key_padding)
+                        if idle is not None:
+                            idle = ImageOps.expand(idle, border)
+                        if active is not None:
+                            active = ImageOps.expand(active, border)
                     row[f"KeyImage{index}"] = put(skin, f"gear-{mode}k-key{index}", idle or transparent())
                     if active is not None:
                         row[f"KeyImage{index}D"] = put(skin, f"gear-{mode}k-key{index}d", active)
@@ -472,16 +500,6 @@ def populate(skin, modes):
         for slot in ("left", "right"):
             if slot in skin.decorations:
                 row[f"Stage{slot.title()}"] = f"mania-stage-{slot}"
-        if bottom := skin.decorations.get("bottom"):
-            # Stable and lazer both scale the bottom by 1.6 at 480p.
-            size = (round(width * mode / 1.6), FOOTER_HEIGHT)
-            prefix = f"mania-stage-bottom-{mode}k"
-            if len(bottom.frames) == 1:
-                put(skin, prefix, bottom.frames[0].resize(size, Image.Resampling.LANCZOS))
-            else:
-                for i, frame in enumerate(bottom.frames):
-                    put(skin, f"{prefix}-{i}", frame.resize(size, Image.Resampling.LANCZOS))
-            row["StageBottom"] = prefix
         skin.rows[mode] = row
 
     if not skin.images:

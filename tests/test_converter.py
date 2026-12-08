@@ -5,7 +5,7 @@ from zipfile import ZipFile
 
 from PIL import Image, ImageDraw
 
-from converter import Effect, Lane, Skin, hold_images, populate, write_archive
+from converter import Effect, Gear, Lane, Skin, hold_images, populate, write_archive
 from decorations import Curve
 
 
@@ -40,10 +40,12 @@ class NotesTest(unittest.TestCase):
     def test_independent_decoration_slots_export(self):
         tap = Image.new("RGBA", (16, 16), "red")
         changed = Image.new("RGBA", (16, 16), "green")
+        footer = Image.new("RGBA", (160, 64), "blue")
         lane = Lane(tap, tap, tap, tap)
-        skin = Skin(notes={4: [lane]*4, 5: [lane]*5}, decorations={
+        gear = Gear({4: [(tap, changed)]*4, 5: [(tap, changed)]*5}, None, (0, 0, 0))
+        skin = Skin(notes={4: [lane]*4, 5: [lane]*5}, gear=gear, decorations={
             "left": Effect([tap, changed], 20),
-            "bottom": Effect([changed, tap], 20),
+            "bottom": Effect([footer, footer], 20),
         })
         populate(skin, (4, 5))
         sink = BytesIO()
@@ -57,6 +59,19 @@ class NotesTest(unittest.TestCase):
             self.assertIn("mania-stage-bottom-5k-1.png", names)
             self.assertNotIn("mania-stage-right.png", names)
             self.assertEqual(skin.rows[5]["StageBottom"], "mania-stage-bottom-5k")
+            with Image.open(BytesIO(archive.read("mania-stage-bottom-5k-1.png"))) as frame:
+                self.assertEqual(frame.size, (210, 84))
+            with Image.open(BytesIO(archive.read("gear-5k-key0.png"))) as key:
+                self.assertEqual(key.getbbox(), (0, 0, 16, 16))
+                self.assertGreaterEqual(key.height - 16, 84 * 1.6)
+            self.assertLess(int(skin.rows[5]["HitPosition"]), 480 - 84)
+
+    def test_default_keys_leave_space_without_distorting_footer(self):
+        footer = Image.new("RGBA", (160, 64), "blue")
+        skin = Skin(decorations={"bottom": Effect([footer], 20)})
+        populate(skin, (5,))
+        self.assertEqual(skin.images["mania-stage-bottom-5k.png"].size, (72, 29))
+        self.assertEqual(skin.rows[5]["HitPosition"], "405")
 
 
 class AnimationTest(unittest.TestCase):

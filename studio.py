@@ -253,6 +253,14 @@ class Studio(QMainWindow):
             row.addWidget(value)
             column.addLayout(row)
         column.addWidget(line())
+        self.unbind_decorations = QPushButton("取消绑定饰件")
+        self.unbind_decorations.setCheckable(True)
+        self.unbind_decorations.setToolTip("开启后可分别选择左侧、右侧和底部饰件。")
+        column.addWidget(self.unbind_decorations)
+        self.decoration_options = QWidget()
+        decoration_rows = QVBoxLayout(self.decoration_options)
+        decoration_rows.setContentsMargins(0, 0, 0, 0)
+        decoration_rows.setSpacing(6)
         self.decorations = {}
         for key, title in DECORATION_SLOTS.items():
             row = QHBoxLayout()
@@ -263,7 +271,10 @@ class Studio(QMainWindow):
             choose.currentIndexChanged.connect(self.queue_preview)
             self.decorations[key] = choose
             row.addWidget(choose, 1)
-            column.addLayout(row)
+            decoration_rows.addLayout(row)
+        column.addWidget(self.decoration_options)
+        self.decoration_options.hide()
+        self.unbind_decorations.toggled.connect(self.toggle_decoration_binding)
         column.addWidget(line())
         column.addWidget(label("皮肤名称", "caption"))
         self.skin_name = QLineEdit(DEFAULT_NAME)
@@ -389,11 +400,17 @@ class Studio(QMainWindow):
         self.stage.update()
         self.queue_preview()
 
+    def toggle_decoration_binding(self, unbound):
+        self.decoration_options.setVisible(unbound)
+        self.queue_preview()
+
     def options(self):
         selection = {key: value for key, value in self.selection.items() if value}
-        for slot, choice in self.decorations.items():
-            value = choice.currentData()
-            selection[slot] = selection.get("gear") if value == FOLLOW_GEAR else value
+        if self.unbind_decorations.isChecked():
+            for slot, choice in self.decorations.items():
+                value = choice.currentData()
+                if value != FOLLOW_GEAR:
+                    selection[slot] = value
         return selection, tuple(mode for mode, button in self.export_modes.items() if button.isChecked())
 
     def queue_preview(self):
@@ -516,7 +533,8 @@ class Studio(QMainWindow):
         self.scan.setEnabled(self.job is None)
         self.browse.setEnabled(self.job is None)
         for widget in (*self.tabs.values(), self.search, self.library, *self.preview_buttons.values(),
-                       self.skin_name, *self.export_modes.values(), *self.decorations.values()):
+                       self.skin_name, *self.export_modes.values(), self.unbind_decorations,
+                       *self.decorations.values()):
             widget.setEnabled(ready and not blocked)
         self.export.setEnabled(ready and self.job is None and bool(any(selection.values()) and modes))
         self.effect.setEnabled(ready and not self.stage.pending and self.stage.skin is not None
