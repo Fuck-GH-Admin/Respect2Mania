@@ -6,6 +6,7 @@ import sys
 
 from catalog import CATEGORIES, load_catalog
 from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, Converter, write_skin
+from project import VERSION
 from sounds import SOUND_CATEGORIES, load_sounds
 from steam import manual_installation, steam_installation
 
@@ -14,6 +15,7 @@ DEFAULT_NAME = "DJMAX Mania"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=f"Respect2Mania v{VERSION}")
     parser.add_argument("--game", type=Path, help="DJMAX game, aa resource, or Steam installation directory")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--list", action="store_true", help="List available skin components")

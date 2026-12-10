@@ -36,6 +36,13 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             packaging/requirements.txt
+      - name: Check application version against tag
+        if: github.ref_type == 'tag'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: >-
+          python -c "import os; from project import VERSION; tag = os.environ['RELEASE_TAG'];
+          raise SystemExit(0 if tag == 'v' + VERSION else f'Tag {tag} does not match application version {VERSION}')"
       - name: Install Linux build dependencies
         if: matrix.platform == 'linux'
         run: |

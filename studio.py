@@ -20,6 +20,7 @@ from combo import COMBO_POSITION_RANGE
 from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, Converter, Skin, write_skin
 from fever import FEVER_POSITION_RANGE
 from mania_preview import SPEED_RANGE, SPEED_STEP, TITLE as PRACTICE_TITLE, practice_chart, scroll_time, write_practice_chart
+from project import ISSUES_URL, REPOSITORY_URL, VERSION
 from sounds import SOUND_CATEGORIES, SoundPlayer, load_sounds
 from source_preview import JUDGEMENT_POSITION_RANGE, SIDE_NOTE_GREEN, WHITE, SourcePresentation
 from stage import HudPlacement, PreviewStage
@@ -233,7 +234,23 @@ class Studio(QMainWindow):
         layout.addLayout(workspace, 1)
         self.status = label("正在读取 Steam 配置…", "caption")
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        footer = QHBoxLayout()
+        footer.setSpacing(12)
+        footer.addWidget(self.status, 1)
+        version = label(f"Respect2Mania v{VERSION}", "caption")
+        version.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        footer.addWidget(version)
+        links = QLabel(
+            f'<a style="color:#9cc2ef" href="{REPOSITORY_URL}">GitHub</a>&nbsp; · &nbsp;'
+            f'<a style="color:#9cc2ef" href="{ISSUES_URL}">反馈问题</a>'
+        )
+        links.setObjectName("caption")
+        links.setTextFormat(Qt.TextFormat.RichText)
+        links.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                      | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        links.setOpenExternalLinks(True)
+        footer.addWidget(links)
+        layout.addLayout(footer)
         self.find_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
         self.find_shortcut.activated.connect(self.search.setFocus)
 
@@ -1351,6 +1368,7 @@ class Studio(QMainWindow):
 def run(path=None):
     app = QApplication([])
     app.setApplicationName("DJMAX Skin Studio")
+    app.setApplicationVersion(VERSION)
     app.setStyle("Fusion")
     font = QFont()
     font.setFamilies(["Noto Sans CJK SC", "Microsoft YaHei UI", "Segoe UI", "sans-serif"])

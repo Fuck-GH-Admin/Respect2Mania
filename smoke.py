@@ -12,6 +12,7 @@ from UnityPy.enums import BuildTarget, TextureFormat
 from UnityPy.helpers.Tpk import get_typetree
 
 from converter import OSU_COMBO_POSITION, OSU_COMBO_PREFIX, Lane, Skin, populate, write_archive
+from project import VERSION
 from stage import PreviewStage
 
 
@@ -66,7 +67,7 @@ def run_smoke(report):
             if f"ComboPosition: {OSU_COMBO_POSITION}" not in ini or f"ComboPrefix: {OSU_COMBO_PREFIX}" not in ini:
                 raise RuntimeError("The skin archive is missing osu! combo configuration")
         stage.close()
-        report.write_text(json.dumps({"result": "pass", "platform": app.platformName(),
+        report.write_text(json.dumps({"result": "pass", "version": VERSION, "platform": app.platformName(),
                                       "checks": ["Unity type database", "Unity sprite and BC7 loading",
                                                  "audio decoder", "WebM/VP8 decoder", "MP4/H.264 decoder",
                                                  "Qt preview", "OSK writer", "osu! combo font"]}),

@@ -6,12 +6,14 @@
 
 ## 下载与运行
 
-在 [GitHub Releases](https://github.com/Fuck-GH-Admin/Respect2Mania/releases) 下载适合你的版本。
+在 [GitHub Releases](https://github.com/Fuck-GH-Admin/Respect2Mania/releases/latest) 下载最新稳定版本。
 
 - **Windows x64** 双击 Respect2Mania-windows-x86_64.exe。应用以当前用户身份运行。
 - **Linux x86_64** 给 Respect2Mania-linux-x86_64.AppImage 添加执行权限后运行。没有 FUSE 时，可在终端追加参数 --appimage-extract-and-run。
 
 程序通过 Steam 的 libraryfolders.vdf 与 appmanifest_960170.acf 定位游戏。Windows 从 Steam 注册表项找客户端，Linux 检查常见原生、Flatpak 和 Snap 位置，也支持额外磁盘上的 Steam 库。可直接选择游戏目录、aa 目录或 Steam 安装目录。
+
+窗口右下角可查看和复制版本号，也可打开仓库或反馈问题。提交问题时可附上版本号、操作系统和复现步骤。 [GitHub Issues](https://github.com/Fuck-GH-Admin/Respect2Mania/issues)
 
 ## 选择和导出
 
