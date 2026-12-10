@@ -1,14 +1,18 @@
 """Read and audition the original sound presets in an installed DJMAX game."""
 
 import re
+from array import array
 from dataclasses import dataclass
+from queue import Empty, SimpleQueue
 from struct import error as StructError
+from time import monotonic_ns
 
 import lz4.block
 import miniaudio
 from UnityPy import Environment
 
 from bundle import Archive
+from mania_preview import SAMPLE_RATE, practice_audio
 
 
 SOUND_CATEGORIES = {"fever_sound": "Fever 音效", "clear_sound": "Clear 音效"}
@@ -108,6 +112,79 @@ class SoundPlayer:
             self.device = device
         self.device.stop()
         self.device.start(stream)
+
+    def close(self):
+        if self.device is not None:
+            self.device.close()
+            self.device = None
+
+
+class PracticeAudio:
+    """Play the reference chart and sample its time from the audio callback."""
+
+    def __init__(self, chart):
+        self.track, self.sample = practice_audio(chart)
+        self.hits = SimpleQueue()
+        self.device = None
+        self.started_at = 0
+        self.output = None
+        self.last_time = 0.0
+
+    def start(self):
+        self.started_at = monotonic_ns()
+        try:
+            self.device = miniaudio.PlaybackDevice(nchannels=1, sample_rate=SAMPLE_RATE, buffersize_msec=20,
+                                                  app_name="Respect2Mania")
+            if self.device.backend.casefold() == "null":
+                self.close()
+                self.started_at = monotonic_ns()
+                return False
+            stream = self.stream()
+            next(stream)
+            self.device.start(stream)
+        except (miniaudio.MiniaudioError, OSError):
+            self.close()
+            self.started_at = monotonic_ns()
+            return False
+        return True
+
+    def time(self):
+        now = monotonic_ns()
+        if self.device is None:
+            time = (now-self.started_at)/1_000_000
+        elif self.output is not None:
+            offset, size, timestamp = self.output
+            # The device requests a complete block before it can be heard.
+            block_ms = size*1000/SAMPLE_RATE
+            time = offset*1000/SAMPLE_RATE + min(block_ms, (now-timestamp)/1_000_000) - block_ms
+        else:
+            time = 0
+        self.last_time = max(self.last_time, time)
+        return self.last_time
+
+    def hit(self):
+        if self.device is not None:
+            self.hits.put(0)
+
+    def stream(self):
+        offset = 0
+        active = []
+        frames = yield b""
+        while True:
+            self.output = offset, frames, monotonic_ns()
+            block = self.track[offset:offset+frames]
+            block.extend(array("h", (0,))*(frames-len(block)))
+            try:
+                while True:
+                    active.append(self.hits.get_nowait())
+            except Empty:
+                pass
+            for position in active:
+                for index, value in enumerate(self.sample[position:position+frames]):
+                    block[index] = max(-32768, min(32767, block[index]+int(value*.55)))
+            active = [position+frames for position in active if position+frames < len(self.sample)]
+            offset += frames
+            frames = yield block
 
     def close(self):
         if self.device is not None:

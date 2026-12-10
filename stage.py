@@ -13,14 +13,17 @@ from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 from background import BackgroundVideo
 from converter import (COLUMN_WIDTHS, LEGACY_SCALE, LEGACY_STAGE_FPS, LEGACY_STAGE_HEIGHT, MANIA_MARKER_FPS,
-                       OSU_COMBO_POSITION, SIDE_TRACKS, stage_frame_count)
+                       MANIA_HOLD_BODY_FRAME_MS, OSU_COMBO_POSITION, OSU_LIGHTING_SPAN, SIDE_TRACKS, PackedStageFrame,
+                       stage_frame_count)
 from judgement import JUDGEMENT_VISIBLE_SECONDS
+from mania_preview import DEFAULT_SPEED, KEY_LABELS, MEASURE_MS, RESULT_ASSETS, PracticeState, practice_chart
 from preview_demo import (
     CONTINUE_PENALTY, DEFAULT_SCROLL_SPEED, DEMO_BGA_START, DEMO_CLOCK, RANK_REVEAL_SECONDS, RESULT_REVEAL_SECONDS,
     SCROLL_UNITS_PER_SPEED,
     cues, fever_multiplier, frame_at, record_health, side_warnings, timing_input, timing_inputs,
 )
 from source_preview import IDENTITY, NOTE_POOL_Y, SIDE_NOTE_GREEN, STAGE_HEIGHT, STAGE_WIDTH, TRIGGER_TRACKS, WHITE, Layer
+from sounds import PracticeAudio
 from stage_failure import FAILURE_REPLAY_DELAY
 from source_render import paint_source_layer
 from timing import DEFAULT_TIMING_HEIGHT, TIMING_POSITION_STEP
@@ -34,7 +37,10 @@ OSU_COMBO_PULSE_MS = 300
 OSU_COMBO_ROLL_MS = 20
 OSU_LIGHT_RELEASE_MS = 250
 OSU_JUDGEMENT_POSITION = 300
+OSU_PREVIEW_WIDTH = LEGACY_STAGE_HEIGHT * 16/9
 OSK_HIT_RESULTS = {"max": "300g", "max100": "300", "max80": "200", "max60": "100", "max40": "50", "break": "0"}
+PRACTICE_KEYS = {mode: {Qt.Key[f"Key_{label if label != ';' else 'Semicolon'}"].value: lane
+                        for lane, label in enumerate(labels)} for mode, labels in KEY_LABELS.items()}
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,7 @@ class PreviewStage(QWidget):
     failure_triggered = Signal()
     demo_phase_changed = Signal()
     background_failed = Signal(str)
+    practice_changed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -57,6 +64,14 @@ class PreviewStage(QWidget):
         self.skin = None
         self.mode = 4
         self.osk_upscroll = False
+        self.osk_speed = DEFAULT_SPEED
+        self.practice = None
+        self.practice_audio = None
+        self.practice_silent = False
+        self.practice_timer = QTimer(self)
+        self.practice_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.practice_timer.setInterval(8)
+        self.practice_timer.timeout.connect(self.advance_practice)
         self.frame = -1
         self.pending = False
         self.placeholder = "正在寻找 DJMAX 安装"
@@ -136,6 +151,7 @@ class PreviewStage(QWidget):
         self.decoration_timer.timeout.connect(self.advance_scene)
 
     def set_skin(self, skin, mode, combo=None, source=None):
+        self.stop_practice()
         self.player.stop()
         self.combo_timer.stop()
         self.press_timer.stop()
@@ -175,6 +191,8 @@ class PreviewStage(QWidget):
         self.mode = mode
         self.frame = -1
         self.images.clear()
+        self.last_packed_picture = None
+        self.osk_animations = {}
         self.tinted_images.clear()
         self.tinted_bytes = 0
         animated_notes = skin and any(lane.animations for lane in skin.notes.get(mode, ()))
@@ -186,6 +204,8 @@ class PreviewStage(QWidget):
         self.update()
 
     def play(self):
+        if self.practice is not None:
+            self.stop_practice()
         if self.source:
             notes = self.source.button_notes
             if notes:
@@ -195,6 +215,87 @@ class PreviewStage(QWidget):
             self.press_track(self.mode // 2)
             self.press_timer.start(160)
         self.play_hit()
+
+    def start_practice(self):
+        if self.source or not self.skin or self.mode not in self.skin.notes or self.pending:
+            return
+        self.stop_practice()
+        self.press_timer.stop()
+        self.combo_timer.stop()
+        self.release_track()
+        self.hit_clock.invalidate()
+        self.frame = -1
+        self.player.stop()
+        chart = practice_chart(self.mode)
+        self.practice = PracticeState(chart)
+        self.practice_audio = PracticeAudio(chart)
+        self.practice_silent = not self.practice_audio.start()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.practice_timer.start()
+        self.practice_changed.emit()
+        self.update()
+
+    def stop_practice(self, *, finished=False):
+        if self.practice is None:
+            return
+        self.practice_timer.stop()
+        if self.practice_audio is not None:
+            self.practice_audio.close()
+            self.practice_audio = None
+        if not finished:
+            self.practice = None
+            self.combo_count = 0
+            self.manual_health.clear()
+        else:
+            self.practice.pressed.clear()
+            self.practice.released.clear()
+        self.practice_changed.emit()
+        self.update()
+
+    def advance_practice(self):
+        if self.practice_audio is None:
+            return
+        time = self.practice_audio.time()
+        self.practice.advance(time)
+        if time >= self.practice.chart.duration:
+            self.stop_practice(finished=True)
+        self.update()
+
+    def practice_key(self, lane, down):
+        if self.practice_audio is None:
+            return
+        time = self.practice_audio.time()
+        hit = self.practice.press(lane, time) if down else self.practice.release(lane, time)
+        if hit:
+            self.practice_audio.hit()
+        self.update()
+
+    def keyPressEvent(self, event):
+        if self.practice_audio is not None:
+            if event.key() == Qt.Key.Key_Escape:
+                self.stop_practice()
+                event.accept()
+                return
+            if (lane := PRACTICE_KEYS[self.mode].get(event.key())) is not None:
+                if not event.isAutoRepeat():
+                    self.practice_key(lane, True)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if self.practice_audio is not None and (lane := PRACTICE_KEYS[self.mode].get(event.key())) is not None:
+            if not event.isAutoRepeat():
+                self.practice_key(lane, False)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event):
+        if self.practice_audio is not None:
+            for lane in tuple(self.practice.pressed):
+                self.practice_key(lane, False)
+        super().focusOutEvent(event)
 
     def toggle_demo(self, active):
         self.close_failure_video()
@@ -416,8 +517,7 @@ class PreviewStage(QWidget):
         self.update()
 
     def play_hit(self, result="max", timing_offset=None):
-        if self.source:
-            record_health(self.manual_health,self.decoration_clock.elapsed()/1000,result)
+        record_health(self.manual_health,self.decoration_clock.elapsed()/1000,result)
         self.hit_track = self.pressed_track
         self.hit_result = result
         self.hit_offset = timing_offset
@@ -501,6 +601,11 @@ class PreviewStage(QWidget):
         self.update()
 
     def mousePressEvent(self, event):
+        if self.practice_audio is not None:
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+            return
+        if self.practice is not None:
+            self.stop_practice()
         if self.demo_clock.isValid():
             return
         if (event.button() == Qt.MouseButton.RightButton and not self.pending
@@ -537,11 +642,19 @@ class PreviewStage(QWidget):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self.practice_audio is not None:
+            return
         if event.button() == Qt.MouseButton.LeftButton and not self.demo_clock.isValid():
             self.release_track()
         super().mouseReleaseEvent(event)
 
     def picture(self, image, tint=WHITE):
+        if isinstance(image, PackedStageFrame):
+            if self.last_packed_picture is None or self.last_packed_picture[0] is not image:
+                rgba = image.decode()
+                picture = QImage(rgba.tobytes(), rgba.width, rgba.height, rgba.width*4, QImage.Format.Format_RGBA8888)
+                self.last_packed_picture = image, picture.copy()
+            return self.last_packed_picture[1]
         tinted = tint != WHITE
         cache = self.tinted_images if tinted else self.images
         key = (id(image),tint) if tinted else id(image)
@@ -992,23 +1105,150 @@ class PreviewStage(QWidget):
         skin, mode = self.skin, self.mode
         row = skin.rows.get(mode, {})
         side_names = (row.get("StageLeft", "mania-stage-left"), row.get("StageRight", "mania-stage-right"))
-        side_images = tuple(skin.images.get(f"{name}.png") for name in side_names)
+        side_images = tuple(self.osk_texture(name) for name in side_names)
         foreground = skin.stage_foregrounds.get(mode)
         column_setting = row.get("ColumnWidth")
         column_widths = tuple(map(int, column_setting.split(","))) if column_setting else COLUMN_WIDTHS[mode]
         column_edges = tuple(accumulate(column_widths, initial=0))
         stage_width = column_edges[-1]
-        margin = max((image.width / LEGACY_SCALE for image in side_images if image), default=0)
-        if foreground:
-            margin = max(margin, (foreground.frames[0].width - stage_width) / 2)
-        scale = min((outer.width()-20) / (stage_width + 2*margin),
+        scale = min((outer.width()-20) / OSU_PREVIEW_WIDTH,
                     (outer.height()-53) / LEGACY_STAGE_HEIGHT)
         field = QRectF(0, 0, stage_width * scale, LEGACY_STAGE_HEIGHT * scale)
         field.moveCenter(outer.center())
         return field, scale, column_edges, side_images, foreground
 
+    def osk_texture(self, name):
+        if image := self.skin.images.get(f"{name}@2x.png"):
+            return image, 2
+        return self.skin.images.get(f"{name}.png"), 1
+
+    def osk_animation(self, name):
+        if not name:
+            return ()
+        if name not in self.osk_animations:
+            frames = []
+            index = 0
+            while (frame := self.osk_texture(f"{name}-{index}"))[0] is not None:
+                frames.append(frame)
+                index += 1
+            if not frames and (frame := self.osk_texture(name))[0] is not None:
+                frames.append(frame)
+            self.osk_animations[name] = tuple(frames)
+        return self.osk_animations[name]
+
+    def osk_note_image(self, name, frame):
+        frames = self.osk_animation(name)
+        return frames[frame % len(frames)][0] if frames else None
+
+    def paint_practice_notes(self, painter, row, field, edges, widths, scale, hit, width_for_height):
+        session = self.practice
+        time = session.time
+        hit_position = (hit-field.top())/scale
+        marker_frame = int(time*MANIA_MARKER_FPS/1000)
+        painter.save()
+        painter.setClipRect(field, Qt.ClipOperation.IntersectClip)
+        for state in reversed(session.notes):
+            note = state.note
+            if state.completion is not None and (state.missed_at is None or note.end is None or time > state.completion+90):
+                continue
+            x = field.left() + edges[note.lane]*scale
+            width = widths[note.lane]*scale
+            target = row.get(f"NoteImage{note.lane}")
+            head_y = field.top() + session.chart.y_at(note.start, time, hit_position, self.osk_speed)*scale
+            if note.end is None:
+                if image := self.osk_note_image(target, marker_frame):
+                    height = width_for_height * image.height / image.width
+                    if field.top() <= head_y <= field.bottom()+height:
+                        self.sprite(painter, image, QRectF(x, head_y-height, width, height), stretch=True)
+                continue
+
+            head = self.osk_note_image(row.get(f"NoteImage{note.lane}H"), marker_frame)
+            tail = self.osk_note_image(row.get(f"NoteImage{note.lane}T"), marker_frame)
+            if head is None or tail is None:
+                continue
+            body_frame = int(max(0, time-state.holding_since)/MANIA_HOLD_BODY_FRAME_MS) if state.holding_since is not None else 0
+            body = self.osk_note_image(row.get(f"NoteImage{note.lane}L"), body_frame)
+            tail_y = field.top() + session.chart.y_at(note.end, time, hit_position, self.osk_speed)*scale
+            natural_head_y = head_y
+            if state.pinned and time >= note.start:
+                head_y = hit
+            head_height = width_for_height * head.height / head.width
+            tail_height = width_for_height * tail.height / tail.width
+            if head_y < field.top() or tail_y-tail_height > field.bottom():
+                continue
+            gray = (round(255 - 86 * min(1, (time-state.missed_at)/60)) if state.missed_at is not None else 255)
+            tint = (gray,)*3
+            body_top = tail_y-tail_height/2
+            body_height = natural_head_y-head_height/2-body_top
+            mask_bottom = head_y-head_height/2
+            if mask_bottom > field.top():
+                painter.save()
+                painter.setClipRect(QRectF(x, field.top(), width, mask_bottom-field.top()), Qt.ClipOperation.IntersectClip)
+                if body is not None and body_height > 0:
+                    self.sprite(painter, body, QRectF(x, body_top, width, body_height), stretch=True, tint=tint)
+                if tail_y-tail_height <= mask_bottom:
+                    painter.translate(0, 2*tail_y-tail_height)
+                    painter.scale(1, -1)
+                    self.sprite(painter, tail, QRectF(x, tail_y-tail_height, width, tail_height), stretch=True, tint=tint)
+                painter.restore()
+            self.sprite(painter, head, QRectF(x, head_y-head_height, width, head_height), stretch=True, tint=tint)
+        painter.restore()
+
+    def paint_practice_explosions(self, painter, row, left, hit, edges, widths, scale):
+        time = self.practice.time
+        effects = [(lane, time-when, "LightingN", None) for lane, when in self.practice.explosions.items()
+                   if time-when < 200]
+        effects += [(lane, time-started, "LightingL", None if released is None else time-released)
+                    for lane, (started, released) in self.practice.hold_lights.items()
+                    if released is None or time-released < 120]
+        painter.save()
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        for lane, age, slot, since_release in effects:
+            frames = self.osk_animation(row.get(slot))
+            if not frames:
+                continue
+            step = max(1000/60, 170/len(frames))
+            if slot == "LightingN":
+                index = min(len(frames)-1, int(age/step))
+                opacity = min(age/80, (200-age)/120, 1)
+            else:
+                index = int(age/step) % len(frames)
+                opacity = min(age/80, 1)
+                if since_release is not None:
+                    opacity = min((age-since_release)/80, 1) * (1-since_release/120)
+            image, density = frames[index]
+            image_scale = widths[lane]*scale / (30*LEGACY_SCALE*density)
+            width, height = image.width*image_scale, image.height*image_scale
+            x = left+(edges[lane]+widths[lane]/2)*scale
+            painter.setOpacity(max(0, opacity))
+            self.sprite(painter, image, QRectF(x-width/2, hit-height/2, width, height), stretch=True)
+        painter.restore()
+
+    def paint_osu_health(self, painter, screen, scale):
+        bg, density = self.osk_texture("scorebar-bg")
+        fill, fill_density = self.osk_texture("scorebar-colour")
+        if bg is None or fill is None:
+            return
+        x, y = screen.left(), screen.top()
+        texture_scale = scale / LEGACY_SCALE
+        self.sprite(painter, bg, QRectF(x, y, bg.width*texture_scale/density, bg.height*texture_scale/density),
+                    stretch=True)
+        rect = QRectF(x+3*scale, y+10*scale, fill.width*texture_scale/fill_density,
+                      fill.height*texture_scale/fill_density)
+        health = self.practice.health if self.practice else self.manual_health[-1][1] if self.manual_health else 1
+        painter.save()
+        painter.setClipRect(rect.adjusted(0, 0, -rect.width()*(1-health), 0))
+        self.sprite(painter, fill, rect, stretch=True)
+        painter.restore()
+
     def paint_osu_stage_light(self, painter, row, column, field, x, width, scale):
-        if column == self.pressed_track:
+        if self.practice is not None:
+            if column in self.practice.pressed:
+                strength = 1
+            else:
+                released = self.practice.released.get(column, float("-inf"))
+                strength = max(0, 1-(self.practice.time-released)/OSU_LIGHT_RELEASE_MS)
+        elif column == self.pressed_track:
             strength = 1
         elif column == self.released_track:
             strength = max(0, 1 - self.release_clock.elapsed() / OSU_LIGHT_RELEASE_MS)
@@ -1029,7 +1269,6 @@ class PreviewStage(QWidget):
 
     def paint_playfield(self, painter, outer):
         skin, mode = self.skin, self.mode
-        gear = skin.gear
         row = skin.rows.get(mode, {})
         frame = self.decoration_clock.elapsed() * MANIA_MARKER_FPS // 1000
         field, scale, column_edges, side_images, foreground = self.osk_geometry(outer)
@@ -1039,15 +1278,17 @@ class PreviewStage(QWidget):
         configured_width = float(row.get("WidthForNoteHeightScale", 0))
         width_for_height = scale * (configured_width if configured_width > 0 else min(column_widths))
         hit = top + int(row.get("HitPosition", 405))*scale
+        screen = QRectF(0, top, scale * OSU_PREVIEW_WIDTH, field.height())
+        screen.moveCenter(field.center())
+        painter.save()
+        painter.setClipRect(screen)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(7, 10, 19, 108))
-        painter.drawRoundedRect(field.adjusted(-10, -8, 10, 8), 13, 13)
-        for image, edge, is_left in zip(side_images, (left, right), (True, False)):
+        painter.fillRect(screen, QColor(0, 0, 0))
+        for (image, density), edge, is_left in zip(side_images, (left, right), (True, False)):
             if image:
-                width = image.width / LEGACY_SCALE * scale
+                width = image.width / (LEGACY_SCALE*density) * scale
                 self.sprite(painter, image, QRectF(edge-width if is_left else edge, top, width, bottom-top),
                             stretch=True)
-        color = tuple(max(channel, floor) for channel, floor in zip(gear.color, (13, 18, 28))) if gear else (18, 23, 36)
         playing = self.frame >= 0 and skin.coolbomb is not None
         painter.save()
         if self.osk_upscroll:
@@ -1055,15 +1296,45 @@ class PreviewStage(QWidget):
             # centre. The stage's side and foreground textures stay upright.
             painter.translate(0, top + bottom)
             painter.scale(1, -1)
+        boundary_color = QColor(*map(int, row.get("ColourColumnLine", "255,255,255,255").split(",")))
+        boundary_color.setAlphaF(boundary_color.alphaF()**2)
         for index, width in enumerate(column_widths):
             x = left + column_edges[index] * scale
             lane_width = width * scale
-            painter.fillRect(QRectF(x, top, lane_width, bottom - top),
-                             QColor(*(min(255, n + 4 * (index % 2)) for n in color)))
-            painter.setPen(QPen(QColor("#343e56"), 1))
-            painter.drawLine(QPointF(x, top), QPointF(x, bottom))
+            color = QColor(*map(int, row.get(f"Colour{index+1}", "0,0,0,255").split(",")))
+            painter.fillRect(QRectF(x, top, lane_width, bottom-top), color)
+            boundary = 2 * .74 / LEGACY_SCALE * scale
+            painter.fillRect(QRectF(x, top, boundary, hit-top), boundary_color)
+            painter.fillRect(QRectF(x+lane_width-boundary, top, boundary, hit-top), boundary_color)
+        hint, density = self.osk_texture(row.get("StageHint"))
+        if hint is not None:
+            height = .9 * 1.6025 / LEGACY_SCALE * hint.height * scale / density
+            self.sprite(painter, hint, QRectF(left, hit-height/2, play_width, height), stretch=True)
+        if row.get("JudgementLine", "1") == "1":
+            height = scale / LEGACY_SCALE
+            painter.fillRect(QRectF(left, hit-height/2, play_width, height), QColor(255, 255, 255, 230))
+        if self.practice is not None:
+            time = self.practice.time
+            position = (hit-top)/scale
+            for measure in range(0, self.practice.chart.duration, MEASURE_MS):
+                y = top + self.practice.chart.y_at(measure, time, position, self.osk_speed)*scale
+                if top <= y < hit:
+                    painter.fillRect(QRectF(left, y, play_width, scale*.75), QColor(255, 255, 255, 110))
+        for index, width in enumerate(column_widths):
+            x = left + column_edges[index] * scale
+            lane_width = width * scale
             self.paint_osu_stage_light(painter, row, index, field, x, lane_width, scale)
-            if mode in skin.notes:
+            key = row.get(f"KeyImage{index}")
+            pressed = index == self.pressed_track
+            if self.practice is not None:
+                last_release = self.practice.released.get(index, float("-inf"))
+                pressed = index in self.practice.pressed or self.practice.time-last_release < 80
+            if pressed:
+                key = row.get(f"KeyImage{index}D", key)
+            if image := skin.images.get(f"{key}.png"):
+                height = image.height * scale / LEGACY_SCALE
+                self.sprite(painter, image, QRectF(x, bottom-height, lane_width, height), stretch=True)
+            if self.practice is None and mode in skin.notes:
                 tile = skin.notes[mode][index]
                 y = top + (hit - top) * (.26 + ((index * 3) % 5) * .105)
                 if index == 1:
@@ -1075,68 +1346,93 @@ class PreviewStage(QWidget):
                     tap = tile.frame("tap", frame)
                     height = width_for_height * tap.height / tap.width
                     self.sprite(painter, tap, QRectF(x, y, lane_width, height), stretch=True)
-            key = row.get(f"KeyImage{index}")
-            if index == self.pressed_track:
-                key = row.get(f"KeyImage{index}D", key)
-            if image := skin.images.get(f"{key}.png"):
-                height = image.height * scale / LEGACY_SCALE
-                self.sprite(painter, image, QRectF(x, bottom-height, lane_width, height), stretch=True)
-            else:
-                painter.setBrush(QColor("#192439"))
-                painter.setPen(QPen(QColor("#304463"), 1))
-                painter.drawRoundedRect(QRectF(x+3, bottom-36*scale, lane_width-6, 30*scale), 5, 5)
-        painter.setPen(QPen(QColor("#343e56"), 1))
-        painter.drawLine(field.topRight(), field.bottomRight())
-        painter.setPen(QPen(QColor(126, 239, 203, 45), 6))
-        painter.drawLine(QPointF(left, hit), QPointF(left+play_width, hit))
-        painter.setPen(QPen(ACCENT, 1.5))
-        painter.drawLine(QPointF(left, hit), QPointF(left+play_width, hit))
-        if gear and gear.line is not None:
-            self.sprite(painter, gear.line, QRectF(left, hit-8, play_width, 16))
+        if self.practice is not None:
+            self.paint_practice_notes(painter, row, field, column_edges, column_widths, scale, hit, width_for_height)
         painter.restore()
         if foreground:
             period = stage_frame_count(foreground)
             client_frame = self.decoration_clock.elapsed() * LEGACY_STAGE_FPS // 1000 % period
             index = client_frame * len(foreground.frames) // period
             image = foreground.frames[index]
-            width, height = image.width * scale, image.height * scale
+            width, height = image.width * scale / foreground.pixel_ratio, image.height * scale / foreground.pixel_ratio
             y = top if self.osk_upscroll else bottom-height
             self.sprite(painter, image, QRectF(field.center().x()-width/2, y, width, height), stretch=True)
         image = self.active_osk_judgement()
-        if image is None:
-            if animation := skin.judgement_animations.get("300g"):
-                image = animation.frames[0]
-            elif skin.judgements:
-                image = skin.judgements.get("300g", next(iter(skin.judgements.values())))
         if image is not None:
             position = int(row.get("ScorePosition", OSU_JUDGEMENT_POSITION)) * scale
             y = bottom-position if self.osk_upscroll else top+position
-            width, height = image.width * scale / LEGACY_SCALE, image.height * scale / LEGACY_SCALE
+            result, elapsed = self.osk_result_time()
+            age = elapsed*1000
+            if result == "0":
+                zoom = 1+.2*(1-min(age/100, 1))**2
+            elif age < 40:
+                zoom = .8+.2*age/40
+            elif age < 80:
+                zoom = .85-.15*(age-40)/40
+            else:
+                zoom = .7-.3*(max(0, age-180)/40)**2
+            opacity = 1-(1-age/20)**2 if age < 20 else 1-(max(0, age-180)/40)**2
+            width, height = image.width * scale * zoom / LEGACY_SCALE, image.height * scale * zoom / LEGACY_SCALE
             rect = QRectF(0, 0, width, height)
             rect.moveCenter(QPointF(field.center().x(), y))
+            painter.save()
+            painter.setOpacity(opacity)
             self.sprite(painter, image, rect, stretch=True)
-        if playing:
+            painter.restore()
+        if self.practice is not None:
+            self.paint_practice_explosions(painter, row, left, top+bottom-hit if self.osk_upscroll else hit,
+                                           column_edges, column_widths, scale)
+        elif playing:
             lane = self.hit_track if self.hit_track is not None else mode // 2
             lane_width = column_widths[lane] * scale
             center = left + column_edges[lane] * scale + lane_width/2
-            span = lane_width * 2.25
+            span = lane_width * OSU_LIGHTING_SPAN / (LEGACY_SCALE * 30)
             y = top+bottom-hit if self.osk_upscroll else hit
+            age = self.hit_clock.elapsed()
+            painter.save()
+            painter.setOpacity(max(0, min(age/80, (200-age)/120, 1)))
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             self.sprite(painter, skin.coolbomb.frames[self.frame], QRectF(center-span/2, y-span/2, span, span))
+            painter.restore()
         self.paint_osu_combo(painter, field)
+        self.paint_osu_health(painter, screen, scale)
+        painter.restore()
         font = QFont(painter.font())
         font.setPointSize(9)
         painter.setFont(font)
         painter.setPen(INK)
-        painter.drawText(QRectF(left, outer.bottom()-22, play_width, 18),
-                         Qt.AlignmentFlag.AlignCenter, f"{mode}K  ·  osu!mania")
+        caption = f"{mode}K  ·  osu!mania"
+        if self.practice is not None:
+            caption = "  ".join(KEY_LABELS[mode])
+            if self.practice.last_hit and (offset := self.practice.last_hit.offset) is not None:
+                caption += f"   ·   {offset:+.0f} ms"
+            if self.practice_silent:
+                caption += "   ·   静音"
+        painter.drawText(QRectF(screen.left(), outer.bottom()-22, screen.width(), 18),
+                         Qt.AlignmentFlag.AlignCenter, caption)
+
+    def osk_result_time(self):
+        if self.source or not self.skin:
+            return None
+        if self.practice is not None:
+            if self.practice.last_hit is None:
+                return None
+            hit = self.practice.last_hit
+            elapsed = (self.practice.time-hit.time)/1000
+            result = RESULT_ASSETS[hit.result]
+        elif self.hit_clock.isValid():
+            elapsed = self.hit_clock.elapsed()/1000
+            result = OSK_HIT_RESULTS.get(self.hit_result)
+        else:
+            return None
+        return result, elapsed
 
     def active_osk_judgement(self):
-        if self.source or not self.skin or not self.hit_clock.isValid():
+        if not (result_time := self.osk_result_time()):
             return None
-        elapsed = self.hit_clock.elapsed() / 1000
+        result, elapsed = result_time
         if elapsed >= JUDGEMENT_VISIBLE_SECONDS:
             return None
-        result = OSK_HIT_RESULTS.get(self.hit_result)
         if animation := self.skin.judgement_animations.get(result):
             return animation.frames[min(int(elapsed * animation.fps), len(animation.frames)-1)]
         return self.skin.judgements.get(result)
@@ -1149,7 +1445,13 @@ class PreviewStage(QWidget):
         return None
 
     def paint_osu_combo(self, painter, field):
-        if not self.skin.combo_digits or not (self.combo_count or self.combo_timer.isActive()):
+        current, previous = self.combo_count, self.combo_before_break
+        if self.practice is not None:
+            current, previous = self.practice.combo, self.practice.combo_before_break
+            age = int(self.practice.time-self.practice.combo_at)
+        else:
+            age = self.combo_clock.elapsed() if self.combo_clock.isValid() else 0
+        if not self.skin.combo_digits or not (current or (previous and age < max(OSU_COMBO_PULSE_MS, previous*OSU_COMBO_ROLL_MS))):
             return
         scale = field.height()/480
         position = int(self.skin.rows.get(self.mode, {}).get("ComboPosition", OSU_COMBO_POSITION))
@@ -1162,7 +1464,7 @@ class PreviewStage(QWidget):
             images = [self.skin.combo_digits[char] for char in str(count)]
             overlap = self.skin.combo_overlap
             width = sum(image.width for image in images)-overlap*(len(images)-1)
-            sx,sy = stretch_x*scale,stretch_y*scale
+            sx,sy = stretch_x*scale/LEGACY_SCALE,stretch_y*scale/LEGACY_SCALE
             left = center_x-width*sx/2
             painter.setOpacity(opacity)
             for image in images:
@@ -1170,16 +1472,15 @@ class PreviewStage(QWidget):
                 self.sprite(painter, image, QRectF(left,center_y-height/2,image.width*sx,height),stretch=True,tint=tint)
                 left += (image.width-overlap)*sx
 
-        age = self.combo_clock.elapsed()
-        if self.combo_count:
+        if current:
             pulse = 1-min(1,age/OSU_COMBO_PULSE_MS)
-            draw_count(self.combo_count, 1, 1+.4*pulse*pulse)
+            draw_count(current, 1, 1+.4*pulse*pulse)
         else:
             painter.save()
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             pop = min(1,age/200)
-            draw_count(self.combo_before_break, 1+3*pop, 1+3*pop, .8*(1-pop), (255,0,0))
+            draw_count(previous, 1+3*pop, 1+3*pop, .8*(1-pop), (255,0,0))
             painter.restore()
-            draw_count(max(0,self.combo_before_break-age//OSU_COMBO_ROLL_MS), 1, 1,
+            draw_count(max(0,previous-age//OSU_COMBO_ROLL_MS), 1, 1,
                        1-.5*min(1,age/OSU_COMBO_PULSE_MS))
         painter.setOpacity(1)

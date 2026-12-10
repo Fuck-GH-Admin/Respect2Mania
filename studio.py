@@ -5,12 +5,13 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 
 from miniaudio import MiniaudioError
-from PySide6.QtCore import QEvent, QSignalBlocker, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, QSignalBlocker, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
+    QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSizePolicy,
-    QSpinBox, QVBoxLayout, QWidget,
+    QSpinBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
 )
 
 from app import DEFAULT_NAME
@@ -18,10 +19,12 @@ from catalog import CATEGORIES
 from combo import COMBO_POSITION_RANGE
 from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, Converter, Skin, write_skin
 from fever import FEVER_POSITION_RANGE
+from mania_preview import SPEED_RANGE, SPEED_STEP, TITLE as PRACTICE_TITLE, practice_chart, scroll_time, write_practice_chart
 from sounds import SOUND_CATEGORIES, SoundPlayer, load_sounds
 from source_preview import JUDGEMENT_POSITION_RANGE, SIDE_NOTE_GREEN, WHITE, SourcePresentation
 from stage import HudPlacement, PreviewStage
 from steam import manual_installation, steam_installation
+from thumbnails import THUMBNAIL_CATEGORIES, THUMBNAIL_SIZE, Thumbnail, ThumbnailReader
 from timing import TIMING_POSITION_RANGE
 
 NONE = "未选择"
@@ -33,6 +36,8 @@ NAME_PREFIXES = {"note": "Note", "gear": "Gear", "judgement": "Judgement", "cool
 DISPLAY_NAMES = {"GearVex2": "EXTENSION 2", "NoteTaptop": "TAPSONIC TOP", "NoteTapsonic": "TAPSONIC",
                  "CoolbombTaptop": "TAPSONIC TOP", "CoolbombTapsonic": "TAPSONIC",
                  "ComboDefault": "RESPECT", "JudgementDefault": "RESPECT"}
+NOTE_SHAPE_ROLE = Qt.ItemDataRole.UserRole + 1
+SKIN_NAME_ROLE = Qt.ItemDataRole.UserRole + 2
 HUD_CONTROLS = {
     "combo": ("连击", COMBO_POSITION_RANGE),
     "judgement": ("判定", JUDGEMENT_POSITION_RANGE),
@@ -115,6 +120,31 @@ def display_name(category, name):
     return DISPLAY_NAMES.get(name) or name.removeprefix(NAME_PREFIXES[category]) or name
 
 
+class SkinListDelegate(QStyledItemDelegate):
+    def paint(self, painter, option, index):
+        shape = index.data(NOTE_SHAPE_ROLE)
+        if not shape:
+            super().paint(painter, option, index)
+            return
+        fitted = QStyleOptionViewItem(option)
+        self.initStyleOption(fitted, index)
+        style = option.widget.style() if option.widget else QApplication.style()
+        text_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, fitted, option.widget)
+        badge_width = fitted.fontMetrics.horizontalAdvance(shape) + 10
+        fitted.text = fitted.fontMetrics.elidedText(index.data(SKIN_NAME_ROLE), Qt.TextElideMode.ElideRight,
+                                                   max(0, text_rect.width()-badge_width-10))
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, fitted, painter, option.widget)
+        badge = QRectF(text_rect.right()-badge_width-3, option.rect.center().y()-10, badge_width, 20)
+        painter.save()
+        painter.setFont(fitted.font)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#284751" if shape == "球" else "#2b3a56"))
+        painter.drawRoundedRect(badge, 5, 5)
+        painter.setPen(QColor("#a7f0dc" if shape == "球" else "#cbd9fa"))
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, shape)
+        painter.restore()
+
+
 class Studio(QMainWindow):
     def __init__(self, path=None):
         super().__init__()
@@ -122,6 +152,14 @@ class Studio(QMainWindow):
         self.resize(1312, 760)
         self.setMinimumSize(1020, 660)
         self.worker = ThreadPoolExecutor(max_workers=1)
+        self.thumbnail_worker = ThreadPoolExecutor(max_workers=1)
+        self.thumbnail_reader = None
+        self.thumbnail_job = None
+        self.thumbnails = {}
+        self.thumbnail_rows = {}
+        self.thumbnail_timer = QTimer(self)
+        self.thumbnail_timer.setInterval(40)
+        self.thumbnail_timer.timeout.connect(self.poll_thumbnails)
         self.messages = SimpleQueue()
         self.job = None
         self.job_kind = None
@@ -202,7 +240,7 @@ class Studio(QMainWindow):
     def make_library(self):
         panel = QFrame()
         panel.setObjectName("card")
-        panel.setFixedWidth(256)
+        panel.setFixedWidth(280)
         column = QVBoxLayout(panel)
         column.setContentsMargins(13, 15, 13, 12)
         column.setSpacing(10)
@@ -210,6 +248,8 @@ class Studio(QMainWindow):
         self.categories = QButtonGroup(self)
         self.tabs = {}
         self.step_buttons = []
+        category_rows = QVBoxLayout()
+        category_rows.setSpacing(4)
         for category, title in STUDIO_CATEGORIES.items():
             row = QHBoxLayout()
             row.setSpacing(4)
@@ -244,10 +284,11 @@ class Studio(QMainWindow):
                 self.effect_row = QWidget()
                 row.setContentsMargins(0,0,0,0)
                 self.effect_row.setLayout(row)
-                column.addWidget(self.effect_row)
+                category_rows.addWidget(self.effect_row)
                 self.effect_row.hide()
             else:
-                column.addLayout(row)
+                category_rows.addLayout(row)
+        column.addLayout(category_rows)
 
         self.unbind_note_effect = QPushButton("分开选择击键效果")
         self.unbind_note_effect.setObjectName("compact")
@@ -257,7 +298,7 @@ class Studio(QMainWindow):
         column.addWidget(self.unbind_note_effect)
 
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索皮肤名称")
+        self.search.setPlaceholderText("搜索名称、球或砖")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.refresh_list)
         search_row = QHBoxLayout()
@@ -270,6 +311,10 @@ class Studio(QMainWindow):
         column.addLayout(search_row)
         self.library = QListWidget()
         self.library.setSpacing(2)
+        self.library.setIconSize(QSize(*THUMBNAIL_SIZE))
+        self.library.setItemDelegate(SkinListDelegate(self.library))
+        self.library.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.library.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.library.currentItemChanged.connect(self.select_item)
         column.addWidget(self.library, 1)
         self.library_count = label("", "caption")
@@ -303,12 +348,14 @@ class Studio(QMainWindow):
         column.setContentsMargins(15, 13, 15, 12)
         column.setSpacing(7)
         title_row = QHBoxLayout()
-        title_row.addWidget(label("预览", "section"))
+        self.preview_title = label("DJMAX 原版预览", "section")
+        title_row.addWidget(self.preview_title)
         title_row.addStretch()
         self.stage.fever_triggered.connect(lambda _: self.play_fever_sound())
         self.stage.clear_triggered.connect(self.play_clear_sound)
         self.stage.failure_triggered.connect(self.play_failure_sound)
         self.stage.demo_phase_changed.connect(self.update_controls)
+        self.stage.practice_changed.connect(self.update_controls)
         self.stage.background_failed.connect(lambda error:self.status.setText(f"BGA 读取失败 · {error}"))
         for key,action in ((Qt.Key.Key_Delete,self.toggle_bga),
                            (Qt.Key.Key_PageUp,lambda:self.step_bga(1)),
@@ -318,9 +365,14 @@ class Studio(QMainWindow):
             shortcut.activated.connect(action)
         self.target_view = QPushButton("OSK 预览")
         self.target_view.setCheckable(True)
-        self.target_view.setToolTip("切换到导出后的 osu!mania 布局。")
+        self.target_view.setToolTip("按 osu!lazer 的渲染规则预览导出贴图和判定线。")
         self.target_view.toggled.connect(self.change_preview_view)
         title_row.addWidget(self.target_view)
+        self.osk_practice = QPushButton("试玩")
+        self.osk_practice.setToolTip("弹奏带变速和长键的测试谱。按键见舞台下方，Esc 结束。")
+        self.osk_practice.clicked.connect(self.toggle_osk_practice)
+        self.osk_practice.hide()
+        title_row.addWidget(self.osk_practice)
         self.demo = QPushButton("打歌演示")
         self.demo.setCheckable(True)
         self.demo.setToolTip("查看长按、过线、连击、击键和演奏结束特效。")
@@ -370,8 +422,8 @@ class Studio(QMainWindow):
         self.scroll_speed.setRange(1.0,9.0)
         self.scroll_speed.setSingleStep(.1)
         self.scroll_speed.setValue(self.stage.scroll_speed)
-        self.scroll_speed.setPrefix("速度 ")
-        self.scroll_speed.setAccessibleName("音符滚动速度")
+        self.scroll_speed.setPrefix("DJMAX 速度 ")
+        self.scroll_speed.setAccessibleName("DJMAX 音符滚动速度")
         self.scroll_speed.setToolTip("调整打歌演示的音符速度。触线、判定和连击时刻保持一致。")
         self.scroll_speed.valueChanged.connect(self.stage.set_scroll_speed)
         modes.addWidget(self.scroll_speed)
@@ -389,6 +441,21 @@ class Studio(QMainWindow):
         self.osk_direction.currentIndexChanged.connect(self.change_osk_direction)
         self.osk_direction.hide()
         modes.addWidget(self.osk_direction)
+        self.osk_speed = QDoubleSpinBox()
+        self.osk_speed.setDecimals(1)
+        self.osk_speed.setRange(*SPEED_RANGE)
+        self.osk_speed.setSingleStep(SPEED_STEP)
+        self.osk_speed.setPrefix("osu! 流速 ")
+        self.osk_speed.setAccessibleName("osu!mania 滚动速度")
+        self.osk_speed.valueChanged.connect(self.change_osk_speed)
+        self.osk_speed.setValue(self.stage.osk_speed)
+        self.osk_speed.hide()
+        modes.addWidget(self.osk_speed)
+        self.osk_reference = QPushButton("保存对照谱…")
+        self.osk_reference.setToolTip("保存与工作台试玩共用的 .osz，可与导出的皮肤一起导入 osu!。")
+        self.osk_reference.clicked.connect(self.save_osk_reference)
+        self.osk_reference.hide()
+        modes.addWidget(self.osk_reference)
         modes.addStretch()
         column.addLayout(modes)
         column.addWidget(self.make_source_display())
@@ -661,6 +728,10 @@ class Studio(QMainWindow):
         self.sound_player.close()
         self.converter = converter
         self.library_catalog = {**converter.catalog, **sounds}
+        if self.thumbnail_reader is not None:
+            self.thumbnail_worker.submit(self.thumbnail_reader.close)
+        self.thumbnail_reader = ThumbnailReader(install.aa)
+        self.thumbnails.clear()
         self.clear_sample_index = 0
         self.installation = install
         self.skin = self.combo = self.source_scene = self.skin_options = None
@@ -693,7 +764,8 @@ class Studio(QMainWindow):
     def set_category(self, category):
         self.category = category
         self.audition.setVisible(category in SOUND_CATEGORIES)
-        self.search.setPlaceholderText("搜索音效" if category in SOUND_CATEGORIES else "搜索皮肤名称")
+        self.search.setPlaceholderText("搜索名称、球或砖" if category == "note" else
+                                       "搜索音效" if category in SOUND_CATEGORIES else "搜索皮肤名称")
         self.search.clear()
         self.refresh_list()
         self.update_controls()
@@ -704,10 +776,12 @@ class Studio(QMainWindow):
         query = self.search.text().strip().casefold()
         options = self.library_catalog[self.category]
         shown = [entry for entry in options
-                 if query in entry.name.casefold() or query in display_name(self.category,entry.name).casefold()]
+                 if all(term in f"{entry.name} {self.library_title(self.category, entry.name)}".casefold()
+                        for term in query.split())]
         current = self.selection.get(self.category)
         self.library.blockSignals(True)
         self.library.clear()
+        self.thumbnail_rows.clear()
         empty = display_name(self.category, None)
         if not query or query in empty.casefold():
             item = QListWidgetItem(empty)
@@ -715,17 +789,92 @@ class Studio(QMainWindow):
             if current is None:
                 self.library.setCurrentItem(item)
         for entry in shown:
-            item = QListWidgetItem(display_name(self.category, entry.name))
+            item = QListWidgetItem(self.library_title(self.category, entry.name))
             item.setData(Qt.ItemDataRole.UserRole, entry.name)
-            item.setToolTip(entry.address)
+            item.setToolTip(f"{item.text()}\n{entry.address}")
+            if self.category in THUMBNAIL_CATEGORIES:
+                item.setSizeHint(QSize(0, THUMBNAIL_SIZE[1]+12))
+                self.thumbnail_rows[entry.name] = item
+                self.apply_thumbnail(item, self.category, entry.name)
             self.library.addItem(item)
             if entry.name == current:
                 self.library.setCurrentItem(item)
-        if self.library.currentItem():
+        if query:
+            self.library.scrollToTop()
+        elif self.library.currentItem():
             self.library.scrollToItem(self.library.currentItem())
         self.library.blockSignals(False)
         unit = "种音效" if self.category in SOUND_CATEGORIES else "个组件"
-        self.library_count.setText(f"{len(shown)} / {len(options)} {unit}" if query else f"{len(options)} {unit}")
+        count = f"{len(shown)} / {len(options)} {unit}" if query else f"{len(options)} {unit}"
+        if self.note_shape_query() and any(("note", entry.name) not in self.thumbnails for entry in options):
+            count += " · 识别中"
+        self.library_count.setText(count)
+        self.load_thumbnails()
+
+    def library_title(self, category, name):
+        title = display_name(category, name)
+        cached = self.thumbnails.get((category, name))
+        return f"{title}（{cached[0]}）" if cached and cached[0] else title
+
+    def apply_thumbnail(self, item, category, name):
+        if not (cached := self.thumbnails.get((category, name))):
+            return
+        shape, icon = cached
+        item.setIcon(icon)
+        item.setData(NOTE_SHAPE_ROLE, shape)
+        item.setData(SKIN_NAME_ROLE, display_name(category, name))
+        item.setText(self.library_title(category, name))
+        item.setToolTip(f"{item.text()}\n{item.toolTip().splitlines()[-1]}")
+
+    def note_shape_query(self):
+        return self.category == "note" and any(shape in self.search.text() for shape in ("球", "砖"))
+
+    def load_thumbnails(self):
+        category = self.category
+        reader = self.thumbnail_reader
+        if reader is None or self.thumbnail_job is not None or category not in THUMBNAIL_CATEGORIES:
+            return
+        missing = {entry.name: entry for entry in self.library_catalog[category]
+                   if (category, entry.name) not in self.thumbnails}
+        if not missing:
+            return
+        viewport = self.library.viewport().rect()
+        visible = [name for name, item in self.thumbnail_rows.items()
+                   if self.library.visualItemRect(item).intersects(viewport)]
+        order = dict.fromkeys((self.selection.get(category), *visible, *self.thumbnail_rows, *missing))
+        entries = tuple(missing[name] for name in order if name in missing)[:8]
+        self.thumbnail_job = reader, category, entries, self.thumbnail_worker.submit(reader.read_batch, entries)
+        self.thumbnail_timer.start()
+
+    def poll_thumbnails(self):
+        if self.thumbnail_job is None:
+            return
+        reader, category, entries, job = self.thumbnail_job
+        if not job.done():
+            return
+        self.thumbnail_timer.stop()
+        self.thumbnail_job = None
+        if reader is self.thumbnail_reader:
+            try:
+                results = job.result()
+            except Exception:
+                results = [(entry.name, Thumbnail()) for entry in entries]
+            for name, thumbnail in results:
+                icon = QIcon()
+                pixmap = QPixmap()
+                if thumbnail.png and pixmap.loadFromData(thumbnail.png):
+                    icon = QIcon(pixmap)
+                self.thumbnails[category, name] = thumbnail.shape, icon
+                if category == self.category and (item := self.thumbnail_rows.get(name)) is not None:
+                    self.apply_thumbnail(item, category, name)
+            if category == self.category and self.note_shape_query():
+                scroll_bar = self.library.verticalScrollBar()
+                scroll_value = scroll_bar.value()
+                self.refresh_list()
+                scroll_bar.setValue(scroll_value)
+            if category == "note":
+                self.refresh_selection_labels()
+        self.load_thumbnails()
 
     def select_item(self, current, _previous):
         if current is None:
@@ -809,6 +958,7 @@ class Studio(QMainWindow):
         self.stage.set_demo_profile(self.demo_profile.currentData())
 
     def set_preview_mode(self, mode):
+        self.stage.stop_practice()
         self.stage.mode = mode
         if hasattr(self,"trigger_color"):
             self.trigger_color.setVisible(mode==8)
@@ -816,6 +966,9 @@ class Studio(QMainWindow):
         self.queue_preview()
 
     def change_preview_view(self, export_view):
+        self.stage.stop_practice()
+        self.preview_title.setText("osu!lazer 导出预览" if export_view else "DJMAX 原版预览")
+        self.target_view.setText("返回原版预览" if export_view else "OSK 预览")
         if export_view:
             self.demo.setChecked(False)
         self.demo.setVisible(not export_view)
@@ -823,6 +976,9 @@ class Studio(QMainWindow):
         self.scroll_speed.setVisible(not export_view)
         self.key_beam.setVisible(not export_view)
         self.osk_direction.setVisible(export_view)
+        self.osk_practice.setVisible(export_view)
+        self.osk_speed.setVisible(export_view)
+        self.osk_reference.setVisible(export_view)
         self.timing_controls.setVisible(not export_view)
         for mode,button in self.preview_buttons.items():
             button.setText(f"{mode}{'K' if export_view else 'B'}")
@@ -834,6 +990,35 @@ class Studio(QMainWindow):
         self.stage.update()
         if self.target_view.isChecked():
             self.queue_preview()
+
+    def change_osk_speed(self, speed):
+        self.stage.osk_speed = speed
+        self.osk_speed.setToolTip(f"osu!lazer 流速 {speed:.1f} · 基准滚动时间 {int(scroll_time(speed))} ms。")
+        self.stage.update()
+
+    def toggle_osk_practice(self):
+        if self.stage.practice_audio is not None:
+            self.stage.stop_practice()
+        else:
+            self.sound_player.close()
+            self.stage.start_practice()
+
+    def save_osk_reference(self):
+        chart = practice_chart(self.stage.mode)
+        downloads = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+        folder = Path(downloads) if downloads and Path(downloads).is_dir() else Path.home()
+        target, _ = QFileDialog.getSaveFileName(self, "保存 osu!mania 对照谱",
+                                                str(folder / f"{PRACTICE_TITLE} [{chart.keys}K].osz"),
+                                                "osu! 谱面包 (*.osz)", options=QFileDialog.Option.DontConfirmOverwrite)
+        if target:
+            try:
+                path = write_practice_chart(chart, target)
+            except FileExistsError:
+                QMessageBox.warning(self, "保存对照谱失败", "文件已存在，请换一个名字。")
+            except OSError as error:
+                QMessageBox.warning(self, "保存对照谱失败", str(error))
+            else:
+                self.status.setText(f"已保存对照谱 · {path}")
 
     def change_timing_display(self):
         self.stage.timing_style = self.timing_style.currentData()
@@ -902,6 +1087,7 @@ class Studio(QMainWindow):
     def queue_preview(self):
         if self.converter is None:
             return
+        self.stage.stop_practice()
         self.refresh_selection_labels()
         current, _ = self.options()
         self.preview_pending = any(current.values())
@@ -920,11 +1106,13 @@ class Studio(QMainWindow):
     def refresh_selection_labels(self):
         for key, value in self.selection.items():
             summary = self.tabs[key]
-            title = display_name(key, value)
-            summary.setText(summary.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight,
+            title = self.library_title(key, value)
+            cached = self.thumbnails.get((key, value))
+            summary_title = f"{cached[0]} · {display_name(key, value)}" if cached and cached[0] else title
+            summary.setText(summary.fontMetrics().elidedText(summary_title, Qt.TextElideMode.ElideRight,
                                                              max(50, summary.width()-18)))
             if key not in SOUND_CATEGORIES:
-                summary.setToolTip(value or NONE)
+                summary.setToolTip(f"{title}\n{value}" if value else NONE)
 
     def begin_preview(self):
         if self.job is not None or not self.preview_pending or self.converter is None:
@@ -1091,14 +1279,22 @@ class Studio(QMainWindow):
         self.demo.setEnabled(can_demo)
         self.scroll_speed.setEnabled(can_demo)
         demonstrating = self.demo.isChecked()
-        self.effect.setVisible(not demonstrating)
+        osk_view = self.target_view.isChecked()
+        practicing = self.stage.practice_audio is not None
+        can_practice = (osk_view and ready and not blocked and not self.stage.pending and self.stage.skin is not None
+                        and self.stage.mode in self.stage.skin.notes)
+        self.osk_practice.setEnabled(can_practice)
+        self.osk_practice.setText("结束试玩" if practicing else "重新试玩" if self.stage.practice is not None else "试玩")
+        self.osk_reference.setEnabled(can_practice and not practicing)
+        self.osk_speed.setEnabled(can_practice)
+        self.effect.setVisible(not demonstrating and not practicing)
         self.demo_profile.setVisible(demonstrating)
         self.demo_profile.setEnabled(can_demo)
         self.effect.setEnabled(ready and not demonstrating and not self.stage.pending and self.stage.skin is not None
                                and bool(self.stage.source or self.stage.skin.coolbomb or self.stage.skin.combo_digits
                                         or self.stage.skin.judgement_animations))
         self.fever.setEnabled(ready and not demonstrating and not self.stage.pending and bool(self.stage.source))
-        self.fever.setVisible(not demonstrating)
+        self.fever.setVisible(not demonstrating and not osk_view)
         self.pause_demo.setVisible(demonstrating)
         resuming = self.stage.resume_clock.isValid()
         finish = self.stage.demo_finished
@@ -1132,6 +1328,10 @@ class Studio(QMainWindow):
             return
         self.scheduled.stop()
         self.poller.stop()
+        self.thumbnail_timer.stop()
+        if self.thumbnail_reader is not None:
+            self.thumbnail_worker.submit(self.thumbnail_reader.close)
+        self.thumbnail_worker.shutdown(wait=False)
         if self.job is not None and self.job_kind == "scan":
             try:
                 _, unused, _ = self.job.result()
@@ -1142,6 +1342,7 @@ class Studio(QMainWindow):
             self.converter.close()
         self.stage.close_background_video()
         self.stage.close_failure_video()
+        self.stage.stop_practice()
         self.sound_player.close()
         self.worker.shutdown(wait=False, cancel_futures=True)
         event.accept()

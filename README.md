@@ -19,6 +19,8 @@
 2. 左侧、右侧和底部饰件默认跟随 Gear 一起切换。在右侧开启「取消绑定饰件」，可以留在 DJMAX 预览里分别替换三处饰件。混搭沿用各饰件在原预制体里的尺寸和位置，分数、键光与 SIDE TRACK 继续来自所选 Gear。
 3. 勾选要导出的键数，给皮肤命名并导出 OSK。osu! 会按目标客户端的判定规则游玩。
 
+音符、Gear、判定和连击的列表会逐步显示原素材缩略图。音符名称旁的「球」「砖」按普通轨道短键的可见轮廓区分。「球」也包含星形、猫脸等紧凑图案，「砖」包含横向造型。搜索可以输入「球」「砖」，也可以组合名称，例如 `TAPSONIC 球`。
+
 所选连击款式从 DJMAX 原图集提取 0 至 9，写入 osu! 的连击字体配置。导入后由 osu!mania 的计分系统和 HUD 负责连击、断连和动画。切到「OSK 预览」可用「试击」观察数字，右键试断连。命令行可用 `--combo ComboPixelArt` 选择款式，或用 `--combo none` 沿用客户端的默认字形。 [osu! 皮肤配置](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#fonts) · [osu!mania 连击计数器](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyManiaComboCounter.cs)
 
 预览默认使用 DJMAX 预制体的坐标和图层顺序。「打歌演示」展示普通长键、连击、左右 SIDE TRACK、分数、RATE，以及 Fever 蓄力、升到 ×5 和续期的过程。Fever 的触发和续期会播放所选的本机原音效，音效行可切换静音。Gear 的节拍剪辑随小节播放。「试击」或点击轨道可单独检查按键反馈，按住 Shift 点击试普通判定，右键试断连。8B 可按住 Ctrl 点击画面左半或右半查看 L／R 反馈。停止演示后可点击「Fever」直接取样倍率和原动画，Racing 还能取样 ×5 续期闪烁。「OSK 预览」用于核对目标客户端的布局。
@@ -31,7 +33,7 @@
 
 同一栏的「FOG 雾效」默认关闭。开启后使用所选 Gear 的原粒子贴图和动画曲线。打歌演示暂停时，雾效会随画面一起停在当前帧。
 
-「速度」在 1.0 到 9.0 之间以 0.1 调整打歌演示的音符滚动，默认 6.0。有速度显示的 Gear 会更新底部的原版数字。触线、判定和连击时刻跟随演示原有时间轴。 [DJMAX 速度设置](https://store.steampowered.com/news/posts/?appids=960170&enddate=1600943834&feed=steam_community_announcements)
+「DJMAX 速度」在 1.0 到 9.0 之间以 0.1 调整打歌演示的音符滚动，默认 6.0。有速度显示的 Gear 会更新底部的原版数字。触线、判定和连击时刻跟随演示原有时间轴。 [DJMAX 速度设置](https://store.steampowered.com/news/posts/?appids=960170&enddate=1600943834&feed=steam_community_announcements)
 
 「时机」可同屏切换 FAST／SLOW 文字、判定条、双显示、隐藏或后置。旁边可选择 NORMAL、HARD 和 MAX 的刻度规则。「位置」使用实机的 −6 至 +8 档，正值向上。按住 Shift 点击左半边或右半边可分别试 FAST 和 SLOW。「键光」有全高、半高、四分之一和关闭四档。
 
@@ -51,7 +53,13 @@
 
 OSK 预览的「下落」和「上滚」也决定导出的舞台布置。上滚时底饰正向移到顶部，osu!stable 会读取包里的上滚设置。在 osu!lazer 中，到 osu!mania 规则设置选择与样包相同的滚动方向。默认导出使用静态侧饰，开启「侧饰动画」后也会播放选中侧饰的循环帧。角色等跨过轨道外沿的侧饰会完整合成到舞台前景。命令行用 `--animate-sides` 开启动态侧饰，用 `--upscroll` 导出上滚布局。 [osu!mania 皮肤格式](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage) · [osu!stable 方向字段](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania)
 
-各键数在同宽的边框内排列，底饰按原宽高比导出。同一尺寸的饰件帧在包里只写一组。Gear 的光柱沿用原精灵和逐列颜色，在 osu!mania 中随按键显示。原版只靠光柱反馈的轨道使用透明键帽。节拍饰件以 120 BPM 为导出参考。混搭时会对齐各子动画的循环接缝，长周期动态侧饰需要较多编号帧。 [饰件播放与取样](docs/谱面播放与皮肤导出.md#用原版控制器决定导出取样)
+各键数共用同宽的外框和统一的纵向投影。导出按场景中饰件的实际范围取样，带普通和 `@2x` 贴图，同布局的键数共用一组帧。超长循环若因双分辨率贴图需要使用 ZIP64，导出会以普通分辨率保留全部帧。Gear 的光柱沿用原精灵和逐列颜色，原版只靠光柱反馈的轨道使用透明键帽。节拍饰件以 120 BPM 为导出参考。混搭时会对齐各子动画的循环接缝，长周期动态侧饰需要较多编号帧。 [饰件播放与取样](docs/谱面播放与皮肤导出.md#用原版控制器决定导出取样)
+
+「OSK 预览」按 osu!lazer 的舞台图层、贴图尺寸和 `HitPosition` 绘制。下落的音符以前缘到达判定线为击键提示。血条外观跟随当前 Gear，血量和摆放由客户端处理，lazer 和 stable 的摆放规则有所不同。 [osu!mania 舞台贴图](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage) · [osu! 血条规范](https://osu.ppy.sh/wiki/en/Skinning/Interface#scorebar)
+
+在「OSK 预览」里点「试玩」，用舞台下方显示的 osu!mania 默认键位打完一段有短键、长键和变速的测试谱。可切换 4K、5K、6K、8K，设置滚动方向和速度，按 Esc 结束。末尾显示上一次有效击键或松手的早晚偏差。「保存对照谱」将同一谱面和音频写成 `.osz`，可与导出的 `.osk` 一起放进独立 osu!lazer。对照时选择同样的键数、方向、速度和键位，并把规则设为无模组。工作台采用该谱的 OD 5 判定窗，音频输出的延迟还取决于本机设备。 [独立 osu!lazer](#独立-osulazer-测试客户端)
+
+「osu! 流速」使用 lazer 的 1.0–40.0 刻度，可按 0.1 调整，默认 8.0。鼠标悬停可查看基准滚动时间。流速是游玩设置，导入皮肤后可在 osu!mania 规则设置中填入同样的值。 [osu!lazer 的滚动设置](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Configuration/ManiaRulesetConfigManager.cs)
 
 预览只生成当前查看的键数。勾选右侧的导出键数后，预览可以继续播放，保存时会生成所有勾选的配置。
 

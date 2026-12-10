@@ -8,7 +8,8 @@ from zipfile import ZipFile
 from PIL import Image, ImageDraw
 
 from converter import (Effect, Gear, KeyBeam, Lane, Skin, extract_gear, hold_images, note_sequence, populate,
-                       project_stage_light, stage_foreground, stage_frame_count, stage_loop_frames, write_archive)
+                       project_stage_light, stage_foreground, stage_frame_count, stage_loop_frames, stage_pixels,
+                       write_archive)
 from decorations import decoration_periods, extract_decorations, fit_decoration_cycles
 from source_preview import Clip, Node, Scene, Sprite, Texture, assign_decoration_slots
 from sounds import SoundPreset, SoundSample
@@ -144,6 +145,19 @@ class NotesTest(unittest.TestCase):
         self.assertEqual(skin.images["mania-stage-bottom.png"].size, (72, 29))
         self.assertEqual(skin.rows[5]["HitPosition"], "405")
 
+    def test_gear_health_and_hit_line_have_normal_and_high_resolution_textures(self):
+        source = Image.new("RGBA", (360, 10), (30, 210, 185, 255))
+        line = Image.new("RGBA", (502, 36), "white")
+        gear = Gear({4: [(None, None)]*4}, line, (0, 0, 0), health=source)
+        skin = Skin(gear=gear)
+        populate(skin, (4,))
+        self.assertEqual(skin.rows[4]["StageHint"], "mania-stage-hint")
+        self.assertEqual(skin.images["mania-stage-hint@2x.png"].height, 5)
+        fill = skin.images["scorebar-colour.png"]
+        self.assertEqual(fill.getpixel((0, 0)), source.getpixel((0, 0)))
+        self.assertEqual(skin.images["scorebar-colour@2x.png"].size, (2*fill.width, 2*fill.height))
+        self.assertIsNotNone(skin.images["scorebar-bg@2x.png"].getbbox())
+
     def test_modes_with_missing_keys_use_a_separate_compact_footer(self):
         footer = Image.new("RGBA", (160, 64), "blue")
         key = Image.new("RGBA", (24, 20), "white")
@@ -258,6 +272,28 @@ class NotesTest(unittest.TestCase):
 
 
 class AnimationTest(unittest.TestCase):
+    def test_packed_foreground_preserves_archive_pixels(self):
+        red = Image.new("RGBA", (48, 24), (255, 0, 0, 180))
+        green = Image.new("RGBA", (48, 24), (0, 255, 0, 210))
+        skin = Skin(decorations={"bottom": Effect([red, green], 20, pixel_ratio=2)})
+        with patch("converter.STAGE_FRAME_MEMORY", 0):
+            populate(skin, (4,))
+        sink = BytesIO()
+        write_archive(skin, sink, "Packed foreground")
+        with ZipFile(sink) as archive:
+            self.assertIsNone(archive.testzip())
+            with Image.open(BytesIO(archive.read("mania-stage-bottom-0@2x.png"))) as frame:
+                self.assertEqual(frame.getpixel((0, 0)), red.getpixel((0, 0)))
+            with Image.open(BytesIO(archive.read("mania-stage-bottom-5@2x.png"))) as frame:
+                self.assertEqual(frame.getpixel((0, 0)), green.getpixel((0, 0)))
+        compact = Skin(decorations=skin.decorations)
+        with patch("converter.STAGE_FRAME_MEMORY", 0), patch("converter.ZIP64_LIMIT", 100):
+            populate(compact, (4,))
+        self.assertEqual(compact.stage_foregrounds[4].pixel_ratio, 1)
+        self.assertEqual(stage_frame_count(compact.stage_foregrounds[4]), 6)
+        self.assertNotIn("mania-stage-bottom-0@2x.png", compact.images)
+        self.assertIn("mania-stage-bottom-5.png", compact.images)
+
     def test_side_art_that_crosses_a_rail_remains_in_one_foreground_image(self):
         image = Image.new("RGBA", (100, 200), "red")
         texture = Texture(image, .5, .5, 1, (0, 0, 0, 0))
@@ -267,10 +303,11 @@ class AnimationTest(unittest.TestCase):
             effects = extract_decorations(None, ())
 
         side = effects["left"]
-        self.assertEqual(side.overlap, 36)
+        self.assertEqual(side.overlap / side.pixel_ratio, 36)
         later = Image.new("RGBA", side.frames[0].size, "green")
         later.putalpha(side.frames[0].getchannel("A"))
-        effects["left"] = Effect([side.frames[0], later], 20, side.overlap)
+        effects["left"] = Effect([side.frames[0], later], 20, side.overlap,
+                                 pixel_ratio=side.pixel_ratio, source_bounds=side.source_bounds)
         effects["bottom"] = Effect([Image.new("RGBA", (160, 64), "blue")], 60)
         gear = Gear({5: [(Image.new("RGBA", (24, 20), "white"), None)] * 5}, None, (0, 0, 0))
         skin = Skin(gear=gear, decorations=effects)
@@ -280,24 +317,25 @@ class AnimationTest(unittest.TestCase):
 
         frame, = skin.stage_foregrounds[5].frames
         self.assertIsNone(skin.images["mania-stage-left.png"].getbbox())
-        self.assertEqual(frame.getpixel((21, 460)), (255, 0, 0, 255))
-        self.assertEqual(frame.getpixel((23, 460)), (255, 0, 0, 255))
-        self.assertEqual(frame.getpixel((130, 460)), (0, 0, 255, 255))
-        self.assertEqual(animated.stage_foregrounds[5].frames[1].getpixel((23, 460)), (0, 128, 0, 255))
+        self.assertEqual(frame.getpixel((42, 920)), (255, 0, 0, 255))
+        self.assertEqual(frame.getpixel((46, 920)), (255, 0, 0, 255))
+        self.assertEqual(frame.getpixel((260, 920)), (0, 0, 255, 255))
+        self.assertEqual(animated.stage_foregrounds[5].frames[1].getpixel((46, 920)), (0, 128, 0, 255))
 
     def test_foreground_side_frame_extends_past_legacy_crop(self):
         image = Image.new("RGBA", (332, 1080), "red")
         texture = Texture(image, .5, .5, 1, (0, 0, 0, 0))
         frame = Sprite(texture, 400, 332, 1080, 1, (), 0, False, False)
-        node = Node(("Gear", "FgPanel", "D2Deco", "GearLeft"), None, -417, 0, 1, 1, 0, True, (frame,), ())
+        node = Node(("Gear", "FgPanel", "D2Deco", "GearLeft"), None, -417, -90, 1, 1, 0, True, (frame,), ())
         scene = assign_decoration_slots(Scene((node,), ()))
         with patch("source_preview.extract_source_gear", return_value=scene):
             decorations = extract_decorations(None, ())
 
         self.assertEqual(set(decorations), {"left"})
         output, = decorations["left"].frames
-        self.assertEqual(output.size, (109, 346))
-        self.assertEqual(output.getpixel((0, 172)), (255, 0, 0, 255))
+        self.assertEqual(decorations["left"].pixel_ratio, 2)
+        self.assertEqual(output.height, 1170)
+        self.assertEqual(output.getpixel((0, 1160)), (255, 0, 0, 255))
 
     def test_long_beat_loop_uses_native_phase_and_keeps_target_duration(self):
         image = Image.new("RGBA", (32, 40), "white")
@@ -313,14 +351,14 @@ class AnimationTest(unittest.TestCase):
             decorations = extract_decorations(None, ())
         left = decorations["left"]
         self.assertEqual(len(left.frames), 180)
-        self.assertEqual(left.frames[0].getpixel((5, 172)), (0, 255, 255, 255))
-        self.assertEqual(left.frames[90].getpixel((5, 172)), (255, 255, 255, 255))
+        self.assertEqual(left.frames[0].getpixel((5, 540)), (0, 255, 255, 255))
+        self.assertEqual(left.frames[90].getpixel((5, 540)), (255, 255, 255, 255))
 
         skin = Skin(decorations=decorations)
         populate(skin, (4,), animate_sides=True)
         overlay = skin.stage_foregrounds[4]
         self.assertEqual(stage_frame_count(overlay), 16*60)
-        self.assertIs(skin.images["mania-stage-bottom-480.png"], overlay.frames[90])
+        self.assertIs(skin.images["mania-stage-bottom-480@2x.png"], overlay.frames[90])
         self.assertIn("mania-stage-bottom-959.png", skin.images)
         self.assertNotIn("mania-stage-bottom-960.png", skin.images)
 
@@ -330,7 +368,7 @@ class AnimationTest(unittest.TestCase):
         foreground = stage_foreground(216, bottom, {"left": side})
 
         self.assertEqual(stage_frame_count(foreground), 20 * 60)
-        middle = foreground.frames[len(foreground.frames) // 2]
+        middle = stage_pixels(foreground.frames[len(foreground.frames) // 2])
         self.assertEqual(middle.getpixel((2, 100)), (10, 0, 0, 255))
 
     def test_composite_fits_whole_repetitions_when_the_exact_period_is_over_the_limit(self):
@@ -339,8 +377,8 @@ class AnimationTest(unittest.TestCase):
         foreground = stage_foreground(216, bottom, {"left": side})
 
         self.assertEqual(stage_frame_count(foreground), 24 * 60)
-        self.assertEqual(foreground.frames[-1].getpixel((2, 100)), (12, 0, 0, 255))
-        self.assertEqual(foreground.frames[0].getpixel((2, 100)), (0, 0, 0, 255))
+        self.assertEqual(stage_pixels(foreground.frames[-1]).getpixel((2, 100)), (12, 0, 0, 255))
+        self.assertEqual(stage_pixels(foreground.frames[0]).getpixel((2, 100)), (0, 0, 0, 255))
 
     def test_complete_period_includes_the_slowest_authored_cycle(self):
         self.assertEqual(stage_loop_frames([30, 72, Fraction(1200, 13), 120]), 60 * 60)

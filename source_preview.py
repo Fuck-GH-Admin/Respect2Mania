@@ -848,12 +848,20 @@ class HealthBinding:
     origin: tuple[float,float]
 
 
+def read_health_bar(pointer, data=None):
+    file = pointer.deref().assets_file
+    if data is None:
+        data = pointer.deref_parse_as_dict()
+    if not data["m_Enabled"] or not (progress := dereference(file,data["m_spriteProgressBar"])):
+        return None
+    return dereference(progress.deref().assets_file,progress.deref_parse_as_dict()["m_spriteBar"])
+
+
 def read_gear_health(pointer, clip_sets):
     file = pointer.deref().assets_file
     data = pointer.deref_parse_as_dict()
-    if not data["m_Enabled"] or not (progress := dereference(file,data["m_spriteProgressBar"])):
+    if not (bar := read_health_bar(pointer, data)):
         return None
-    bar = dereference(progress.deref().assets_file,progress.deref_parse_as_dict()["m_spriteBar"])
     renderer = bar.deref_parse_as_object()
     size = renderer.m_Sprite.deref_parse_as_object().m_Rect
     origin = transform_of(renderer).deref_parse_as_object().m_LocalPosition

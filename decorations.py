@@ -2,15 +2,16 @@
 
 from dataclasses import replace
 from fractions import Fraction
+from math import ceil, floor
 import re
 
 from PIL import Image, ImageChops
 
-from converter import COLUMN_WIDTHS, LEGACY_SCALE, LEGACY_STAGE_FPS, Effect, stage_loop_frames, stage_sample_count
+from converter import (COLUMN_WIDTHS, LEGACY_SCALE, LEGACY_STAGE_FPS, Effect, PackedStageFrame,
+                       stage_loop_frames, stage_pixels, stage_sample_count, store_stage_frame)
 
 # A four-beat measure lasts two seconds at the 120 BPM export reference.
 MEASURE_SECONDS = 2
-DETAIL = .32
 VIEWPORTS = {
     "left": (-960, -540, -240, 540),
     "right": (240, -540, 960, 540),
@@ -125,26 +126,47 @@ def fit_decoration_cycles(scene, period):
                    clips=tuple(map(fit_clip, scene.clips)))
 
 
+def layer_bounds(layer):
+    a, b, c, d, x, y = layer.matrix
+    points = [(a*u+b*v+x, c*u+d*v+y) for u in (layer.x, layer.x+layer.width)
+              for v in (layer.top, layer.top-layer.height)]
+    xs, ys = zip(*points)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def bake_slot(scene, slot, period, textures):
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QImage, QPainter
 
     from source_render import paint_source_layer
 
-    left, bottom, right, top = VIEWPORTS[slot]
-    if slot == "left":
-        right = VIEWPORTS["right"][0]
-    elif slot == "right":
-        left = VIEWPORTS["left"][2]
-    width, height = round((right-left)*DETAIL), round((top-bottom)*DETAIL)
-    viewport = QRectF(0, 0, width, height)
-    origin = QPointF(-left*DETAIL, top*DETAIL)
     count = stage_sample_count(period)
     scene = fit_decoration_cycles(scene, period)
+    times = (float(index * period / (count * LEGACY_STAGE_FPS)) for index in range(count))
+    samples = [scene.layers(time, measure=time/MEASURE_SECONDS, decoration_slots=(slot,), settled=True)
+               for time in times]
+    bounds = [layer_bounds(layer) for layers in samples for layer in layers if layer.alpha]
+    if not bounds:
+        return None
+    left, bottom, right, top = VIEWPORTS[slot]
+    bottom = floor(min(bottom, min(box[1] for box in bounds)))
+    if slot == "left":
+        right = min(VIEWPORTS["right"][0], ceil(max(right, max(box[2] for box in bounds))))
+        left = max(left, floor(min(VIEWPORTS[slot][2]-1, min(box[0] for box in bounds))))
+    elif slot == "right":
+        left = max(VIEWPORTS["left"][2], floor(min(left, min(box[0] for box in bounds))))
+        right = min(right, ceil(max(VIEWPORTS[slot][0]+1, max(box[2] for box in bounds))))
+    else:
+        from source_preview import HIT_Y
+
+        half = min(VIEWPORTS["right"][2], ceil(max(right, max(max(-box[0], box[2]) for box in bounds))))
+        left, right = -half, half
+        top = min(HIT_Y, ceil(max(top, max(box[3] for box in bounds))))
+    width, height = right-left, top-bottom
+    viewport = QRectF(0, 0, width, height)
+    origin = QPointF(-left, top)
     frames = []
-    for index in range(count):
-        time = float(index * period / (count * LEGACY_STAGE_FPS))
-        layers = scene.layers(time, measure=time/MEASURE_SECONDS, decoration_slots=(slot,), settled=True)
+    for layers in samples:
         target = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
         target.fill(Qt.GlobalColor.transparent)
         tinted, masks = {}, {}
@@ -168,33 +190,39 @@ def bake_slot(scene, slot, period, textures):
         try:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             for layer in sorted(layers, key=lambda item: item.order):
-                paint_source_layer(painter, layer, viewport, origin, DETAIL, masks, picture)
+                paint_source_layer(painter, layer, viewport, origin, 1, masks, picture)
         finally:
             painter.end()
         rgba = target.convertToFormat(QImage.Format.Format_RGBA8888)
-        frames.append(Image.frombytes("RGBA", (width, height), rgba.bits()))
+        frames.append(store_stage_frame(Image.frombytes("RGBA", (width, height), rgba.bits()), count))
     boxes = [box for frame in frames if (box := frame.getbbox())]
     if not boxes:
         return None
     overlap = 0
     if slot in ("left", "right"):
         edge = VIEWPORTS[slot][2 if slot == "left" else 0]
-        seam = round((edge-left)*DETAIL)
+        seam = edge-left
         x0 = min(seam, min(box[0] for box in boxes))
         x1 = max(seam, max(box[2] for box in boxes))
-        frames = [frame.crop((x0, 0, x1, height)) for frame in frames]
         overlap = x1-seam if slot == "left" else seam-x0
-        if overlap:
-            # Project both halves onto the same horizontal scale as the lanes.
-            # The image stays intact when the foreground crosses the rail.
-            source_width = VIEWPORTS["right"][0] - VIEWPORTS["left"][2]
-            scale = sum(COLUMN_WIDTHS[4]) * LEGACY_SCALE / (source_width * DETAIL)
-            outer_width = round((x1-x0-overlap) * scale)
-            overlap = round(overlap * scale)
-            frames = [frame.resize((outer_width+overlap, height), Image.Resampling.LANCZOS) for frame in frames]
-    if all(ImageChops.difference(frames[0], frame).getbbox(alpha_only=False) is None for frame in frames[1:]):
+        # Match the lanes' horizontal scale. StageLeft and StageRight measure
+        # their native width in framework pixels, unlike StageBottom.
+        source_width = VIEWPORTS["right"][0] - VIEWPORTS["left"][2]
+        scale = sum(COLUMN_WIDTHS[4]) * LEGACY_SCALE * 2 / source_width
+        outer_width = round((x1-x0-overlap) * scale)
+        overlap = round(overlap * scale)
+        size = max(1, outer_width+overlap), height
+        frames = [store_stage_frame(stage_pixels(frame).crop((x0, 0, x1, height))
+                                   .resize(size, Image.Resampling.LANCZOS), count) for frame in frames]
+    first = frames[0]
+    if isinstance(first, PackedStageFrame):
+        identical = all(first.png == frame.png for frame in frames[1:])
+    else:
+        identical = all(ImageChops.difference(first, frame).getbbox(alpha_only=False) is None for frame in frames[1:])
+    if identical:
         frames = frames[:1]
-    return Effect(frames, float(count * LEGACY_STAGE_FPS / period), overlap)
+    return Effect(frames, float(count * LEGACY_STAGE_FPS / period), overlap, pixel_ratio=2,
+                  source_bounds=(left, bottom, right, top))
 
 
 def extract_decorations(root, _modes):

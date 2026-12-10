@@ -1,7 +1,7 @@
 """Convert selected DJMAX sprite assets into an osu!mania skin archive."""
 
-from collections import OrderedDict
-from dataclasses import dataclass, field
+from collections import Counter, OrderedDict
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cached_property
 from io import BytesIO
@@ -9,10 +9,10 @@ from math import ceil, gcd, lcm
 from pathlib import Path
 from statistics import median
 from tempfile import NamedTemporaryFile
-from zipfile import ZIP_STORED, ZipFile
+from zipfile import ZIP64_LIMIT, ZIP_STORED, ZipFile
 import os
 
-from PIL import Image, ImageChops, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageEnhance, ImageOps, ImageStat
 from UnityPy import Environment
 from UnityPy.classes import PPtr
 
@@ -32,10 +32,12 @@ LEGACY_STAGE_FPS = 60
 STAGE_LOOP_BUDGET = LEGACY_STAGE_FPS * 60
 MAX_STAGE_SAMPLES = 180
 MIN_LONG_STAGE_BAKE_FPS = 6
+STAGE_FRAME_MEMORY = 64 * 1024 * 1024
 OSU_COMBO_PREFIX = "combo"
 OSU_COMBO_POSITION = 140
 MANIA_MARKER_FPS = 60
 MANIA_HOLD_BODY_FRAME_MS = 30
+OSU_LIGHTING_SPAN = 72  # Native texture pixels at the client's default 30px column width.
 DEFAULTS = {
     "note": "NoteTradition",
     "gear": "GearBus",
@@ -155,11 +157,41 @@ class Lane:
         return frames[index % len(frames)] if frames else getattr(self, part)
 
 
+class PackedStageFrame:
+    """Hold a high-resolution frame as PNG until the preview needs its pixels."""
+
+    def __init__(self, image):
+        self.size = self.width, self.height = image.size
+        self.bounds = image.getbbox()
+        output = BytesIO()
+        image.save(output, "PNG", compress_level=2)
+        self.png = output.getvalue()
+
+    def getbbox(self):
+        return self.bounds
+
+    def decode(self):
+        with Image.open(BytesIO(self.png)) as image:
+            return image.copy()
+
+
+def stage_pixels(image):
+    return image.decode() if isinstance(image, PackedStageFrame) else image
+
+
+def store_stage_frame(image, count):
+    if image.width * image.height * count * 4 > STAGE_FRAME_MEMORY:
+        return PackedStageFrame(image)
+    return image
+
+
 @dataclass
 class Effect:
-    frames: list[Image.Image]
+    frames: list[Image.Image | PackedStageFrame]
     fps: float
     overlap: int = 0  # Side image pixels that extend over the lanes.
+    pixel_ratio: int = 1
+    source_bounds: tuple[int, int, int, int] | None = None
 
 
 @dataclass
@@ -175,11 +207,12 @@ class Gear:
     line: Image.Image | None
     color: tuple[int, int, int]
     stage_lights: dict[int, StageLight] = field(default_factory=dict)
+    health: Image.Image | None = None
 
 
 @dataclass
 class Skin:
-    images: dict[str, Image.Image] = field(default_factory=dict)
+    images: dict[str, Image.Image | PackedStageFrame] = field(default_factory=dict)
     rows: dict[int, dict[str, str]] = field(default_factory=dict)
     notes: dict[int, list[Lane]] = field(default_factory=dict)
     gear: Gear | None = None
@@ -570,10 +603,13 @@ def project_stage_light(beams):
 
 
 def extract_gear(root, modes):
+    from source_preview import read_health_bar, read_texture
+
     file = root.deref().assets_file
     entries = None
     line = None
     color = (15, 19, 27)
+    health = None
     for path, components in walk(root):
         name = path[-1].lower()
         if name == "judgmentline" and line is None:
@@ -586,11 +622,16 @@ def extract_gear(root, modes):
                 sample = sprite_image(background, 64).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
                 if sample[3]:
                     color = tuple(round(channel * sample[3] / 255) for channel in sample[:3])
-        if entries is None:
+        if entries is None or len(path) == 1:
             for class_name, component in scripts(components):
                 if class_name == "SteamGearButtonsController":
                     entries = component.deref_parse_as_dict()["m_trackButtons"]
-                    break
+                elif class_name == "SteamGearControllerV2":
+                    data = component.deref_parse_as_dict()
+                    pointer = dereference(component.deref().assets_file, data.get("m_hp"))
+                    if pointer and (bar := read_health_bar(pointer)):
+                        renderer = bar.deref_parse_as_object()
+                        health = read_texture(renderer.m_Sprite, renderer.m_FlipX, renderer.m_FlipY).image
     if entries is None:
         raise ValueError("找不到 Gear 按键配置。")
     refs = {(row["m_keyMode"], row["m_trackId"]): row for row in entries}
@@ -627,7 +668,7 @@ def extract_gear(root, modes):
                                sprite_image(active_sprite, 256) if active_sprite else None))
         if stage_light := project_stage_light(beams):
             stage_lights[mode] = stage_light
-    return Gear(keys, line, color, stage_lights)
+    return Gear(keys, line, color, stage_lights, health)
 
 
 def extract_judgements(root, _):
@@ -694,6 +735,66 @@ def put(skin, name, image):
     return name
 
 
+def skin_resolution(image, ratio):
+    return stage_pixels(image).resize(tuple(max(1, round(value / ratio)) for value in image.size),
+                                      Image.Resampling.LANCZOS)
+
+
+def put_stage_frames(skin, prefix, effect):
+    frames = effect.frames
+    count = stage_frame_count(effect) if len(frames) > 1 else 1
+    indices = tuple(index * len(frames) // count for index in range(count))
+    sd_frames = [store_stage_frame(skin_resolution(frame, 2), len(frames)) for frame in frames] if effect.pixel_ratio == 2 else frames
+    use_hd = effect.pixel_ratio == 2
+    if use_hd and isinstance(frames[0], PackedStageFrame):
+        hd_size = sum(len(frames[i].png) for i in indices)
+        # Avoid requiring ZIP64 just to add a second copy of a long animation.
+        if hd_size > ZIP64_LIMIT // 2:
+            sd_frames = [frame if isinstance(frame, PackedStageFrame) else PackedStageFrame(frame)
+                         for frame in sd_frames]
+            if hd_size + sum(len(sd_frames[i].png) for i in indices) >= ZIP64_LIMIT:
+                use_hd = False
+                skin.warnings.append("舞台动画过大，使用普通分辨率保留全部帧。")
+    for index in range(count):
+        sample = indices[index]
+        name = f"{prefix}-{index}" if count > 1 else prefix
+        image = stage_pixels(frames[sample]) if count == 1 else frames[sample]
+        if use_hd:
+            put(skin, name + "@2x", image)
+        put(skin, name, stage_pixels(sd_frames[sample]) if count == 1 else sd_frames[sample])
+    return effect if use_hd or effect.pixel_ratio == 1 else replace(effect, frames=sd_frames, pixel_ratio=1)
+
+
+def compact_hit_line(source):
+    # Lazer uses 0.9 logical pixels of height per texel after the HD scale.
+    # Keep the authored colour/shape close to the actual judgement centre.
+    crop = source.crop(source.getbbox())
+    return crop.resize((min(432, crop.width), 5), Image.Resampling.LANCZOS)
+
+
+def fit_key_cap(image, height):
+    if image.height <= height:
+        return image
+    art = image.resize((max(1, round(image.width*height/image.height)), height), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (image.width, height))
+    canvas.paste(art, ((image.width-art.width)//2, 0))
+    return canvas
+
+
+def put_gear_health(skin, source):
+    # The DJMAX fill is stored as a left-to-right strip before Unity rotates it.
+    # Legacy osu! handles the health value and, in stable mania, the rotation.
+    scale = LEGACY_STAGE_HEIGHT / 1080
+    width = max(2, round(source.width * scale))
+    height = max(2, round(source.height * scale))
+    fill = source.resize((2*width, 2*height), Image.Resampling.LANCZOS)
+    bg = Image.new("RGBA", (2*(width+10), 2*(height+20)))
+    dim = ImageEnhance.Brightness(fill).enhance(.24)
+    bg.paste(dim, (10, 32))
+    put_stage_frames(skin, "scorebar-bg", Effect([bg], 60, pixel_ratio=2))
+    put_stage_frames(skin, "scorebar-colour", Effect([fill], 60, pixel_ratio=2))
+
+
 def stage_loop_frames(periods):
     periods = set(periods)
     if not periods:
@@ -734,29 +835,45 @@ def stage_foreground(width, footer, sides, *, upscroll=False):
         return footer
     # Legacy side sprites use intrinsic width and stretch vertically. The
     # foreground slot applies a fixed 1.6 scale to both axes instead.
-    side_widths = {side: max(1, round(effect.frames[0].width / LEGACY_SCALE))
+    density = max(effect.pixel_ratio for effect in ([footer] if footer else []) + list(sides.values()))
+    width *= density
+    height = LEGACY_STAGE_HEIGHT * density
+    side_widths = {side: max(1, round(effect.frames[0].width * density / (LEGACY_SCALE * effect.pixel_ratio)))
                    for side, effect in sides.items()}
-    overlaps = {side: round(effect.overlap / LEGACY_SCALE) for side, effect in sides.items()}
+    overlaps = {side: round(effect.overlap * density / (LEGACY_SCALE * effect.pixel_ratio))
+                for side, effect in sides.items()}
     margins = {side: side_widths[side] - overlaps[side] for side in sides}
     margin = max(margins.values())
-    sequences = {}
     if footer:
-        sequences["bottom"] = footer
-    for side, effect in sides.items():
-        size = side_widths[side], LEGACY_STAGE_HEIGHT
-        sequences[side] = Effect([frame.resize(size, Image.Resampling.LANCZOS) for frame in effect.frames], effect.fps)
+        footer_width = footer.frames[0].width * density // footer.pixel_ratio
+        margin = max(margin, ceil((footer_width-width)/2))
+    sequences = dict(sides)
+    if footer:
+        sequences = {"bottom": footer, **sequences}
     periods = {slot: stage_frame_period(effect) for slot, effect in sequences.items()}
     period = stage_loop_frames(periods[slot] for slot, effect in sequences.items() if len(effect.frames) > 1)
     count = stage_sample_count(period)
     repeats = {slot: max(1, round(period / value)) for slot, value in periods.items()}
     frames = []
+    previous = {}
     for index in range(count):
-        canvas = Image.new("RGBA", (width + 2 * margin, LEGACY_STAGE_HEIGHT))
+        canvas = Image.new("RGBA", (width + 2 * margin, height))
         for slot, effect in sequences.items():
             sequence = effect.frames
-            frame = sequence[(index * repeats[slot] * len(sequence) // count) % len(sequence)]
+            source = sequence[(index * repeats[slot] * len(sequence) // count) % len(sequence)]
+            if slot not in previous or previous[slot][0] is not source:
+                frame = stage_pixels(source)
+                if slot == "bottom":
+                    size = tuple(value*density//effect.pixel_ratio for value in frame.size)
+                else:
+                    size = side_widths[slot], height
+                if frame.size != size:
+                    frame = frame.resize(size, Image.Resampling.LANCZOS)
+                previous[slot] = source, frame
+            else:
+                frame = previous[slot][1]
             if slot == "bottom":
-                y = 0 if upscroll else LEGACY_STAGE_HEIGHT - frame.height
+                y = 0 if upscroll else height - frame.height
                 position = (margin + (width - frame.width) // 2, y)
             else:
                 position = (margin - margins[slot] if slot == "left" else margin + width - overlaps[slot], 0)
@@ -764,11 +881,17 @@ def stage_foreground(width, footer, sides, *, upscroll=False):
                 canvas.alpha_composite(frame, position)
             else:
                 canvas.paste(frame, position)
-        frames.append(canvas)
-    return Effect(frames, float(count * LEGACY_STAGE_FPS / period))
+        frames.append(store_stage_frame(canvas, count))
+    return Effect(frames, float(count * LEGACY_STAGE_FPS / period), pixel_ratio=density)
 
 
 def populate(skin, modes, *, animate_sides=False, upscroll=False):
+    if skin.gear and skin.gear.health is not None:
+        put_gear_health(skin, skin.gear.health)
+    hint = None
+    if skin.gear and skin.gear.line is not None and skin.gear.line.getbbox():
+        hint = "mania-stage-hint"
+        put_stage_frames(skin, hint, Effect([compact_hit_line(skin.gear.line)], 60, pixel_ratio=2))
     for char, image in skin.combo_digits.items():
         put(skin, f"{OSU_COMBO_PREFIX}-{char}", image)
     if skin.judgements:
@@ -785,23 +908,35 @@ def populate(skin, modes, *, animate_sides=False, upscroll=False):
         # Legacy mania lighting receives timing from the target client.
         indices = [min(len(effect.frames) - 1, int(i * fps / 60))
                    for i in range(min(180, max(1, round(len(effect.frames) * 60 / fps))))]
+        frames_hd = {i: ImageOps.contain(effect.frames[i], (2*OSU_LIGHTING_SPAN,)*2, Image.Resampling.LANCZOS)
+                     for i in set(indices)}
+        frames_sd = {i: skin_resolution(image, 2) for i, image in frames_hd.items()}
         for prefix in ("lightingN", "lightingL"):
-            if len(indices) == 1:
-                put(skin, prefix, effect.frames[indices[0]])
-            else:
-                for i, frame in enumerate(indices):
-                    put(skin, f"{prefix}-{i}", effect.frames[frame])
+            for index, frame in enumerate(indices):
+                name = prefix if len(indices) == 1 else f"{prefix}-{index}"
+                put(skin, name, frames_sd[frame])
+                put(skin, name + "@2x", frames_hd[frame])
     foreground_sides = {}
+    source_bottom = min((-540, *(effect.source_bounds[1] for effect in skin.decorations.values()
+                                  if effect.source_bounds)))
+    source_height = 540 - source_bottom
     for slot, effect in skin.decorations.items():
         if slot != "bottom":
+            if effect.source_bounds and (padding := effect.source_bounds[1]-source_bottom):
+                frames = [store_stage_frame(ImageOps.expand(stage_pixels(frame), (0, 0, 0, padding)), len(effect.frames))
+                          for frame in effect.frames]
+                effect = replace(effect, frames=frames)
             representative = next((frame for frame in effect.frames if frame.getbbox()), effect.frames[0])
             if effect.overlap or (animate_sides and len(effect.frames) > 1):
-                foreground_sides[slot] = effect if animate_sides else Effect([representative], effect.fps, effect.overlap)
-                representative = transparent()
-            put(skin, f"mania-stage-{slot}", representative)
+                foreground_sides[slot] = effect if animate_sides else replace(effect, frames=[representative])
+                put(skin, f"mania-stage-{slot}", Image.new("RGBA", (1, 1)))
+            else:
+                put_stage_frames(skin, f"mania-stage-{slot}", replace(effect, frames=[representative]))
             if len(effect.frames) > 1:
                 for i, frame in enumerate(effect.frames):
-                    put(skin, f"respect2mania/{slot}/{i:03}", frame)
+                    put(skin, f"respect2mania/{slot}/{i:03}",
+                        store_stage_frame(skin_resolution(frame, effect.pixel_ratio), len(effect.frames))
+                        if effect.pixel_ratio > 1 else frame)
     note_names = {}
     foregrounds = {}
     light_names = {}
@@ -822,44 +957,60 @@ def populate(skin, modes, *, animate_sides=False, upscroll=False):
         if skin.combo_digits:
             row["ComboPosition"] = str(OSU_COMBO_POSITION)
         keys = skin.gear.keys[mode] if skin.gear else ()
+        key_height = max((image.height for pair in keys for image in pair if image is not None), default=0)
+        cap_height = key_height
         key_padding = 0
         footer_size = None
+        footer_padding = 0
         if bottom := skin.decorations.get("bottom"):
             frame = bottom.frames[0]
-            # osu! scales both the legacy column widths and StageBottom from 480p.
-            scale = stage_width / frame.width
+            if bottom.source_bounds:
+                from source_preview import HIT_Y
+
+                x0, y0, x1, y1 = bottom.source_bounds
+                scale_x = stage_width / 480
+                scale_y = LEGACY_STAGE_HEIGHT / source_height
+                width, height = (x1-x0)*scale_x, (y1-y0)*scale_y
+                footer_padding = round((y0-source_bottom)*scale_y)
+                # StageBottom sits above the keys in a legacy skin. Give the
+                # caps a compact area of their own close to the authored line.
+                cap_height = min(key_height, round(24*LEGACY_SCALE))
+                row["HitPosition"] = str(round((540-HIT_Y)*scale_y))
+            else:
+                width, height = stage_width, frame.height * stage_width / frame.width
+            limit = LEGACY_STAGE_HEIGHT - 240 - ceil(cap_height / LEGACY_SCALE) - footer_padding - 4
             if not keys or any(idle is None and active is None for idle, active in keys):
                 # The client positions fallback keys itself, so keep their lower overlay shallow.
-                scale = min(scale, 29 / frame.height)
-            footer_size = (max(1, round(frame.width * scale)), max(1, round(frame.height * scale)))
-            # Only the centre footer occupies space under the keys.
-            key_padding = ceil(footer_size[1] * LEGACY_SCALE)
-            key_height = max((image.height for pair in keys for image in pair if image is not None), default=0)
-            hit_position = LEGACY_STAGE_HEIGHT - ceil((key_padding + key_height) / LEGACY_SCALE) - 8
-            row["HitPosition"] = str(max(240, min(405, hit_position)))
+                limit = min(limit, 29)
+            fit = min(1, max(1, limit) / height)
+            footer_size = max(1, round(width * fit)), max(1, round(height * fit))
+            key_padding = ceil((footer_size[1] + footer_padding) * LEGACY_SCALE)
+            gap = 4 if bottom.source_bounds else 8
+            hit_position = LEGACY_STAGE_HEIGHT - ceil((key_padding + cap_height) / LEGACY_SCALE) - gap
+            row["HitPosition"] = str(max(240, min(int(row["HitPosition"]), hit_position)))
         if footer_size or foreground_sides:
-            layout = stage_width, footer_size
+            layout = stage_width, footer_size, footer_padding
             if layout not in foregrounds:
-                footer = (Effect([frame.resize(footer_size, Image.Resampling.LANCZOS) for frame in bottom.frames], bottom.fps)
-                          if footer_size else None)
+                footer = None
+                if footer_size:
+                    density = bottom.pixel_ratio
+                    size = tuple(value*density for value in footer_size)
+                    border = (0, footer_padding*density, 0, 0) if upscroll else (0, 0, 0, footer_padding*density)
+                    footer_frames = [store_stage_frame(ImageOps.expand(
+                        stage_pixels(frame).resize(size, Image.Resampling.LANCZOS), border), len(bottom.frames))
+                                     for frame in bottom.frames]
+                    footer = replace(bottom, frames=footer_frames)
                 foreground = stage_foreground(stage_width, footer, foreground_sides, upscroll=upscroll)
                 prefix = "mania-stage-bottom" if not foregrounds else f"mania-stage-bottom-layout{len(foregrounds)+1}"
-                frames = foreground.frames
-                if len(frames) == 1:
-                    put(skin, prefix, frames[0])
-                else:
-                    # Lazer reads consecutive files at 60 FPS. All key counts
-                    # with this geometry reference the same numbered sequence.
-                    period = stage_frame_count(foreground)
-                    for i in range(period):
-                        put(skin, f"{prefix}-{i}", frames[i * len(frames) // period])
+                foreground = put_stage_frames(skin, prefix, foreground)
                 foregrounds[layout] = prefix, foreground
             prefix, foreground = foregrounds[layout]
             skin.stage_foregrounds[mode] = foreground
             row["StageBottom"] = prefix
         if skin.gear:
-            if skin.gear.line is not None and skin.gear.line.getbbox():
-                row["StageHint"] = put(skin, "mania-stage-hint", skin.gear.line)
+            row["ColourColumnLine"] = "255,255,255,128"
+            if hint:
+                row["StageHint"] = hint
             if light := skin.gear.stage_lights.get(mode):
                 key = id(light.image)
                 if key not in light_names:
@@ -873,6 +1024,10 @@ def populate(skin, modes, *, animate_sides=False, upscroll=False):
             for index, (idle, active) in enumerate(keys):
                 row[f"Colour{index + 1}"] = ",".join(map(str, (*skin.gear.color, 255)))
                 if idle is not None or active is not None:
+                    if idle is not None:
+                        idle = fit_key_cap(idle, cap_height)
+                    if active is not None:
+                        active = fit_key_cap(active, cap_height)
                     if key_padding:
                         border = (0, 0, 0, key_padding)
                         if idle is not None:
@@ -912,13 +1067,24 @@ def populate(skin, modes, *, animate_sides=False, upscroll=False):
 def write_archive(skin, stream, name, author="DJMAX RESPECT V", *, sound_presets=()):
     with ZipFile(stream, "w", ZIP_STORED) as output:
         output.writestr("skin.ini", skin.ini(name, author).encode("utf-8-sig"))
+        remaining = Counter(map(id, skin.images.values()))
         encoded = {}
         for filename, image in skin.images.items():
-            if id(image) not in encoded:
+            if isinstance(image, PackedStageFrame):
+                output.writestr(filename, image.png)
+                continue
+            key = id(image)
+            packet = encoded.get(key)
+            if packet is None:
                 data = BytesIO()
                 image.save(data, "PNG")
-                encoded[id(image)] = data.getvalue()
-            output.writestr(filename, encoded[id(image)])
+                packet = data.getvalue()
+                if remaining[key] > 1:
+                    encoded[key] = packet
+            output.writestr(filename, packet)
+            remaining[key] -= 1
+            if not remaining[key]:
+                encoded.pop(key, None)
         for preset in sound_presets:
             for sample in preset.samples:
                 output.writestr(f"respect2mania/sounds/{sample.event}.ogg", sample.ogg)
