@@ -2,30 +2,46 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from fractions import Fraction
+from functools import cached_property
 from io import BytesIO
-from math import ceil
+from math import ceil, gcd, lcm
 from pathlib import Path
+from statistics import median
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_STORED, ZipFile
 import os
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps, ImageStat
 from UnityPy import Environment
 from UnityPy.classes import PPtr
 
 from bundle import Archive
-from catalog import CATEGORIES, load_catalog
+from catalog import CATEGORIES, load_catalog, read_skin_sources
 
 MODES = (4, 5, 6, 8)
 DECORATION_SLOTS = {"left": "左侧", "right": "右侧", "bottom": "底部"}
 FOLLOW_GEAR = "follow"
-COLUMN_WIDTHS = {4: 46, 5: 42, 6: 38, 8: 32}
+# DJMAX fits 4B, 5B and 6B into the same 480 units on its 1080-high stage.
+# Round its 213⅓-pixel legacy projection to a symmetric 216-pixel field.
+COLUMN_WIDTHS = {4: (54,)*4, 5: (43, 43, 44, 43, 43), 6: (36,)*6, 8: (27,)*8}
 LEGACY_SCALE = 1.6
+LEGACY_STAGE_HEIGHT = 480
+STAGE_BAKE_FPS = 20
+LEGACY_STAGE_FPS = 60
+STAGE_LOOP_BUDGET = LEGACY_STAGE_FPS * 60
+MAX_STAGE_SAMPLES = 180
+MIN_LONG_STAGE_BAKE_FPS = 6
+OSU_COMBO_PREFIX = "combo"
+OSU_COMBO_POSITION = 140
+MANIA_MARKER_FPS = 60
+MANIA_HOLD_BODY_FRAME_MS = 30
 DEFAULTS = {
     "note": "NoteTradition",
     "gear": "GearBus",
     "judgement": "JudgementPixelArt",
     "coolbomb": "CoolbombTradition",
+    "combo": "ComboDefault",
 }
 TRACKS = {
     4: (3, 4, 5, 6),
@@ -33,6 +49,7 @@ TRACKS = {
     6: (3, 4, 5, 6, 7, 8),
     8: (10, 3, 4, 5, 6, 7, 8, 11),
 }
+SIDE_TRACKS = (2, 9)
 NOTE_FIELDS = {
     4: "m_key4NoteSources",
     5: "m_key5NoteSource",
@@ -69,7 +86,11 @@ def scripts(components):
     for component in components:
         if component.type.name != "MonoBehaviour":
             continue
-        script = component.deref_parse_as_object().m_Script
+        try:
+            script = component.deref_parse_as_object().m_Script
+        except ValueError:
+            reader = component.deref()
+            script = dereference(reader.assets_file,reader.parse_as_dict(check_read=False).get("m_Script"))
         if script:
             yield script.deref_parse_as_object().m_ClassName, component
 
@@ -80,6 +101,11 @@ def sprites(components):
             renderer = component.deref_parse_as_object()
             if renderer.m_Sprite:
                 yield renderer.m_Sprite.deref_parse_as_object()
+
+
+def has_sprite_renderer(node):
+    return any(pair.component and pair.component.type.name == "SpriteRenderer"
+               for pair in node.deref_parse_as_object().m_Component)
 
 
 def resized(image, max_size):
@@ -122,12 +148,25 @@ class Lane:
     head: Image.Image
     body: Image.Image
     tail: Image.Image
+    animations: dict[str, tuple[Image.Image, ...]] = field(default_factory=dict)
+
+    def frame(self, part, index):
+        frames = self.animations.get(part)
+        return frames[index % len(frames)] if frames else getattr(self, part)
 
 
 @dataclass
 class Effect:
     frames: list[Image.Image]
     fps: float
+    overlap: int = 0  # Side image pixels that extend over the lanes.
+
+
+@dataclass
+class StageLight:
+    image: Image.Image
+    offset: int
+    colours: tuple[tuple[int, int, int, int], ...]
 
 
 @dataclass
@@ -135,6 +174,7 @@ class Gear:
     keys: dict
     line: Image.Image | None
     color: tuple[int, int, int]
+    stage_lights: dict[int, StageLight] = field(default_factory=dict)
 
 
 @dataclass
@@ -146,7 +186,11 @@ class Skin:
     judgements: dict[str, Image.Image] = field(default_factory=dict)
     coolbomb: Effect | None = None
     decorations: dict[str, Effect] = field(default_factory=dict)
+    stage_foregrounds: dict[int, Effect] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    combo_digits: dict[str, Image.Image] = field(default_factory=dict)
+    combo_overlap: int = 0
+    judgement_animations: dict[str, Effect] = field(default_factory=dict)
 
     def ini(self, name, author):
         def single_line(value):
@@ -157,8 +201,10 @@ class Skin:
             f"Name: {single_line(name) or 'DJMAX Mania'}",
             f"Author: {single_line(author) or 'DJMAX RESPECT V'}",
             "Version: 2.7",
-            "AnimationFramerate: 20",
+            f"AnimationFramerate: {LEGACY_STAGE_FPS}",
         ]
+        if self.combo_digits:
+            lines += ["", "[Fonts]", f"ComboPrefix: {OSU_COMBO_PREFIX}", f"ComboOverlap: {self.combo_overlap}"]
         for mode, row in self.rows.items():
             lines += ["", "[Mania]", f"Keys: {mode}", *(f"{key}: {value}" for key, value in row.items())]
         return "\r\n".join(lines) + "\r\n"
@@ -172,6 +218,7 @@ class Converter:
         self.archives = {}
         self.files = {}
         self.results = OrderedDict()
+        self.coolbomb_sources = None
 
     def close(self):
         for archive in self.archives.values():
@@ -179,14 +226,89 @@ class Converter:
         self.archives.clear()
         self.files.clear()
         self.results.clear()
+        self.__dict__.pop("fever_hud",None)
+        self.__dict__.pop("timing_hud",None)
+        self.__dict__.pop("native_interludes",None)
+        self.__dict__.pop("stage_awards",None)
+        self.__dict__.pop("stage_media",None)
+
+    @cached_property
+    def fever_hud(self):
+        from fever import extract_fever_hud
+        return self.shared_hud("Gears/GearFeverEffect",extract_fever_hud)
+
+    @cached_property
+    def timing_hud(self):
+        from timing import extract_timing_hud
+        return self.shared_hud("Prefabs/Gear/RateMeter/RateIndicator",extract_timing_hud)
+
+    @cached_property
+    def native_interludes(self):
+        from countdown import load_interludes
+
+        return load_interludes(self.directory.parent.parent.parent/"data.unity3d")
+
+    @property
+    def pause_countdown(self):
+        return self.native_interludes[0]
+
+    @property
+    def clear_intro(self):
+        return self.native_interludes[1]
+
+    @property
+    def stage_opening(self):
+        return self.native_interludes[2]
+
+    @cached_property
+    def stage_media(self):
+        from stage_failure import load_stage_media
+
+        return load_stage_media(self.directory.parent.parent/"Packs")
+
+    @property
+    def background_sample(self):
+        return self.stage_media[0]
+
+    @property
+    def stage_failure(self):
+        return self.stage_media[1]
+
+    @cached_property
+    def stage_awards(self):
+        from stage_awards import extract_stage_award
+
+        addresses = {"maxcombo":"Gears/GearMaxComboEffect","perfect":"Gears/GearPerfectEffect"}
+        return {event: award for event,address in addresses.items()
+                if (award := self.shared_hud(address,extract_stage_award)) is not None}
+
+    def shared_hud(self, address, extract):
+        asset = next((asset for asset in read_skin_sources(self.directory.parent)
+                      if asset.address == address),None)
+        if asset:
+            try:
+                return extract(self.prefab(asset))
+            finally:
+                for files in self.files.values():
+                    for file in files:
+                        file._cache.clear()
+        return None
 
     def extract(self, category, name, modes):
         key = (category, name, modes)
         if key in self.results:
             self.results.move_to_end(key)
             return self.results[key]
-        source_category = "gear" if category == "decoration" else category
-        asset = next((item for item in self.catalog[source_category] if item.name == name), None)
+        source_category = {"decoration": "gear", "source_gear": "gear", "source_notes": "note",
+                           "source_judgement": "judgement", "source_coolbomb": "coolbomb"}.get(category, category)
+        asset = None
+        if category in ("coolbomb", "source_coolbomb"):
+            if self.coolbomb_sources is None:
+                self.coolbomb_sources = {item.name: item for item in read_skin_sources(self.directory.parent)
+                                         if item.category == "coolbomb" and not item.name.endswith("Preview")}
+            asset = self.coolbomb_sources.get(name)
+        if asset is None and category != "source_coolbomb":
+            asset = next((item for item in self.catalog[source_category] if item.name == name), None)
         if asset is None:
             raise ValueError(f"找不到{CATEGORIES[source_category]}皮肤 {name}。")
         try:
@@ -196,6 +318,14 @@ class Converter:
             if category == "decoration":
                 from decorations import extract_decorations
                 result = extract_decorations(root, modes)
+            elif category == "combo":
+                from combo import extract_combo
+                result = extract_combo(root, modes)
+            elif category.startswith("source_"):
+                from source_preview import extract_source_coolbomb, extract_source_gear, extract_source_judgement, extract_source_notes
+                extract = {"source_gear": extract_source_gear, "source_notes": extract_source_notes,
+                           "source_judgement": extract_source_judgement, "source_coolbomb": extract_source_coolbomb}
+                result = extract[category](root, modes)
             else:
                 result = convert[category](root, modes)
         except Exception as error:
@@ -229,20 +359,27 @@ class Converter:
                     return file.container[asset.internal_id]
         raise ValueError("在本地资源包中找不到预制体。")
 
-    def prepare(self, selection, modes, progress=lambda _: None):
+    def prepare(self, selection, modes, progress=lambda _: None, *, animate_sides=False, upscroll=False):
         modes = tuple(sorted(set(modes)))
         if not modes or set(modes) - set(MODES):
             raise ValueError("请选择 4K、5K、6K 或 8K。")
         if not any(selection.values()):
             raise ValueError("请至少选择一种皮肤。")
-
         skin = Skin()
         for category, label in CATEGORIES.items():
             name = selection.get(category)
             if name:
                 progress(f"读取{label} · {name}")
                 result = self.extract(category, name, modes if category in ("note", "gear") else ())
-                setattr(skin, SKIN_FIELDS[category], result)
+                if category == "combo":
+                    skin.combo_digits, skin.combo_overlap = result.osu_digits()
+                else:
+                    setattr(skin, SKIN_FIELDS[category], result)
+                if category == "judgement":
+                    from judgement import bake_judgements
+
+                    source = self.extract("source_judgement", name, ())
+                    skin.judgement_animations = bake_judgements(source)
         for slot, label in DECORATION_SLOTS.items():
             name = selection.get(slot, FOLLOW_GEAR)
             if name == FOLLOW_GEAR:
@@ -255,7 +392,7 @@ class Converter:
                 else:
                     skin.warnings.append(f"{name} 在{label}没有可导出的饰件。")
         progress("整理 osu!mania 素材")
-        populate(skin, modes)
+        populate(skin, modes, animate_sides=animate_sides, upscroll=upscroll)
         return skin
 
 
@@ -267,6 +404,21 @@ def extract_notes(root, modes):
         raise ValueError("找不到音符轨道配置。")
     notes = {}
     extracted = {}
+    tap_images = {}
+    hold_parts = {}
+
+    def tap_image(reader):
+        key = id(reader)
+        if key not in tap_images:
+            tap_images[key] = sprite_image(reader.parse_as_object(), 384)
+        return tap_images[key]
+
+    def split_hold(reader, fallback):
+        key = (id(reader), id(fallback))
+        if key not in hold_parts:
+            hold_parts[key] = hold_images(reader.parse_as_object(), fallback)
+        return hold_parts[key]
+
     for mode in modes:
         rows = source[NOTE_FIELDS[min(mode, 6)]]
         tracks = {row["TrackIndex"]: row for row in rows}
@@ -279,14 +431,50 @@ def extract_notes(root, modes):
             long = note_sprite(file, row["TrackLongNoteSource"], "NoteTailSprite", "LRNoteSprite")
             if tap is None:
                 raise ValueError(f"{mode}K 的 Track {track} 没有短音符图像。")
-            image_key = (tap.object_reader.path_id, long.object_reader.path_id if long else None)
+            tap_base = tap.object_reader
+            hold_base = (long or tap).object_reader
+            tap_frames = note_frame_readers(file, row["TrackSingleNoteSource"], "m_spriteAnimator", tap_base)
+            hold_frames = note_frame_readers(file, row["TrackLongNoteSource"], "m_tailSpriteAnimator", hold_base)
+            image_key = tuple(tuple(map(id, sequence)) for sequence in ((tap_base, hold_base), tap_frames, hold_frames))
             if image_key not in extracted:
-                tap_image = sprite_image(tap, 384)
-                head, body, tail = hold_images(long or tap, tap_image)
-                extracted[image_key] = Lane(tap_image, head, body, tail)
+                tap_art = tap_image(tap_base)
+                head, body, tail = split_hold(hold_base, tap_art)
+                lane = Lane(tap_art, head, body, tail)
+                if len(tap_frames) > 1:
+                    lane.animations["tap"] = note_sequence(tuple(map(tap_image, tap_frames)), tap_art)
+                if len(hold_frames) > 1:
+                    parts = zip(*(split_hold(frame, tap_art) for frame in hold_frames))
+                    for part, values in zip(("head", "body", "tail"), parts):
+                        lane.animations[part] = note_sequence(values, getattr(lane, part), body=part == "body")
+                lane.animations = {part: frames for part, frames in lane.animations.items() if frames}
+                extracted[image_key] = lane
             lanes.append(extracted[image_key])
         notes[mode] = lanes
     return notes
+
+
+def note_frame_readers(file, binding, field, fallback):
+    controller = dereference(file, binding)
+    if not controller:
+        return ()
+    animator = dereference(controller.deref().assets_file, controller.deref_parse_as_dict().get(field))
+    if not animator:
+        return ()
+    local = animator.deref().assets_file
+    return tuple(ref.deref() if (ref := dereference(local, value)) else fallback
+                 for value in animator.deref_parse_as_dict()["m_sprites"])
+
+
+def note_sequence(images, fallback, *, body=False):
+    first = images[0].tobytes()
+    frames = tuple(image if image.size == fallback.size else image.resize(fallback.size, Image.Resampling.LANCZOS)
+                   for image in images)
+    if all(image.size == images[0].size and image.tobytes() == first for image in images[1:]):
+        return () if frames[0].tobytes() == fallback.tobytes() else frames[:1]
+    # Use a two-beat cycle at 120 BPM as the reference and keep every original frame.
+    body_count = max(len(frames), round(1000 / MANIA_HOLD_BODY_FRAME_MS))
+    count = body_count if body else round(body_count * MANIA_HOLD_BODY_FRAME_MS * MANIA_MARKER_FPS / 1000)
+    return tuple(frames[index * len(frames) // count] for index in range(count))
 
 
 def hold_images(sprite, tap):
@@ -320,6 +508,67 @@ def hold_images(sprite, tap):
     return head, body, tail
 
 
+@dataclass(frozen=True)
+class KeyBeam:
+    image: Image.Image
+    offset: int
+    colour: tuple[int, int, int, int]
+
+
+def read_key_beam(ref, images):
+    from source_preview import HIT_Y, STAGE_HEIGHT, read_texture
+
+    components = ref.deref_parse_as_object().m_GameObject.deref_parse_as_object().m_Component
+    renderer = next((ptr.deref_parse_as_object() for pair in components if (ptr := pair.component)
+                     and ptr.type.name == "SpriteRenderer"), None)
+    if renderer is None or not renderer.m_Sprite:
+        return None
+    transform = next(pair.component.deref_parse_as_object() for pair in components if pair.component
+                     and pair.component.type.name == "Transform")
+    sprite_ref = renderer.m_Sprite
+    sprite = sprite_ref.deref_parse_as_object()
+    height = renderer.m_Size.y if renderer.m_DrawMode else sprite.m_Rect.height / sprite.m_PixelsToUnits
+    height *= abs(transform.m_LocalScale.y)
+    scale = LEGACY_STAGE_HEIGHT / STAGE_HEIGHT
+    key = (id(sprite_ref.assetsfile), sprite_ref.m_FileID, sprite_ref.m_PathID,
+           renderer.m_FlipX, renderer.m_FlipY, round(height * scale * LEGACY_SCALE))
+    if key not in images:
+        texture = read_texture(sprite_ref, renderer.m_FlipX, renderer.m_FlipY)
+        images[key] = texture.image.resize((texture.image.width, max(1, key[-1])), Image.Resampling.LANCZOS)
+    pivot_y = 1 - sprite.m_Pivot.y if renderer.m_FlipY else sprite.m_Pivot.y
+    bottom = transform.m_LocalPosition.y - height * pivot_y
+    colour = tuple(round(255 * max(0, min(1, getattr(renderer.m_Color, channel)))) for channel in "rgba")
+    return KeyBeam(images[key], round((HIT_Y - bottom) * scale), colour)
+
+
+def project_stage_light(beams):
+    present = [beam for beam in beams if beam is not None]
+    if not present:
+        return None
+
+    profiles = {}
+    for beam in present:
+        image = beam.image
+        if id(image) not in profiles:
+            alpha = image.getchannel("A")
+            premultiplied = ImageChops.multiply(image.convert("RGB"), Image.merge("RGB", (alpha,)*3))
+            profiles[id(image)] = ImageStat.Stat(premultiplied).mean
+    # osu! shares one texture for all columns. A neutral original can also
+    # carry the hue of a second original by using each column's tint.
+    carrier = max(present, key=lambda beam: min(profiles[id(beam.image)]))
+    reference = profiles[id(carrier.image)]
+    colours = []
+    for beam in beams:
+        if beam is None:
+            colours.append((0, 0, 0, 1))
+            continue
+        rgb = tuple(min(255, round(channel * measured / base)) if base else channel
+                    for channel, measured, base in zip(beam.colour, profiles[id(beam.image)], reference))
+        # Both clients treat exactly zero alpha as opaque for a legacy tint.
+        colours.append((*rgb, max(1, beam.colour[3])))
+    return StageLight(carrier.image, round(median(beam.offset for beam in present)), tuple(colours))
+
+
 def extract_gear(root, modes):
     file = root.deref().assets_file
     entries = None
@@ -346,23 +595,39 @@ def extract_gear(root, modes):
         raise ValueError("找不到 Gear 按键配置。")
     refs = {(row["m_keyMode"], row["m_trackId"]): row for row in entries}
     keys = {}
+    stage_lights = {}
+    beam_images = {}
     for mode in modes:
         keys[mode] = []
+        beams = []
         for track in TRACKS[mode]:
             refs_for_track = refs.get((mode, track))
             if refs_for_track is None:
                 keys[mode].append((None, None))
+                beams.append(None)
                 continue
+            beam_ref = dereference(file, refs_for_track.get("m_keyPressBarAnim"))
+            beam = read_key_beam(beam_ref, beam_images) if beam_ref else None
+            beams.append(beam)
             idle = dereference(file, refs_for_track.get("m_btnDefault"))
             active = dereference(file, refs_for_track.get("m_btnPressAnim"))
             idle_sprite = preferred_sprite(idle, ("Btn", "BtnDeco")) if idle else None
-            active_sprite = None
-            if active:
-                owner = active.deref_parse_as_object().m_GameObject
-                active_sprite = preferred_sprite(owner, ("Btn", "Hit", "BtnHit"))
+            pressed = active.deref_parse_as_object().m_GameObject if active else None
+            active_sprite = preferred_sprite(pressed, ("Btn", "Hit", "BtnHit")) if pressed else None
+            if idle_sprite is None and active_sprite is None:
+                trigger = mode == 8 and track in (TRACKS[8][0], TRACKS[8][-1])
+                # A capless Gear still needs a key texture in the first column
+                # for lazer to load its legacy stage and input lights.
+                if beam or (trigger and (beam_ref or (idle and pressed and has_sprite_renderer(idle)
+                                                    and has_sprite_renderer(pressed)))):
+                    blank = transparent()
+                    keys[mode].append((blank, blank))
+                    continue
             keys[mode].append((sprite_image(idle_sprite, 256) if idle_sprite else None,
                                sprite_image(active_sprite, 256) if active_sprite else None))
-    return Gear(keys, line, color)
+        if stage_light := project_stage_light(beams):
+            stage_lights[mode] = stage_light
+    return Gear(keys, line, color, stage_lights)
 
 
 def extract_judgements(root, _):
@@ -381,28 +646,43 @@ def extract_judgements(root, _):
     return {target: available[source] for target, source in JUDGEMENT_MAP.items() if source in available}
 
 
+def decode_effect(animation):
+    data = animation.deref_parse_as_dict()
+    file = animation.deref().assets_file
+    frames = [dereference(file, frame) for frame in data["m_sprites"]]
+    if not any(frames):
+        return None
+    images = [sprite_image(frame.deref_parse_as_object(), 384) if frame else None for frame in frames]
+    width = max(image.width for image in images if image is not None)
+    height = max(image.height for image in images if image is not None)
+    padded = []
+    for image in images:
+        canvas = Image.new("RGBA", (width, height))
+        if image is not None:
+            canvas.paste(image, ((width - image.width) // 2, (height - image.height) // 2))
+        padded.append(canvas)
+    return Effect(padded, float(data["m_fps"]))
+
+
 def extract_effect(root, _):
-    file = root.deref().assets_file
+    _, components = next(walk(root))
+    for name, component in scripts(components):
+        if name == "SteamCoolbombController":
+            controller = component.deref_parse_as_dict()
+            file = component.deref().assets_file
+            for track in TRACKS[4]:
+                row = next((row for row in controller["m_key4Coolbombs"] if row["TrackIndex"] == track), None)
+                if row and (animation := dereference(file, row["NormalSpriteAnim"])):
+                    if effect := decode_effect(animation):
+                        return effect
+            raise ValueError("找不到打歌用的普通击键动画。")
+
     for path, components in walk(root):
         if "normal" not in (name.lower() for name in path[1:]):
             continue
         for name, component in scripts(components):
-            if name != "SpriteAnimator":
-                continue
-            data = component.deref_parse_as_dict()
-            frames = [dereference(file, frame) for frame in data["m_sprites"]]
-            if any(frames):
-                images = [sprite_image(frame.deref_parse_as_object(), 384) if frame else None
-                          for frame in frames]
-                width = max(image.width for image in images if image is not None)
-                height = max(image.height for image in images if image is not None)
-                padded = []
-                for image in images:
-                    canvas = Image.new("RGBA", (width, height))
-                    if image is not None:
-                        canvas.paste(image, ((width - image.width) // 2, (height - image.height) // 2))
-                    padded.append(canvas)
-                return Effect(padded, float(data["m_fps"]))
+            if name == "SpriteAnimator" and (effect := decode_effect(component)):
+                return effect
         sprite = next(sprites(components), None)
         if sprite:
             return Effect([sprite_image(sprite, 384)], 60)
@@ -414,12 +694,91 @@ def put(skin, name, image):
     return name
 
 
-def populate(skin, modes):
+def stage_loop_frames(periods):
+    periods = set(periods)
+    if not periods:
+        return 1
+    shared = Fraction(lcm(*(period.numerator for period in periods)),
+                      gcd(*(period.denominator for period in periods)))
+    longest = max(periods)
+    # Use at least one complete repetition of the slowest source animation.
+    limit = max(longest, STAGE_LOOP_BUDGET)
+    if shared <= limit:
+        return shared
+
+    def playback_error(duration):
+        # Keep the longest cycle aligned and find the smallest speed change
+        # needed to fit whole repetitions of the other cycles.
+        return max(abs(period * max(1, round(duration / period)) / duration - 1) for period in periods)
+
+    return min((longest * repeats for repeats in range(1, limit // longest + 1)),
+               key=playback_error)
+
+
+def stage_sample_count(period):
+    seconds = period / LEGACY_STAGE_FPS
+    sample_limit = max(MAX_STAGE_SAMPLES, ceil(seconds * MIN_LONG_STAGE_BAKE_FPS))
+    return min(sample_limit, ceil(seconds * STAGE_BAKE_FPS))
+
+
+def stage_frame_period(effect):
+    return max(1, Fraction(len(effect.frames) * LEGACY_STAGE_FPS / effect.fps).limit_denominator(1000))
+
+
+def stage_frame_count(effect):
+    return round(stage_frame_period(effect))
+
+
+def stage_foreground(width, footer, sides, *, upscroll=False):
+    if not sides:
+        return footer
+    # Legacy side sprites use intrinsic width and stretch vertically. The
+    # foreground slot applies a fixed 1.6 scale to both axes instead.
+    side_widths = {side: max(1, round(effect.frames[0].width / LEGACY_SCALE))
+                   for side, effect in sides.items()}
+    overlaps = {side: round(effect.overlap / LEGACY_SCALE) for side, effect in sides.items()}
+    margins = {side: side_widths[side] - overlaps[side] for side in sides}
+    margin = max(margins.values())
+    sequences = {}
+    if footer:
+        sequences["bottom"] = footer
+    for side, effect in sides.items():
+        size = side_widths[side], LEGACY_STAGE_HEIGHT
+        sequences[side] = Effect([frame.resize(size, Image.Resampling.LANCZOS) for frame in effect.frames], effect.fps)
+    periods = {slot: stage_frame_period(effect) for slot, effect in sequences.items()}
+    period = stage_loop_frames(periods[slot] for slot, effect in sequences.items() if len(effect.frames) > 1)
+    count = stage_sample_count(period)
+    repeats = {slot: max(1, round(period / value)) for slot, value in periods.items()}
+    frames = []
+    for index in range(count):
+        canvas = Image.new("RGBA", (width + 2 * margin, LEGACY_STAGE_HEIGHT))
+        for slot, effect in sequences.items():
+            sequence = effect.frames
+            frame = sequence[(index * repeats[slot] * len(sequence) // count) % len(sequence)]
+            if slot == "bottom":
+                y = 0 if upscroll else LEGACY_STAGE_HEIGHT - frame.height
+                position = (margin + (width - frame.width) // 2, y)
+            else:
+                position = (margin - margins[slot] if slot == "left" else margin + width - overlaps[slot], 0)
+            if overlaps.get(slot):
+                canvas.alpha_composite(frame, position)
+            else:
+                canvas.paste(frame, position)
+        frames.append(canvas)
+    return Effect(frames, float(count * LEGACY_STAGE_FPS / period))
+
+
+def populate(skin, modes, *, animate_sides=False, upscroll=False):
+    for char, image in skin.combo_digits.items():
+        put(skin, f"{OSU_COMBO_PREFIX}-{char}", image)
     if skin.judgements:
         for result, image in skin.judgements.items():
             put(skin, f"mania-hit{result}", image)
         if len(skin.judgements) < len(JUDGEMENT_MAP):
             skin.warnings.append("缺少部分判定图，osu! 会使用默认资源。")
+    for result, animation in skin.judgement_animations.items():
+        for index, frame in enumerate(animation.frames):
+            put(skin, f"mania-hit{result}-{index}", frame)
     if skin.coolbomb:
         effect = skin.coolbomb
         fps = effect.fps if 1 <= effect.fps <= 240 else 60
@@ -432,47 +791,84 @@ def populate(skin, modes):
             else:
                 for i, frame in enumerate(indices):
                     put(skin, f"{prefix}-{i}", effect.frames[frame])
+    foreground_sides = {}
     for slot, effect in skin.decorations.items():
         if slot != "bottom":
             representative = next((frame for frame in effect.frames if frame.getbbox()), effect.frames[0])
+            if effect.overlap or (animate_sides and len(effect.frames) > 1):
+                foreground_sides[slot] = effect if animate_sides else Effect([representative], effect.fps, effect.overlap)
+                representative = transparent()
             put(skin, f"mania-stage-{slot}", representative)
             if len(effect.frames) > 1:
                 for i, frame in enumerate(effect.frames):
                     put(skin, f"respect2mania/{slot}/{i:03}", frame)
+    note_names = {}
+    foregrounds = {}
+    light_names = {}
     for mode in modes:
-        width = COLUMN_WIDTHS[mode]
+        widths = COLUMN_WIDTHS[mode]
+        stage_width = sum(widths)
         row = {
-            "ColumnStart": str(320 - width * mode // 2),
-            "ColumnWidth": ",".join([str(width)] * mode),
+            "ColumnStart": str(320 - stage_width // 2),
+            "ColumnWidth": ",".join(map(str, widths)),
             "HitPosition": "405",
             "JudgementLine": "1",
             "NoteBodyStyle": "0",
             "NoteFlipWhenUpsideDownT": "1",
             "KeysUnderNotes": "1",
         }
+        if upscroll:
+            row["UpsideDown"] = "1"
+        if skin.combo_digits:
+            row["ComboPosition"] = str(OSU_COMBO_POSITION)
         keys = skin.gear.keys[mode] if skin.gear else ()
         key_padding = 0
+        footer_size = None
         if bottom := skin.decorations.get("bottom"):
             frame = bottom.frames[0]
             # osu! scales both the legacy column widths and StageBottom from 480p.
-            scale = width * mode / frame.width
+            scale = stage_width / frame.width
             if not keys or any(idle is None and active is None for idle, active in keys):
                 # The client positions fallback keys itself, so keep their lower overlay shallow.
                 scale = min(scale, 29 / frame.height)
-            size = (max(1, round(frame.width * scale)), max(1, round(frame.height * scale)))
-            prefix = f"mania-stage-bottom-{mode}k"
-            for i, frame in enumerate(bottom.frames):
-                name = prefix if len(bottom.frames) == 1 else f"{prefix}-{i}"
-                put(skin, name, frame.resize(size, Image.Resampling.LANCZOS))
-            row["StageBottom"] = prefix
-            # StageBottom overlays the stage. Keep the printed keys and hit line above it.
-            key_padding = ceil(size[1] * LEGACY_SCALE)
+            footer_size = (max(1, round(frame.width * scale)), max(1, round(frame.height * scale)))
+            # Only the centre footer occupies space under the keys.
+            key_padding = ceil(footer_size[1] * LEGACY_SCALE)
             key_height = max((image.height for pair in keys for image in pair if image is not None), default=0)
-            hit_position = 480 - ceil((key_padding + key_height) / LEGACY_SCALE) - 8
+            hit_position = LEGACY_STAGE_HEIGHT - ceil((key_padding + key_height) / LEGACY_SCALE) - 8
             row["HitPosition"] = str(max(240, min(405, hit_position)))
+        if footer_size or foreground_sides:
+            layout = stage_width, footer_size
+            if layout not in foregrounds:
+                footer = (Effect([frame.resize(footer_size, Image.Resampling.LANCZOS) for frame in bottom.frames], bottom.fps)
+                          if footer_size else None)
+                foreground = stage_foreground(stage_width, footer, foreground_sides, upscroll=upscroll)
+                prefix = "mania-stage-bottom" if not foregrounds else f"mania-stage-bottom-layout{len(foregrounds)+1}"
+                frames = foreground.frames
+                if len(frames) == 1:
+                    put(skin, prefix, frames[0])
+                else:
+                    # Lazer reads consecutive files at 60 FPS. All key counts
+                    # with this geometry reference the same numbered sequence.
+                    period = stage_frame_count(foreground)
+                    for i in range(period):
+                        put(skin, f"{prefix}-{i}", frames[i * len(frames) // period])
+                foregrounds[layout] = prefix, foreground
+            prefix, foreground = foregrounds[layout]
+            skin.stage_foregrounds[mode] = foreground
+            row["StageBottom"] = prefix
         if skin.gear:
             if skin.gear.line is not None and skin.gear.line.getbbox():
                 row["StageHint"] = put(skin, "mania-stage-hint", skin.gear.line)
+            if light := skin.gear.stage_lights.get(mode):
+                key = id(light.image)
+                if key not in light_names:
+                    name = f"mania-stage-light-{mode}k" if light_names else "mania-stage-light"
+                    light_names[key] = put(skin, name, light.image)
+                row["StageLight"] = light_names[key]
+                row["LightPosition"] = str(max(0, min(LEGACY_STAGE_HEIGHT, int(row["HitPosition"]) + light.offset)))
+                for index, colour in enumerate(light.colours, 1):
+                    row[f"ColourLight{index}"] = ",".join(map(str, colour))
             missing_keys = 0
             for index, (idle, active) in enumerate(keys):
                 row[f"Colour{index + 1}"] = ",".join(map(str, (*skin.gear.color, 255)))
@@ -492,9 +888,16 @@ def populate(skin, modes):
                 skin.warnings.append(f"{mode}K 的 {missing_keys} 列使用默认按键图。")
         if skin.notes:
             for index, lane in enumerate(skin.notes[mode]):
-                for suffix, piece in (("", lane.tap), ("H", lane.head), ("L", lane.body), ("T", lane.tail)):
-                    basename = f"note-{mode}k-{index}{suffix.lower()}"
-                    row[f"NoteImage{index}{suffix}"] = put(skin, basename, piece)
+                key = id(lane)
+                if key not in note_names:
+                    names = note_names[key] = {}
+                    for suffix, part in (("", "tap"), ("H", "head"), ("L", "body"), ("T", "tail")):
+                        basename = f"note-{mode}k-{index}{suffix.lower()}"
+                        names[suffix] = put(skin, basename, getattr(lane, part))
+                        for i, frame in enumerate(lane.animations.get(part, ())):
+                            put(skin, f"{basename}-{i}", frame)
+                for suffix, basename in note_names[key].items():
+                    row[f"NoteImage{index}{suffix}"] = basename
         if skin.coolbomb:
             row.update(LightingN="lightingN", LightingL="lightingL")
         for slot in ("left", "right"):
@@ -506,7 +909,7 @@ def populate(skin, modes):
         raise ValueError("没有找到可导出的素材。")
 
 
-def write_archive(skin, stream, name, author="DJMAX RESPECT V"):
+def write_archive(skin, stream, name, author="DJMAX RESPECT V", *, sound_presets=()):
     with ZipFile(stream, "w", ZIP_STORED) as output:
         output.writestr("skin.ini", skin.ini(name, author).encode("utf-8-sig"))
         encoded = {}
@@ -516,9 +919,12 @@ def write_archive(skin, stream, name, author="DJMAX RESPECT V"):
                 image.save(data, "PNG")
                 encoded[id(image)] = data.getvalue()
             output.writestr(filename, encoded[id(image)])
+        for preset in sound_presets:
+            for sample in preset.samples:
+                output.writestr(f"respect2mania/sounds/{sample.event}.ogg", sample.ogg)
 
 
-def write_skin(skin, path, name, author="DJMAX RESPECT V"):
+def write_skin(skin, path, name, author="DJMAX RESPECT V", *, sound_presets=()):
     destination = Path(path).expanduser()
     if destination.suffix.lower() != ".osk":
         destination = destination.with_suffix(".osk")
@@ -526,7 +932,7 @@ def write_skin(skin, path, name, author="DJMAX RESPECT V"):
     try:
         with NamedTemporaryFile(dir=destination.parent, suffix=".partial", delete=False) as stream:
             temporary = Path(stream.name)
-            write_archive(skin, stream, name, author)
+            write_archive(skin, stream, name, author, sound_presets=sound_presets)
             stream.flush()
             os.fsync(stream.fileno())
         if os.name == "nt":

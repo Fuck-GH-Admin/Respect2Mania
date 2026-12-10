@@ -8,10 +8,12 @@ from pathlib import Path, PureWindowsPath
 from struct import calcsize, iter_unpack, unpack_from
 
 NULL = 0xFFFFFFFF
-CATEGORIES = {"note": "音符", "gear": "Gear", "judgement": "判定", "coolbomb": "Coolbomb"}
-PREFIXES = dict(zip(CATEGORIES, ("Skins/Notes/", "Gears/Prefabs/", "Skins/Judgments/", "Skins/Coolbombs/")))
+CATEGORIES = {"note": "音符", "gear": "Gear", "judgement": "判定", "coolbomb": "Coolbomb", "combo": "连击"}
 SOURCE_PREFIXES = {
-    **PREFIXES,
+    "note": "Skins/Notes/",
+    "gear": "Gears/Prefabs/",
+    "judgement": "Skins/Judgments/",
+    "coolbomb": "Skins/Coolbombs/",
     "combo": "Prefabs/Gear/ComboSkins/",
     "mini_note": "Prefabs/MiniNoteV2s/",
     "mini_gear": "MiniGear/",
@@ -105,6 +107,8 @@ def load_catalog(aa):
             if not asset.name.endswith("Preview"):
                 continue
             asset = replace(asset, name=asset.name.removesuffix("Preview"))
+        if asset.category == "combo":
+            asset = replace(asset, name=asset.address.rsplit("/", 2)[1])
         result[asset.category].append(asset)
     if not result["note"]:
         raise ValueError("目录中没有找到可识别的 DJMAX 音符皮肤。")

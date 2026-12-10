@@ -6,6 +6,7 @@ import sys
 
 from catalog import CATEGORIES, load_catalog
 from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, Converter, write_skin
+from sounds import SOUND_CATEGORIES, load_sounds
 from steam import manual_installation, steam_installation
 
 DEFAULT_NAME = "DJMAX Mania"
@@ -22,8 +23,12 @@ def main():
     parser.add_argument("--modes", nargs="+", type=int, choices=MODES, default=MODES)
     for category, default in DEFAULTS.items():
         parser.add_argument(f"--{category}", default=default, help=f"Component name or 'none' (default: {default})")
+    for category, label in SOUND_CATEGORIES.items():
+        parser.add_argument(f"--{category.replace('_', '-')}", default="none", help=f"{label}款式名称，默认不随包保存")
     for slot in DECORATION_SLOTS:
         parser.add_argument(f"--{slot}", default=FOLLOW_GEAR, help="Gear name, 'none', or 'follow'")
+    parser.add_argument("--animate-sides", action="store_true", help="Play the side decoration loops")
+    parser.add_argument("--upscroll", action="store_true", help="Export upscroll placement and enable upscroll in osu!stable")
     args = parser.parse_args()
 
     try:
@@ -43,6 +48,10 @@ def main():
                 print(f"{CATEGORIES[category]} ({len(assets)})")
                 for asset in assets:
                     print(f"  {asset.name}")
+            for category, presets in load_sounds(install.aa.parent / "Packs").items():
+                print(f"{SOUND_CATEGORIES[category]} ({len(presets)})")
+                for preset in presets:
+                    print(f"  {preset.name}")
             return 0
         converter = Converter(install.aa)
         try:
@@ -51,8 +60,19 @@ def main():
             for slot in DECORATION_SLOTS:
                 value = getattr(args, slot)
                 selection[slot] = None if value.casefold() == "none" else value
-            skin = converter.prepare(selection, args.modes, lambda message: print(message, file=sys.stderr))
-            print(write_skin(skin, args.output, args.name))
+            audio = {category: getattr(args, category) for category in SOUND_CATEGORIES
+                     if getattr(args, category).casefold() != "none"}
+            presets = []
+            if audio:
+                available = load_sounds(install.aa.parent / "Packs")
+                for category, name in audio.items():
+                    preset = next((item for item in available[category] if item.name.casefold() == name.casefold()), None)
+                    if preset is None:
+                        raise ValueError(f"找不到{SOUND_CATEGORIES[category]} {name}。")
+                    presets.append(preset)
+            skin = converter.prepare(selection, args.modes, lambda message: print(message, file=sys.stderr),
+                                     animate_sides=args.animate_sides, upscroll=args.upscroll)
+            print(write_skin(skin, args.output, args.name, sound_presets=presets))
             for warning in skin.warnings:
                 print(warning, file=sys.stderr)
         finally:

@@ -28,7 +28,7 @@ uv venv --python 3.13 .venv-win
 if errorlevel 1 goto failure
 
 :dependencies
-"%SKIN_PY%" -c "import UnityPy, PIL, PySide6.QtWidgets" >nul 2>&1
+"%SKIN_PY%" -c "import UnityPy, PIL, PySide6.QtWidgets, miniaudio, av" >nul 2>&1
 if not errorlevel 1 goto run
 where uv >nul 2>&1
 if errorlevel 1 goto pip

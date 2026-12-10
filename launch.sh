@@ -8,7 +8,7 @@ if [[ ! -x .venv/bin/python ]]; then
         python3 -m venv .venv
     fi
 fi
-if ! .venv/bin/python -c 'import UnityPy, PIL, PySide6.QtWidgets' 2>/dev/null; then
+if ! .venv/bin/python -c 'import UnityPy, PIL, PySide6.QtWidgets, miniaudio, av' 2>/dev/null; then
     if command -v uv >/dev/null; then
         uv pip install --python .venv/bin/python -r requirements.txt
     else

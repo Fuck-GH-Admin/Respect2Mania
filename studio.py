@@ -4,21 +4,40 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Empty, SimpleQueue
 
-from PySide6.QtCore import QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from miniaudio import MiniaudioError
+from PySide6.QtCore import QEvent, QSignalBlocker, QStandardPaths, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSizePolicy,
+    QSpinBox, QVBoxLayout, QWidget,
 )
 
 from app import DEFAULT_NAME
 from catalog import CATEGORIES
-from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, Converter, write_skin
-from stage import PreviewStage
+from combo import COMBO_POSITION_RANGE
+from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, Converter, Skin, write_skin
+from fever import FEVER_POSITION_RANGE
+from sounds import SOUND_CATEGORIES, SoundPlayer, load_sounds
+from source_preview import JUDGEMENT_POSITION_RANGE, SIDE_NOTE_GREEN, WHITE, SourcePresentation
+from stage import HudPlacement, PreviewStage
 from steam import manual_installation, steam_installation
+from timing import TIMING_POSITION_RANGE
 
-NONE = "使用 osu! 默认"
-NAME_PREFIXES = {"note": "Note", "gear": "Gear", "judgement": "Judgement", "coolbomb": "Coolbomb"}
+NONE = "未选择"
+MUTE = "静音"
+STUDIO_CATEGORIES = {**CATEGORIES, **SOUND_CATEGORIES}
+SOUND_EVENTS = {"fever_start": "Fever 启动", "maxcombo": "MAX COMBO", "perfect": "PERFECT PLAY"}
+NAME_PREFIXES = {"note": "Note", "gear": "Gear", "judgement": "Judgement", "coolbomb": "Coolbomb",
+                 "combo": "Combo"}
+DISPLAY_NAMES = {"GearVex2": "EXTENSION 2", "NoteTaptop": "TAPSONIC TOP", "NoteTapsonic": "TAPSONIC",
+                 "CoolbombTaptop": "TAPSONIC TOP", "CoolbombTapsonic": "TAPSONIC",
+                 "ComboDefault": "RESPECT", "JudgementDefault": "RESPECT"}
+HUD_CONTROLS = {
+    "combo": ("连击", COMBO_POSITION_RANGE),
+    "judgement": ("判定", JUDGEMENT_POSITION_RANGE),
+    "fever": ("Fever", FEVER_POSITION_RANGE),
+}
 
 STYLE = """
 QMainWindow, QDialog { background: #0e121b; }
@@ -54,11 +73,13 @@ QLineEdit {
     border-radius: 7px; padding: 9px; selection-background-color: #426065;
 }
 QLineEdit:focus { border-color: #76d7c3; }
-QComboBox {
+QComboBox, QAbstractSpinBox {
     background: #101724; border: 1px solid #34435e; border-radius: 7px; padding: 5px 8px;
     min-height: 18px;
 }
-QComboBox:hover, QComboBox:focus { border-color: #76d7c3; }
+QFrame[compactControls=true] QComboBox, QFrame[compactControls=true] QAbstractSpinBox { padding: 3px 8px; }
+QComboBox#hudOption, QAbstractSpinBox#hudOption { padding: 3px 5px; }
+QComboBox:hover, QComboBox:focus, QAbstractSpinBox:focus { border-color: #76d7c3; }
 QComboBox QAbstractItemView { background: #151c2a; color: #edf5ff; selection-background-color: #253d42; }
 QListWidget { background: #101724; border: 1px solid #28344b; border-radius: 8px; outline: 0; padding: 3px; }
 QListWidget::item { padding: 8px 11px; border: 1px solid transparent; border-radius: 6px; }
@@ -85,9 +106,13 @@ def line():
 
 
 def display_name(category, name):
+    if category in SOUND_CATEGORIES:
+        if name is None:
+            return MUTE
+        return "默认" if name == "default" else name
     if name is None:
         return NONE
-    return name.removeprefix(NAME_PREFIXES[category]) or name
+    return DISPLAY_NAMES.get(name) or name.removeprefix(NAME_PREFIXES[category]) or name
 
 
 class Studio(QMainWindow):
@@ -103,8 +128,12 @@ class Studio(QMainWindow):
         self.converter = None
         self.installation = None
         self.selection = {}
+        self.library_catalog = {}
+        self.sound_player = SoundPlayer()
+        self.clear_sample_index = 0
+        self.bga_last_level = 2
         self.category = "note"
-        self.skin = None
+        self.skin = self.combo = self.source_scene = None
         self.skin_options = None
         self.preview_pending = False
 
@@ -114,6 +143,8 @@ class Studio(QMainWindow):
         self.poller = QTimer(self)
         self.poller.setInterval(55)
         self.poller.timeout.connect(self.poll)
+        self.stage = PreviewStage()
+        self.stage.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.make_window()
         self.update_controls()
         QTimer.singleShot(0, lambda: self.locate(path))
@@ -175,26 +206,68 @@ class Studio(QMainWindow):
         column = QVBoxLayout(panel)
         column.setContentsMargins(13, 15, 13, 12)
         column.setSpacing(10)
-        column.addWidget(label("皮肤库", "section"))
-        tabs = QHBoxLayout()
-        tabs.setSpacing(4)
+        column.addWidget(label("皮肤设置", "section"))
         self.categories = QButtonGroup(self)
         self.tabs = {}
-        for category, title in CATEGORIES.items():
-            button = QPushButton(title)
+        self.step_buttons = []
+        for category, title in STUDIO_CATEGORIES.items():
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            caption = label(title, "caption")
+            caption.setFixedWidth(69 if category in SOUND_CATEGORIES else 57)
+            row.addWidget(caption)
+            button = QPushButton(NONE)
             button.setObjectName("compact")
             button.setCheckable(True)
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.setAccessibleName(f"选择{title}")
+            button.setToolTip("↑↓ 选择类别，←→ 切换选项。音效行可用 Tab 试听。"
+                              if category in SOUND_CATEGORIES else "↑↓ 选择类别，←→ 切换皮肤。")
+            button.installEventFilter(self)
             button.toggled.connect(lambda checked, key=category: self.set_category(key) if checked else None)
             self.tabs[category] = button
             self.categories.addButton(button)
-            tabs.addWidget(button)
-        column.addLayout(tabs)
+            for step, arrow in ((-1, "‹"), (1, "›")):
+                cycle = QPushButton(arrow)
+                cycle.setObjectName("compact")
+                cycle.setFixedWidth(24)
+                cycle.setAccessibleName(f"{'上一款' if step < 0 else '下一款'}{title}")
+                cycle.clicked.connect(lambda _, key=category, amount=step: self.cycle_skin(key, amount))
+                self.step_buttons.append(cycle)
+                if step < 0:
+                    row.addWidget(cycle)
+                    row.addWidget(button, 1)
+                else:
+                    row.addWidget(cycle)
+            if category == "coolbomb":
+                self.effect_row = QWidget()
+                row.setContentsMargins(0,0,0,0)
+                self.effect_row.setLayout(row)
+                column.addWidget(self.effect_row)
+                self.effect_row.hide()
+            else:
+                column.addLayout(row)
+
+        self.unbind_note_effect = QPushButton("分开选择击键效果")
+        self.unbind_note_effect.setObjectName("compact")
+        self.unbind_note_effect.setCheckable(True)
+        self.unbind_note_effect.setToolTip("默认使用所选音符自带的击键效果。开启后，可以单独选择。")
+        self.unbind_note_effect.toggled.connect(self.toggle_note_effect_binding)
+        column.addWidget(self.unbind_note_effect)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索皮肤名称")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.refresh_list)
-        column.addWidget(self.search)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.search, 1)
+        self.audition = QPushButton("试听")
+        self.audition.setObjectName("compact")
+        self.audition.clicked.connect(self.play_selected_sound)
+        self.audition.hide()
+        search_row.addWidget(self.audition)
+        column.addLayout(search_row)
         self.library = QListWidget()
         self.library.setSpacing(2)
         self.library.currentItemChanged.connect(self.select_item)
@@ -203,26 +276,88 @@ class Studio(QMainWindow):
         column.addWidget(self.library_count)
         return panel
 
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.KeyPress and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and watched in self.tabs.values()):
+            rows = tuple(key for key in self.tabs if key != "coolbomb" or self.unbind_note_effect.isChecked())
+            category = next(key for key in rows if self.tabs[key] is watched)
+            key = event.key()
+            if key in (Qt.Key.Key_Left,Qt.Key.Key_Right):
+                self.cycle_skin(category,-1 if key==Qt.Key.Key_Left else 1)
+                return True
+            if key in (Qt.Key.Key_Up,Qt.Key.Key_Down):
+                step = -1 if key==Qt.Key.Key_Up else 1
+                other = self.tabs[rows[(rows.index(category)+step)%len(rows)]]
+                other.setChecked(True)
+                other.setFocus(Qt.FocusReason.OtherFocusReason)
+                return True
+            if key == Qt.Key.Key_Tab and category in SOUND_CATEGORIES and self.audition.isEnabled():
+                self.play_selected_sound()
+                return True
+        return super().eventFilter(watched,event)
+
     def make_preview(self):
         panel = QFrame()
         panel.setObjectName("card")
         column = QVBoxLayout(panel)
-        column.setContentsMargins(15, 15, 15, 14)
-        column.setSpacing(10)
+        column.setContentsMargins(15, 13, 15, 12)
+        column.setSpacing(7)
         title_row = QHBoxLayout()
-        title_row.addWidget(label("素材预览", "section"))
+        title_row.addWidget(label("预览", "section"))
         title_row.addStretch()
-        self.stage = PreviewStage()
-        self.effect = QPushButton("播放击键特效")
+        self.stage.fever_triggered.connect(lambda _: self.play_fever_sound())
+        self.stage.clear_triggered.connect(self.play_clear_sound)
+        self.stage.failure_triggered.connect(self.play_failure_sound)
+        self.stage.demo_phase_changed.connect(self.update_controls)
+        self.stage.background_failed.connect(lambda error:self.status.setText(f"BGA 读取失败 · {error}"))
+        for key,action in ((Qt.Key.Key_Delete,self.toggle_bga),
+                           (Qt.Key.Key_PageUp,lambda:self.step_bga(1)),
+                           (Qt.Key.Key_PageDown,lambda:self.step_bga(-1))):
+            shortcut = QShortcut(QKeySequence(key),self.stage)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(action)
+        self.target_view = QPushButton("OSK 预览")
+        self.target_view.setCheckable(True)
+        self.target_view.setToolTip("切换到导出后的 osu!mania 布局。")
+        self.target_view.toggled.connect(self.change_preview_view)
+        title_row.addWidget(self.target_view)
+        self.demo = QPushButton("打歌演示")
+        self.demo.setCheckable(True)
+        self.demo.setToolTip("查看长按、过线、连击、击键和演奏结束特效。")
+        self.demo.toggled.connect(self.toggle_demo)
+        self.demo.toggled.connect(self.update_controls)
+        title_row.addWidget(self.demo)
+        self.effect = QPushButton("试击")
+        self.effect.setToolTip("按住 Shift 点左半试早判、点右半试晚判。右键试断连。8B 可用 Ctrl 试 L／R。")
         self.effect.clicked.connect(self.stage.play)
         title_row.addWidget(self.effect)
+        self.demo_profile = QComboBox()
+        self.demo_profile.setAccessibleName("演示结局")
+        for text,profile in (("常规演示","mixed"),("全连演示","maxcombo"),("全准演示","perfect"),("失败演示","failure")):
+            self.demo_profile.addItem(text,profile)
+        self.demo_profile.currentIndexChanged.connect(self.change_demo_profile)
+        self.demo_profile.hide()
+        title_row.addWidget(self.demo_profile)
+        self.fever = QPushButton("Fever ×5 闪烁")
+        self.fever.setCheckable(True)
+        self.fever.setFixedWidth(self.fever.sizeHint().width())
+        self.fever.setText("Fever")
+        self.fever.setToolTip("打歌演示自动蓄力。停止演示后可点此选定倍率取样。")
+        self.fever.clicked.connect(self.cycle_fever)
+        title_row.addWidget(self.fever)
+        self.pause_demo = QPushButton("暂停")
+        self.pause_demo.setFixedWidth(self.fever.width())
+        self.pause_demo.setToolTip("暂停当前演示，从同一帧倒数继续。")
+        self.pause_demo.clicked.connect(self.pause_preview)
+        self.pause_demo.hide()
+        title_row.addWidget(self.pause_demo)
         column.addLayout(title_row)
 
         modes = QHBoxLayout()
         self.preview_buttons = {}
         self.preview_modes = QButtonGroup(self)
         for mode in MODES:
-            button = QPushButton(f"{mode}K")
+            button = QPushButton(f"{mode}B")
             button.setObjectName("compact")
             button.setCheckable(True)
             button.toggled.connect(lambda checked, value=mode: self.set_preview_mode(value) if checked else None)
@@ -230,29 +365,220 @@ class Studio(QMainWindow):
             self.preview_modes.addButton(button)
             self.preview_buttons[mode] = button
         self.preview_buttons[4].setChecked(True)
+        self.scroll_speed = QDoubleSpinBox()
+        self.scroll_speed.setDecimals(1)
+        self.scroll_speed.setRange(1.0,9.0)
+        self.scroll_speed.setSingleStep(.1)
+        self.scroll_speed.setValue(self.stage.scroll_speed)
+        self.scroll_speed.setPrefix("速度 ")
+        self.scroll_speed.setAccessibleName("音符滚动速度")
+        self.scroll_speed.setToolTip("调整打歌演示的音符速度。触线、判定和连击时刻保持一致。")
+        self.scroll_speed.valueChanged.connect(self.stage.set_scroll_speed)
+        modes.addWidget(self.scroll_speed)
+        self.key_beam = QComboBox()
+        self.key_beam.setAccessibleName("按键光效")
+        for caption,value in (("键光 全高",1),("键光 半高",.5),("键光 四分之一",.25),("键光 关闭",0)):
+            self.key_beam.addItem(caption,value)
+        self.key_beam.currentIndexChanged.connect(self.change_key_beam)
+        modes.addWidget(self.key_beam)
+        self.osk_direction = QComboBox()
+        self.osk_direction.setAccessibleName("osu!mania 滚动方向")
+        self.osk_direction.addItem("下落", False)
+        self.osk_direction.addItem("上滚", True)
+        self.osk_direction.setToolTip("预览和导出使用所选方向。选择上滚时会写入 stable 的上滚设置。")
+        self.osk_direction.currentIndexChanged.connect(self.change_osk_direction)
+        self.osk_direction.hide()
+        modes.addWidget(self.osk_direction)
         modes.addStretch()
         column.addLayout(modes)
+        column.addWidget(self.make_source_display())
+        column.addWidget(self.make_timing_controls())
         column.addWidget(self.stage, 1)
         return panel
+
+    def make_background_controls(self):
+        self.background_controls = QWidget()
+        column = QVBoxLayout(self.background_controls)
+        column.setContentsMargins(0,0,0,0)
+        column.setSpacing(5)
+        options = QHBoxLayout()
+        options.setSpacing(5)
+        options.addWidget(label("预览画面", "caption"))
+        options.addStretch()
+        self.key_guide = QCheckBox("开场提示")
+        self.key_guide.setAccessibleName("开场键位提示")
+        self.key_guide.setChecked(self.stage.show_key_guide)
+        self.key_guide.setToolTip("下次演示开场显示 DJMAX 的默认键位。")
+        self.key_guide.toggled.connect(self.change_key_guide)
+        options.addWidget(self.key_guide)
+        self.fog = QCheckBox("FOG")
+        self.fog.setAccessibleName("FOG 雾效")
+        self.fog.setToolTip("预览 DJMAX FADER FOG 对判定线附近的遮挡。")
+        self.fog.toggled.connect(self.stage.set_fog)
+        options.addWidget(self.fog)
+        column.addLayout(options)
+        row = QHBoxLayout()
+        row.setSpacing(5)
+        self.bga_level = QComboBox()
+        self.bga_level.setAccessibleName("背景动画亮度")
+        self.bga_level.setToolTip("播放本机《glory day》的 BGA 片段。聚焦预览时，Del 切换，Page Up／Down 调亮度。")
+        self.bga_level.addItem("BGA 关闭",0)
+        for level in range(1,5):
+            self.bga_level.addItem(f"BGA {level}/4",level/4)
+        self.bga_level.currentIndexChanged.connect(self.change_bga)
+        row.addWidget(self.bga_level)
+        self.gear_opacity = QSpinBox()
+        self.gear_opacity.setRange(0,100)
+        self.gear_opacity.setSingleStep(10)
+        self.gear_opacity.setPrefix("透过 ")
+        self.gear_opacity.setSuffix("%")
+        self.gear_opacity.setAccessibleName("Gear 背景透过率")
+        self.gear_opacity.setToolTip("0–50% 淡出黑色罩层，50–100% 淡出轨道底图。")
+        self.gear_opacity.valueChanged.connect(self.stage.set_gear_transparency)
+        row.addWidget(self.gear_opacity)
+        column.addLayout(row)
+        hud_row = QHBoxLayout()
+        hud_row.setSpacing(4)
+        self.hud_component = QComboBox()
+        self.hud_component.setObjectName("hudOption")
+        self.hud_component.setAccessibleName("预览画面 HUD 项目")
+        for component,(caption,_) in HUD_CONTROLS.items():
+            self.hud_component.addItem(caption,component)
+        hud_row.addWidget(self.hud_component)
+        self.hud_display = QComboBox()
+        self.hud_display.setObjectName("hudOption")
+        for caption,value in (("前置","front"),("后置","back"),("隐藏","off")):
+            self.hud_display.addItem(caption,value)
+        self.hud_display.currentIndexChanged.connect(self.change_hud_display)
+        hud_row.addWidget(self.hud_display)
+        self.hud_position = QSpinBox()
+        self.hud_position.setObjectName("hudOption")
+        self.hud_position.setPrefix("高度 ")
+        self.hud_position.setToolTip("按原版档位调整当前项目。正值向上。")
+        self.hud_position.valueChanged.connect(self.change_hud_display)
+        hud_row.addWidget(self.hud_position)
+        self.hud_component.currentIndexChanged.connect(self.select_hud_component)
+        self.select_hud_component()
+        column.addLayout(hud_row)
+        return self.background_controls
+
+    def change_key_guide(self, enabled):
+        self.stage.show_key_guide = enabled
+
+    def change_bga(self, level):
+        if level:
+            self.bga_last_level = level
+        self.stage.set_background_level(self.bga_level.currentData())
+
+    def toggle_bga(self):
+        if self.demo.isChecked() and self.bga_level.isEnabled():
+            self.bga_level.setCurrentIndex(0 if self.bga_level.currentIndex() else self.bga_last_level)
+
+    def step_bga(self, step):
+        level = self.bga_level.currentIndex()
+        if self.demo.isChecked() and self.bga_level.isEnabled() and level:
+            self.bga_level.setCurrentIndex(max(1,min(4,level+step)))
+
+    def make_timing_controls(self):
+        self.timing_controls = QWidget()
+        row = QHBoxLayout(self.timing_controls)
+        row.setContentsMargins(0,0,0,0)
+        self.timing_style = QComboBox()
+        self.timing_style.setAccessibleName("FAST／SLOW 显示")
+        for caption,value in (("时机 双显示","both"),("时机 指示","indicator"),("时机 文字","text"),("时机 隐藏","off"),
+                              ("双显示 后置","both_back"),("指示 后置","indicator_back"),("文字 后置","text_back")):
+            self.timing_style.addItem(caption,value)
+        self.timing_style.currentIndexChanged.connect(self.change_timing_display)
+        row.addWidget(self.timing_style)
+        self.timing_setting = QComboBox()
+        self.timing_setting.addItems(("NORMAL","HARD","MAX"))
+        self.timing_setting.setAccessibleName("时机刻度判定")
+        self.timing_setting.setToolTip("切换 FAST／SLOW 指示器的判定档和缩放规则。")
+        self.timing_setting.currentIndexChanged.connect(self.change_timing_display)
+        row.addWidget(self.timing_setting)
+        self.timing_position = QSpinBox()
+        self.timing_position.setRange(*TIMING_POSITION_RANGE)
+        self.timing_position.setPrefix("位置 ")
+        self.timing_position.setAccessibleName("FAST／SLOW 显示位置")
+        self.timing_position.setToolTip("与游戏 HUD 的位置档位一致。正值向上。")
+        self.timing_position.valueChanged.connect(self.change_timing_display)
+        row.addWidget(self.timing_position)
+        row.addStretch()
+        return self.timing_controls
+
+    def make_source_display(self):
+        self.source_display = QWidget()
+        row = QHBoxLayout(self.source_display)
+        row.setContentsMargins(0,0,0,0)
+        self.side_alarm = QComboBox()
+        self.side_alarm.setAccessibleName("侧轨警示")
+        for text, value in (("全部","full"),("仅面板","panel"),("仅灯光","light"),("关闭","off")):
+            self.side_alarm.addItem(f"警示 {text}",value)
+        self.side_alarm.currentIndexChanged.connect(self.change_side_display)
+        row.addWidget(self.side_alarm)
+        self.side_panel_position = QSpinBox()
+        self.side_panel_position.setRange(-4,6)
+        self.side_panel_position.setPrefix("位置 ")
+        self.side_panel_position.setAccessibleName("侧轨警示面板位置")
+        self.side_panel_position.setToolTip("向上移动为正数。")
+        self.side_panel_position.valueChanged.connect(self.change_side_display)
+        row.addWidget(self.side_panel_position)
+        self.side_color = QPushButton("侧轨颜色")
+        self.side_color.setObjectName("compact")
+        self.side_color.clicked.connect(self.choose_side_color)
+        self.set_side_swatch(QColor(*SIDE_NOTE_GREEN))
+        row.addWidget(self.side_color)
+        self.trigger_color = QComboBox()
+        self.trigger_color.setAccessibleName("8B L／R 音符颜色")
+        for text, value in (("红色","red"),("绿色","green"),("蓝色","blue"),("黄色","yellow"),("自定…","custom")):
+            self.trigger_color.addItem(f"L/R {text}",value)
+        self.trigger_color.activated.connect(self.choose_trigger_color)
+        self.trigger_color.setVisible(self.stage.mode==8)
+        row.addWidget(self.trigger_color)
+        row.addStretch()
+        return self.source_display
+
+    def change_side_display(self):
+        self.stage.side_alarm = self.side_alarm.currentData()
+        self.stage.side_panel_position = self.side_panel_position.value()
+        self.side_panel_position.setEnabled(self.stage.side_alarm in ("full","panel"))
+        self.stage.update()
+
+    def set_side_swatch(self, color):
+        swatch = QPixmap(12,12)
+        swatch.fill(color)
+        self.side_color.setIcon(QIcon(swatch))
+        self.side_color.setToolTip(f"侧轨音符颜色 {color.name().upper()}，默认 #00FFEA。")
+
+    def choose_side_color(self):
+        color = QColorDialog.getColor(QColor(*self.stage.side_note_color),self,"侧轨音符颜色")
+        if color.isValid():
+            self.stage.side_note_color = color.getRgb()[:3]
+            self.set_side_swatch(color)
+            self.stage.update()
+
+    def choose_trigger_color(self):
+        choice = self.trigger_color.currentData()
+        if choice == "custom":
+            current = self.stage.trigger_note_color
+            rgb = current if isinstance(current,tuple) else WHITE
+            color = QColorDialog.getColor(QColor(*rgb),self,"L／R 音符颜色")
+            if not color.isValid():
+                self.trigger_color.setCurrentIndex(self.trigger_color.findData("custom" if isinstance(current,tuple) else current))
+                return
+            choice = color.getRgb()[:3]
+        self.stage.trigger_note_color = choice
+        self.stage.update()
 
     def make_export(self):
         panel = QFrame()
         panel.setObjectName("card")
+        panel.setProperty("compactControls",True)
         panel.setFixedWidth(257)
         column = QVBoxLayout(panel)
         column.setContentsMargins(15, 15, 15, 14)
-        column.setSpacing(10)
+        column.setSpacing(5)
         column.addWidget(label("导出设置", "section"))
-        self.summaries = {}
-        for key, title in CATEGORIES.items():
-            row = QHBoxLayout()
-            row.addWidget(label(title, "caption"))
-            row.addStretch()
-            value = label(NONE, "chosen")
-            self.summaries[key] = value
-            row.addWidget(value)
-            column.addLayout(row)
-        column.addWidget(line())
         self.unbind_decorations = QPushButton("取消绑定饰件")
         self.unbind_decorations.setCheckable(True)
         self.unbind_decorations.setToolTip("开启后可分别选择左侧、右侧和底部饰件。")
@@ -275,6 +601,10 @@ class Studio(QMainWindow):
         column.addWidget(self.decoration_options)
         self.decoration_options.hide()
         self.unbind_decorations.toggled.connect(self.toggle_decoration_binding)
+        self.animate_sides = QCheckBox("侧饰动画 · 下落")
+        self.animate_sides.setToolTip("把所选侧饰的循环帧合成到舞台动画，使用 OSK 预览所选的滚动方向。")
+        self.animate_sides.toggled.connect(lambda _: self.target_view.isChecked() and self.queue_preview())
+        column.addWidget(self.animate_sides)
         column.addWidget(line())
         column.addWidget(label("皮肤名称", "caption"))
         self.skin_name = QLineEdit(DEFAULT_NAME)
@@ -289,15 +619,14 @@ class Studio(QMainWindow):
             button.setObjectName("compact")
             button.setCheckable(True)
             button.setChecked(True)
-            button.toggled.connect(self.queue_preview)
+            button.toggled.connect(self.update_controls)
             mode_row.addWidget(button)
             self.export_modes[mode] = button
         column.addLayout(mode_row)
-        self.export_note = label("", "caption")
-        self.export_note.setWordWrap(True)
-        column.addWidget(self.export_note)
+        column.addWidget(self.make_background_controls())
         column.addStretch()
         self.export = QPushButton("导出 .osk…")
+        self.export.setToolTip("所选 Fever 和 Clear 原音随包保存，可解包试听。")
         self.export.setObjectName("export")
         self.export.clicked.connect(self.save)
         column.addWidget(self.export)
@@ -315,7 +644,8 @@ class Studio(QMainWindow):
             install = manual_installation(path) if path else steam_installation()
             if install is None:
                 raise FileNotFoundError("Steam 配置里没有找到 DJMAX 的完整安装。请检查 Steam 库所在的磁盘，或选择游戏目录。")
-            return install, Converter(install.aa)
+            sounds = load_sounds(install.aa.parent / "Packs")
+            return install, Converter(install.aa), sounds
 
         self.submit("scan", load)
 
@@ -325,12 +655,15 @@ class Studio(QMainWindow):
         if folder:
             self.locate(folder)
 
-    def connected(self, install, converter):
+    def connected(self, install, converter, sounds):
         if self.converter:
             self.converter.close()
+        self.sound_player.close()
         self.converter = converter
+        self.library_catalog = {**converter.catalog, **sounds}
+        self.clear_sample_index = 0
         self.installation = install
-        self.skin = self.skin_options = None
+        self.skin = self.combo = self.source_scene = self.skin_options = None
         self.stage.set_skin(None, 4)
         self.stage.placeholder = "正在读取所选皮肤"
         self.source.setText("已通过 Steam 定位" if install.manifest else "已连接本地安装")
@@ -339,17 +672,16 @@ class Studio(QMainWindow):
         self.source.style().polish(self.source)
         self.install_path.setText(str(install.game_directory))
         self.install_path.setToolTip(str(install.game_directory) + "\n" + str(install.manifest or install.aa))
-        self.selection = {
-            category: next((item.name for item in items if item.name == DEFAULTS[category]),
-                           items[0].name if items else None)
-            for category, items in converter.catalog.items()
-        }
+        defaults = {**DEFAULTS, **dict.fromkeys(SOUND_CATEGORIES, "default")}
+        self.selection = {category: next((item.name for item in items if item.name == defaults[category]),
+                                         items[0].name if items else None)
+                          for category, items in self.library_catalog.items()}
         for choose in self.decorations.values():
             selected = choose.currentData() if choose.count() else FOLLOW_GEAR
             choose.blockSignals(True)
             choose.clear()
             choose.addItem("跟随 Gear", FOLLOW_GEAR)
-            choose.addItem(NONE, None)
+            choose.addItem("不添加饰件", None)
             for entry in converter.catalog["gear"]:
                 choose.addItem(display_name("gear", entry.name), entry.name)
             choose.setCurrentIndex(max(0, choose.findData(selected)))
@@ -360,20 +692,25 @@ class Studio(QMainWindow):
 
     def set_category(self, category):
         self.category = category
+        self.audition.setVisible(category in SOUND_CATEGORIES)
+        self.search.setPlaceholderText("搜索音效" if category in SOUND_CATEGORIES else "搜索皮肤名称")
         self.search.clear()
         self.refresh_list()
+        self.update_controls()
 
     def refresh_list(self):
         if self.converter is None:
             return
         query = self.search.text().strip().casefold()
-        options = self.converter.catalog[self.category]
-        shown = [entry for entry in options if query in entry.name.casefold()]
+        options = self.library_catalog[self.category]
+        shown = [entry for entry in options
+                 if query in entry.name.casefold() or query in display_name(self.category,entry.name).casefold()]
         current = self.selection.get(self.category)
         self.library.blockSignals(True)
         self.library.clear()
-        if not query or query in NONE.casefold():
-            item = QListWidgetItem(NONE)
+        empty = display_name(self.category, None)
+        if not query or query in empty.casefold():
+            item = QListWidgetItem(empty)
             self.library.addItem(item)
             if current is None:
                 self.library.setCurrentItem(item)
@@ -387,25 +724,174 @@ class Studio(QMainWindow):
         if self.library.currentItem():
             self.library.scrollToItem(self.library.currentItem())
         self.library.blockSignals(False)
-        self.library_count.setText(f"{len(shown)} / {len(options)} 个组件" if query else f"{len(options)} 个组件")
+        unit = "种音效" if self.category in SOUND_CATEGORIES else "个组件"
+        self.library_count.setText(f"{len(shown)} / {len(options)} {unit}" if query else f"{len(options)} {unit}")
 
     def select_item(self, current, _previous):
         if current is None:
             return
-        self.selection[self.category] = current.data(Qt.ItemDataRole.UserRole)
-        self.queue_preview()
+        self.choose_skin(self.category, current.data(Qt.ItemDataRole.UserRole))
+
+    def cycle_skin(self, category, step):
+        if self.converter is None:
+            return
+        values = [None, *(entry.name for entry in self.library_catalog[category])]
+        index = values.index(self.selection[category])
+        self.choose_skin(category, values[(index+step) % len(values)])
+        self.tabs[category].setChecked(True)
+        self.search.clear()
+        self.refresh_list()
+
+    def choose_skin(self, category, name):
+        self.selection[category] = name
+        if category in SOUND_CATEGORIES:
+            self.sound_player.close()
+            if category == "clear_sound":
+                self.clear_sample_index = 0
+            self.refresh_selection_labels()
+            self.update_controls()
+        else:
+            self.queue_preview()
+
+    def selected_sound(self, category):
+        selected = self.selection.get(category)
+        return next((preset for preset in self.library_catalog.get(category, ()) if preset.name == selected), None)
+
+    def play_sound(self, sample):
+        try:
+            self.sound_player.play(sample)
+        except (OSError, MiniaudioError) as error:
+            self.sound_player.close()
+            self.status.setText(f"试听失败 · {error}")
+            return False
+        return True
+
+    def play_fever_sound(self):
+        if preset := self.selected_sound("fever_sound"):
+            self.play_sound(preset.samples[0])
+
+    def play_clear_sound(self, event):
+        if preset := self.selected_sound("clear_sound"):
+            sample = next((sample for sample in preset.samples if sample.event == event),None)
+            if sample:
+                self.play_sound(sample)
+
+    def play_failure_sound(self):
+        self.sound_player.close()
+        if media := self.stage.source.failure:
+            try:
+                self.sound_player.play_failure(media.effect,media.music)
+            except (OSError, MiniaudioError) as error:
+                self.sound_player.close()
+                self.status.setText(f"失败音效播放失败 · {error}")
+
+    def play_selected_sound(self):
+        if self.category not in SOUND_CATEGORIES or not (preset := self.selected_sound(self.category)):
+            return
+        index = self.clear_sample_index % len(preset.samples) if self.category == "clear_sound" else 0
+        sample = preset.samples[index]
+        if self.play_sound(sample):
+            self.status.setText(f"正在试听 · {display_name(self.category, preset.name)} · {SOUND_EVENTS[sample.event]}")
+            if self.category == "clear_sound":
+                self.clear_sample_index += 1
+
+    def toggle_demo(self, active):
+        self.stage.toggle_demo(active)
+        if not active:
+            self.sound_player.close()
+
+    def pause_preview(self):
+        self.sound_player.close()
+        self.stage.preview_pause()
+
+    def change_demo_profile(self):
+        self.sound_player.close()
+        self.stage.set_demo_profile(self.demo_profile.currentData())
 
     def set_preview_mode(self, mode):
         self.stage.mode = mode
+        if hasattr(self,"trigger_color"):
+            self.trigger_color.setVisible(mode==8)
         self.stage.update()
         self.queue_preview()
+
+    def change_preview_view(self, export_view):
+        if export_view:
+            self.demo.setChecked(False)
+        self.demo.setVisible(not export_view)
+        self.source_display.setVisible(not export_view)
+        self.scroll_speed.setVisible(not export_view)
+        self.key_beam.setVisible(not export_view)
+        self.osk_direction.setVisible(export_view)
+        self.timing_controls.setVisible(not export_view)
+        for mode,button in self.preview_buttons.items():
+            button.setText(f"{mode}{'K' if export_view else 'B'}")
+        self.queue_preview()
+
+    def change_osk_direction(self):
+        self.stage.osk_upscroll = self.osk_direction.currentData()
+        self.animate_sides.setText("侧饰动画 · 上滚" if self.stage.osk_upscroll else "侧饰动画 · 下落")
+        self.stage.update()
+        if self.target_view.isChecked():
+            self.queue_preview()
+
+    def change_timing_display(self):
+        self.stage.timing_style = self.timing_style.currentData()
+        self.stage.timing_setting = self.timing_setting.currentText()
+        self.stage.timing_position = self.timing_position.value()
+        self.timing_position.setEnabled(self.stage.timing_style != "off")
+        self.stage.update()
+
+    def select_hud_component(self):
+        component = self.hud_component.currentData()
+        caption,limits = HUD_CONTROLS[component]
+        placement = self.stage.hud_placements[component]
+        with QSignalBlocker(self.hud_display), QSignalBlocker(self.hud_position):
+            self.hud_display.setCurrentIndex(self.hud_display.findData(placement.display))
+            self.hud_position.setRange(*limits)
+            self.hud_position.setValue(placement.position)
+        self.hud_display.setAccessibleName(f"{caption}显示层")
+        self.hud_position.setAccessibleName(f"{caption}高度")
+        self.update_hud_controls()
+
+    def change_hud_display(self):
+        component = self.hud_component.currentData()
+        self.stage.hud_placements[component] = HudPlacement(self.hud_position.value(),self.hud_display.currentData())
+        self.update_hud_controls()
+        self.stage.update()
+
+    def update_hud_controls(self):
+        component = self.hud_component.currentData()
+        source = self.stage.source
+        self.hud_component.setEnabled(bool(source))
+        available = bool(source and {"combo": self.stage.combo, "judgement": source.judgements,
+                                      "fever": source.fever_hud}[component])
+        self.hud_display.setEnabled(available)
+        self.hud_position.setEnabled(available and self.hud_display.currentData() != "off")
+
+    def change_key_beam(self):
+        self.stage.key_beam = self.key_beam.currentData()
+        self.stage.update()
 
     def toggle_decoration_binding(self, unbound):
         self.decoration_options.setVisible(unbound)
         self.queue_preview()
 
+    def toggle_note_effect_binding(self, unbound):
+        self.effect_row.setVisible(unbound)
+        if not unbound and self.category == "coolbomb":
+            self.tabs["note"].setChecked(True)
+        self.queue_preview()
+
     def options(self):
-        selection = {key: value for key, value in self.selection.items() if value}
+        selection = {key: self.selection[key] for key in CATEGORIES if self.selection.get(key)}
+        if self.converter is not None and not self.unbind_note_effect.isChecked():
+            note = selection.get("note")
+            effect = "Coolbomb"+note.removeprefix("Note") if note else None
+            if effect and any(asset.name==effect for asset in self.converter.catalog["coolbomb"]):
+                selection["coolbomb"] = effect
+            else:
+                selection.pop("coolbomb",None)
         if self.unbind_decorations.isChecked():
             for slot, choice in self.decorations.items():
                 value = choice.currentData()
@@ -416,14 +902,8 @@ class Studio(QMainWindow):
     def queue_preview(self):
         if self.converter is None:
             return
-        for key, value in self.selection.items():
-            summary = self.summaries[key]
-            title = display_name(key, value)
-            summary.setText(summary.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, 138))
-            summary.setToolTip(value or NONE)
-        current, enabled = self.options()
-        self.export_note.setText("" if enabled else "请至少选择一种键数")
-        self.export_note.setVisible(not enabled)
+        self.refresh_selection_labels()
+        current, _ = self.options()
         self.preview_pending = any(current.values())
         if self.preview_pending:
             self.stage.pending = True
@@ -437,6 +917,15 @@ class Studio(QMainWindow):
             self.status.setText("请选择至少一个要导出的组件。")
         self.update_controls()
 
+    def refresh_selection_labels(self):
+        for key, value in self.selection.items():
+            summary = self.tabs[key]
+            title = display_name(key, value)
+            summary.setText(summary.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight,
+                                                             max(50, summary.width()-18)))
+            if key not in SOUND_CATEGORIES:
+                summary.setToolTip(value or NONE)
+
     def begin_preview(self):
         if self.job is not None or not self.preview_pending or self.converter is None:
             return
@@ -447,17 +936,70 @@ class Studio(QMainWindow):
             self.update_controls()
             return
         converter = self.converter
-        self.submit("preview", lambda: (preview_options,
-                    converter.prepare(*preview_options, self.messages.put)))
+        selection, modes, animate_sides, upscroll, source_mode = preview_options
+
+        def load():
+            combo = scene = None
+            if source_mode:
+                combo_name = selection.get("combo")
+                combo = converter.extract("combo", combo_name, ()) if combo_name else None
+                gear_name = selection.get("gear")
+                note_name = selection.get("note")
+                result_name = selection.get("judgement")
+                effect_name = selection.get("coolbomb")
+                gear = converter.extract("source_gear", gear_name, (source_mode,)) if gear_name else None
+                decorations = {slot: converter.extract("source_gear", selection[slot], (source_mode,))
+                               if selection[slot] else None
+                               for slot in DECORATION_SLOTS if slot in selection and selection[slot]!=gear_name}
+                notes, measure_line = converter.extract("source_notes", note_name, (source_mode,)) if note_name else ((),None)
+                judgements = converter.extract("source_judgement", result_name, ()) if result_name else {}
+                effects = converter.extract("source_coolbomb", effect_name, (source_mode,)) if effect_name else {}
+                skin = Skin()
+                scene = SourcePresentation(gear,notes,judgements,effects,converter.fever_hud,converter.timing_hud,
+                                           measure_line,converter.pause_countdown,converter.stage_awards,converter.clear_intro,
+                                           converter.stage_opening,converter.background_sample,decorations,
+                                           failure=converter.stage_failure)
+            else:
+                skin = (converter.prepare(selection, modes, self.messages.put, animate_sides=animate_sides,
+                                          upscroll=upscroll)
+                        if any(selection.values()) else Skin())
+            return preview_options, skin, combo, scene
+
+        self.submit("preview", load)
 
     def preview_options(self):
-        selection, modes = self.options()
-        return selection, tuple(sorted({self.stage.mode, *modes}))
+        selection, _ = self.options()
+        source_mode = None if self.target_view.isChecked() else self.stage.mode
+        animate_sides = source_mode is None and self.animate_sides.isChecked()
+        upscroll = source_mode is None and self.stage.osk_upscroll
+        return selection, (self.stage.mode,), animate_sides, upscroll, source_mode
 
     def show_preview(self, skin):
         self.stage.pending = False
-        self.stage.set_skin(skin, self.stage.mode)
-        self.status.setText(f"预览就绪 · {len(skin.images)} 张素材图")
+        if self.stage.demo_clock.isValid():
+            self.sound_player.close()
+        self.stage.set_skin(skin, self.stage.mode, self.combo, self.source_scene)
+        if self.stage.demo_cues:
+            self.stage.toggle_demo(self.demo.isChecked())
+        else:
+            self.demo.setChecked(False)
+        if self.source_scene:
+            missing = [DECORATION_SLOTS[slot] for slot,donor in self.source_scene.decorations.items()
+                       if donor and not any(sprite.decoration_slot==slot for node in donor.nodes for sprite in node.art)]
+            self.status.setText(f"源场景就绪 · 所选 Gear 无{'、'.join(missing)}饰件" if missing else "源场景就绪")
+        else:
+            self.status.setText(f"预览就绪 · {len(skin.images)} 张素材图")
+
+    def cycle_fever(self):
+        source = self.stage.source
+        levels = (0,2,3,4,5)
+        if source and any(clip.trigger==("fever_level",6) for scene in (source.gear,*source.decorations.values())
+                          if scene is not None for clip in scene.clips):
+            levels += (6,)
+        current = levels.index(self.stage.fever_level)
+        level = levels[(current+1) % len(levels)]
+        self.stage.set_fever_level(level)
+        self.update_controls()
 
     def save(self):
         selection, modes = self.options()
@@ -473,13 +1015,18 @@ class Studio(QMainWindow):
         )
         if not target:
             return
+        animate_sides = self.animate_sides.isChecked()
+        upscroll = self.stage.osk_upscroll
+        sounds = tuple(preset for category in SOUND_CATEGORIES if (preset := self.selected_sound(category)))
 
         def export():
-            skin = self.skin if self.skin_options == (selection, modes) else None
+            options = selection, modes, animate_sides, upscroll, None
+            skin = self.skin if self.skin_options == options else None
             if skin is None:
-                skin = self.converter.prepare(selection, modes, self.messages.put)
+                skin = self.converter.prepare(selection, modes, self.messages.put, animate_sides=animate_sides,
+                                              upscroll=upscroll)
             self.messages.put("正在写入 .osk")
-            return write_skin(skin, target, name), skin.warnings
+            return write_skin(skin, target, name, sound_presets=sounds), skin.warnings
 
         self.submit("export", export)
 
@@ -515,7 +1062,7 @@ class Studio(QMainWindow):
             if kind == "scan":
                 self.connected(*result)
             elif kind == "preview":
-                self.skin_options, self.skin = result
+                self.skin_options, self.skin, self.combo, self.source_scene = result
                 if self.skin_options == self.preview_options():
                     self.preview_pending = False
                     self.show_preview(self.skin)
@@ -532,13 +1079,51 @@ class Studio(QMainWindow):
         selection, modes = self.options()
         self.scan.setEnabled(self.job is None)
         self.browse.setEnabled(self.job is None)
-        for widget in (*self.tabs.values(), self.search, self.library, *self.preview_buttons.values(),
-                       self.skin_name, *self.export_modes.values(), self.unbind_decorations,
+        self.audition.setEnabled(ready and not blocked and self.selected_sound(self.category) is not None)
+        for widget in (*self.tabs.values(), *self.step_buttons, self.search, self.library, *self.preview_buttons.values(), self.target_view,
+                       self.osk_direction, self.skin_name, *self.export_modes.values(), self.unbind_decorations,
+                       self.unbind_note_effect, self.animate_sides,
                        *self.decorations.values()):
             widget.setEnabled(ready and not blocked)
+        self.export.setText("导出 .osk…" if modes else "请选择导出键数")
         self.export.setEnabled(ready and self.job is None and bool(any(selection.values()) and modes))
-        self.effect.setEnabled(ready and not self.stage.pending and self.stage.skin is not None
-                               and self.stage.skin.coolbomb is not None)
+        can_demo = ready and not self.stage.pending and bool(self.stage.demo_cues)
+        self.demo.setEnabled(can_demo)
+        self.scroll_speed.setEnabled(can_demo)
+        demonstrating = self.demo.isChecked()
+        self.effect.setVisible(not demonstrating)
+        self.demo_profile.setVisible(demonstrating)
+        self.demo_profile.setEnabled(can_demo)
+        self.effect.setEnabled(ready and not demonstrating and not self.stage.pending and self.stage.skin is not None
+                               and bool(self.stage.source or self.stage.skin.coolbomb or self.stage.skin.combo_digits
+                                        or self.stage.skin.judgement_animations))
+        self.fever.setEnabled(ready and not demonstrating and not self.stage.pending and bool(self.stage.source))
+        self.fever.setVisible(not demonstrating)
+        self.pause_demo.setVisible(demonstrating)
+        resuming = self.stage.resume_clock.isValid()
+        finish = self.stage.demo_finished
+        opening = self.stage.demo_opening
+        self.pause_demo.setEnabled(can_demo and not resuming and not opening and (self.stage.demo_result is None or finish))
+        caption = ("重播" if finish else "开场中" if opening else "收尾中" if self.stage.demo_result else
+                   "继续中" if resuming else "继续" if self.stage.pause_at is not None else "暂停")
+        self.pause_demo.setText(caption)
+        level = self.stage.fever_level
+        caption = {0:"Fever",6:"Fever ×5 闪烁"}.get(level,f"Fever ×{level}")
+        if self.demo.isChecked() and not level:
+            caption = "Fever 自动"
+        self.fever.setText(caption)
+        self.fever.setChecked(bool(level))
+        self.source_display.setEnabled(ready and bool(self.stage.source))
+        self.key_beam.setEnabled(ready and bool(self.stage.source))
+        has_timing = bool(self.stage.source and self.stage.source.timing_hud)
+        self.timing_controls.setEnabled(ready and has_timing)
+        self.background_controls.setVisible(bool(self.stage.source))
+        self.bga_level.setEnabled(can_demo and bool(self.stage.source.background))
+        self.gear_opacity.setEnabled(ready and bool(self.stage.source and self.stage.source.gear))
+        self.update_hud_controls()
+        self.key_guide.setEnabled(can_demo and bool(self.stage.source.opening and self.stage.source.opening.key_guide))
+        self.fog.setEnabled(ready and not self.stage.pending and bool(self.stage.source and self.stage.source.gear
+                                                                     and self.stage.source.gear.fog))
 
     def closeEvent(self, event):
         if self.job is not None and not self.job.done():
@@ -549,12 +1134,15 @@ class Studio(QMainWindow):
         self.poller.stop()
         if self.job is not None and self.job_kind == "scan":
             try:
-                _, unused = self.job.result()
+                _, unused, _ = self.job.result()
                 unused.close()
             except Exception:
                 pass
         if self.converter is not None:
             self.converter.close()
+        self.stage.close_background_video()
+        self.stage.close_failure_video()
+        self.sound_player.close()
         self.worker.shutdown(wait=False, cancel_futures=True)
         event.accept()
 

@@ -1,6 +1,8 @@
 # Respect2Mania
 
-浏览本机 DJMAX RESPECT V 的音符、Gear、判定和 Coolbomb，将选好的组合导出为 osu!mania 的 OSK 皮肤。支持 4K、5K、6K 和 8K。
+浏览本机 DJMAX RESPECT V 的 Gear、音符、连击、判定、Fever 音效和 Clear 音效。将 Gear、音符、连击字形、判定及击键素材导出为 osu!mania 的 OSK 皮肤，支持 4K、5K、6K 和 8K。所选 Fever 和 Clear 原音也可随包保存。
+
+谱面时钟、长键与 Gear 动画怎样影响 OSK 导出，见[谱面播放与皮肤导出](docs/谱面播放与皮肤导出.md)。
 
 ## 下载与运行
 
@@ -13,23 +15,75 @@
 
 ## 选择和导出
 
-1. 左侧搜索并挑选音符、Gear、判定和 Coolbomb。
-2. 左侧、右侧和底部饰件默认跟随 Gear 一起切换。在右侧开启「取消绑定饰件」可分别选择。中间可以切换预览键数。
+1. 左侧同一屏选择音符、Gear、判定、连击和两种音效。点击某一行会在下方显示该类素材。聚焦当前款式后，↑↓ 选择类别，←→ 切换选项。Coolbomb 默认跟随音符，开启「分开选择击键效果」可单选。音效行支持按钮或 Tab 试听，Clear 的两段可交替试听。
+2. 左侧、右侧和底部饰件默认跟随 Gear 一起切换。在右侧开启「取消绑定饰件」，可以留在 DJMAX 预览里分别替换三处饰件。混搭沿用各饰件在原预制体里的尺寸和位置，分数、键光与 SIDE TRACK 继续来自所选 Gear。
 3. 勾选要导出的键数，给皮肤命名并导出 OSK。osu! 会按目标客户端的判定规则游玩。
 
-底部动画按原始宽高比预览和导出。使用默认按键图的键数会等比缩小底部饰件，给默认按键留出空间。左右插槽在客户端显示静态图，转换得到的侧边动画帧保存在 OSK 内的 respect2mania/left 和 respect2mania/right。Unity 的 2D 定位、变换和透明度曲线用于烘焙饰件。材质、粒子、运行时效果和特定游玩事件的触发由目标客户端决定。 [osu!mania 皮肤格式](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage)
+所选连击款式从 DJMAX 原图集提取 0 至 9，写入 osu! 的连击字体配置。导入后由 osu!mania 的计分系统和 HUD 负责连击、断连和动画。切到「OSK 预览」可用「试击」观察数字，右键试断连。命令行可用 `--combo ComboPixelArt` 选择款式，或用 `--combo none` 沿用客户端的默认字形。 [osu! 皮肤配置](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#fonts) · [osu!mania 连击计数器](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyManiaComboCounter.cs)
+
+预览默认使用 DJMAX 预制体的坐标和图层顺序。「打歌演示」展示普通长键、连击、左右 SIDE TRACK、分数、RATE，以及 Fever 蓄力、升到 ×5 和续期的过程。Fever 的触发和续期会播放所选的本机原音效，音效行可切换静音。Gear 的节拍剪辑随小节播放。「试击」或点击轨道可单独检查按键反馈，按住 Shift 点击试普通判定，右键试断连。8B 可按住 Ctrl 点击画面左半或右半查看 L／R 反馈。停止演示后可点击「Fever」直接取样倍率和原动画，Racing 还能取样 ×5 续期闪烁。「OSK 预览」用于核对目标客户端的布局。
+
+在 DJMAX 预览里可直接选择 SIDE TRACK 警示的全部、仅面板、仅灯光或关闭。位置数字调整文字面板的高度。「侧轨颜色」可以输入自定义颜色。8B 另有 L／R 颜色，红、绿、蓝、黄使用游戏原始贴图，也可以选自定义色。
+
+右侧「预览画面」可关闭 BGA 或选四档亮度，也可单独调整 Gear 透过率。与原版一致，0% 到 50% 淡出黑色罩层，50% 到 100% 淡出轨道底图。演示使用本机《glory day》的 10 秒原版 BGA 片段。启用时先显示开场并淡入 Gear，背景与音符共用时间轴。聚焦轨道时可用 Del 开关背景，用 Page Up／Down 调亮度。
+
+「开场键位提示」默认开启，展示当前键数的 DJMAX 默认键位和原版两秒退场动画。5B 的 D 与 L 共用中间轨，8B 单独显示 L／R，四种键数都显示左右 SIDE TRACK。
+
+同一栏的「FOG 雾效」默认关闭。开启后使用所选 Gear 的原粒子贴图和动画曲线。打歌演示暂停时，雾效会随画面一起停在当前帧。
+
+「速度」在 1.0 到 9.0 之间以 0.1 调整打歌演示的音符滚动，默认 6.0。有速度显示的 Gear 会更新底部的原版数字。触线、判定和连击时刻跟随演示原有时间轴。 [DJMAX 速度设置](https://store.steampowered.com/news/posts/?appids=960170&enddate=1600943834&feed=steam_community_announcements)
+
+「时机」可同屏切换 FAST／SLOW 文字、判定条、双显示、隐藏或后置。旁边可选择 NORMAL、HARD 和 MAX 的刻度规则。「位置」使用实机的 −6 至 +8 档，正值向上。按住 Shift 点击左半边或右半边可分别试 FAST 和 SLOW。「键光」有全高、半高、四分之一和关闭四档。
+
+打歌演示使用所选音符皮肤的小节线素材。音符、Gear 节拍和小节线跟随同一个谱面时钟。第 4 秒从 120 升到 180 BPM，约第 6.67 秒回到 120 BPM，两个变速点都在长键中。长键头贴住判定线，尾身按剩余谱面距离缩短，最短长度取自所选皮肤。尾判定结算分数后，剩余连击在谱面经过尾端时补齐。
+
+判定使用原预制体的颜色和动画曲线。Gear 的 Fever 片头可以按原绑定淡出并恢复分数，RATE 随独立的组件显示。血条跟随试击和打歌演示，使用所选 Gear 的原图和填充、受击、回升动画。演示中的血量增减为实机取样后的近似值。
+
+右侧「预览画面」同一行可选连击、判定或 Fever，并给每项单独设置前置、后置、隐藏与高度。高度使用各组件的原版档位。Fever 升档会播放原版烟雾，×4 起叠加火焰。隐藏 HUD 后仍可观察两侧的特效与滚动装饰。
+
+演示中点击「暂停」会结束当前 Fever，保留已攒蓄力、分数和连击。「继续」使用从本机游戏读取的 3、2、1 倒数和原环形动画，倒数结束后按普通倍率计数。使用过续玩会在最终得分扣 10,000 分。开启 BGA 后，背景随演示谱的起播事件开始，在暂停和续玩倒数中保持原帧。 [DJMAX 2.0 更新公告](https://store.steampowered.com/news/posts/?appids=960170&enddate=1715061613&feed=steam_community_announcements) · [谱面与 BGA 时间关系](docs/谱面播放与皮肤导出.md#谱面声音与-bga-的对齐)
+
+常规演示约第 6 秒展示漏接普通长键后补按。约第 46 秒显示漏按 SIDE TRACK 的 MAX 1% 和保持中的 Fever。随后展示两种长键尾端失误。提前松手触发 BREAK 时，剩余尾身沿谱面继续下落。按过判定窗口出现 MAX 1% 时，击键光效结束，按键灯亮到实际松手。连续低判定还会让判定条重新拉宽。
+
+顶部可切换常规、全连、全准和失败演示。全连和全准在最后一个音符后播放原版轨道特效，匹配所选 Clear 音效中对应的 MAX COMBO 或 PERFECT PLAY。随后播放从本机图集读取的 STAGE CLEAR 标题转场。演示成绩页依次显示判定分布、准确率、滚动得分、原版 S／A／B／C 旋转评级和十字闪光。全准另有原版 PERFECT PLAY 徽标和两组金色粒子。可在同一屏查看最高连击与断连次数，点击「重播」再看一遍。
+
+失败演示在连续漏键耗尽血量后播放本机的 GAME OVER 视频和失败音频，3 秒后可在同一屏重播。
+
+OSK 预览的「下落」和「上滚」也决定导出的舞台布置。上滚时底饰正向移到顶部，osu!stable 会读取包里的上滚设置。在 osu!lazer 中，到 osu!mania 规则设置选择与样包相同的滚动方向。默认导出使用静态侧饰，开启「侧饰动画」后也会播放选中侧饰的循环帧。角色等跨过轨道外沿的侧饰会完整合成到舞台前景。命令行用 `--animate-sides` 开启动态侧饰，用 `--upscroll` 导出上滚布局。 [osu!mania 皮肤格式](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage) · [osu!stable 方向字段](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania)
+
+各键数在同宽的边框内排列，底饰按原宽高比导出。同一尺寸的饰件帧在包里只写一组。Gear 的光柱沿用原精灵和逐列颜色，在 osu!mania 中随按键显示。原版只靠光柱反馈的轨道使用透明键帽。节拍饰件以 120 BPM 为导出参考。混搭时会对齐各子动画的循环接缝，长周期动态侧饰需要较多编号帧。 [饰件播放与取样](docs/谱面播放与皮肤导出.md#用原版控制器决定导出取样)
+
+预览只生成当前查看的键数。勾选右侧的导出键数后，预览可以继续播放，保存时会生成所有勾选的配置。
 
 ## 从源码运行和验证
 
 需要 Python 3.13 或 uv。Linux 运行 bash launch.sh，Windows 双击 launch.cmd。启动脚本会为项目安装依赖。
 
+### 独立 osu!lazer 测试客户端
+
+在 Linux 的项目目录运行下面任一条命令。第一条只打开测试客户端。第二条打开测试端并导入皮肤，也可以传入 `.osz` 测试谱。如果打算在另一个终端继续导入，等测试端进入主菜单后执行第二条即可复用当前窗口。
+
+```bash
+./scripts/run_osu_test.sh
+./scripts/run_osu_test.sh '/路径/导出的皮肤.osk' '/路径/测试谱.osz'
+```
+
+脚本需要 Bubblewrap（`bwrap`），支持 X11 和 Wayland。测试端启动项目内的独立 osu!lazer 程序，离线运行，可以和日常 osu! 同时打开。程序、皮肤、谱面、设置和成绩保存在 `test-results/isolated-osu/`，文件导入和端口也各自独立。传给脚本的导入文件会先复制一份，原包保留。
+
+新环境首次启动时，从官方发行页下载 `osu.AppImage`，然后用 `RESPECT2MANIA_OSU_APPIMAGE='/路径/osu.AppImage' ./scripts/run_osu_test.sh` 安装项目专用副本。之后直接运行脚本即可。无桌面截图可用 `env -u WAYLAND_DISPLAY xvfb-run -a ./scripts/run_osu_test.sh`。 [osu!lazer 官方发行页](https://github.com/ppy/osu/releases)
+
+### 导出与回归测试
+
+导出时会把所选的 Fever、MAX COMBO 和 PERFECT PLAY 原 Ogg 放在 `.osk` 的 `respect2mania/sounds/` 下，可以解包试听。在命令行中先用 `python app.py --list` 查看款式，再用 `--fever-sound`、`--clear-sound` 指定。osu!mania 的游玩和结算音效继续使用自身的声音触发规则。 [皮肤音效规格](https://osu.ppy.sh/wiki/en/Skinning/Sounds#game-screens)
+
 ```bash
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
+python -m scripts.verify_source_preview --report test-results/source-preview.jsonl
 python -m scripts.verify_installed_skins --report test-results/installed-skins.jsonl
 ```
 
-本机全量验证会重新打包每个可导出皮肤，检查 4K、5K、6K 和 8K 的引用、PNG 与 ZIP，并读取目录中的其他皮肤素材。JSONL 报告保存在给定位置。需要指定安装位置时可加 --game。测试用皮肤和游戏资产从本机读取。
+本机全量验证会重新打包每个可导出皮肤，检查 4K、5K、6K 和 8K 的引用、PNG 与 ZIP，逐字节验证随包音效，并读取目录中的其他皮肤素材。源预览验证也会解码两类音效，可通过 --category sound 单独运行。JSONL 报告保存在给定位置。需要指定安装位置时可加 --game。测试用皮肤和游戏资产从本机读取。
 
 ## 构建
 

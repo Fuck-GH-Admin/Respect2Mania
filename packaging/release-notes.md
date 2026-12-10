@@ -1,9 +1,10 @@
-读取本机 Steam 的 DJMAX RESPECT V 资源，组合音符、按键、判定、Coolbomb 和左右及底部饰件，导出 osu!mania 4K、5K、6K 和 8K 皮肤。
+从本机 Steam 安装读取 DJMAX RESPECT V 皮肤，并导出 osu!mania 的 4K、5K、6K 和 8K OSK。
 
-- 左侧、右侧和底部饰件默认跟随 Gear 一起换。开启「取消绑定饰件」可逐项搭配。
-- 底部动画在预览和导出时保留原始宽高比，并为按键和判定线留出空间。
+- 同屏选择 Gear、音符、连击、判定、Coolbomb 和音效。三处饰件默认跟随 Gear，也可解开绑定后混搭。
+- DJMAX 预览增加变速谱面演示、Fever、全连／全准和结算。OSK 预览支持上滚和下落。
+- 导出保留原音符帧、击键效果和连击字形。连击计数与动画由 osu!mania 播放。
+- 可选导出动态侧饰，同一套边框和饰件的编号帧可在不同键数间共用。选中的 Fever 与 Clear 音频可在 OSK 内的 `respect2mania/sounds/` 试听。
 
-- Windows x64 下载 EXE 后双击运行，使用当前用户权限。
-- Linux x86_64 下载 AppImage 后赋予执行权限并运行。没有 FUSE 时可以加参数 `--appimage-extract-and-run`。
-- osu!mania 的底部插槽支持动画。左右侧边在 osu! 中显示静态图，原动画的转换帧也会放在皮肤包内。
-- 工具读取玩家本机的游戏安装，下载包中只有转换工具及其依赖。
+Windows x64 下载 EXE 后直接双击，应用以当前用户身份运行。Linux x86_64 下载 AppImage，赋予执行权限后打开。系统缺少 FUSE 时，可加参数 `--appimage-extract-and-run`。
+
+下载包包含转换工具及其依赖。运行时从你的 Steam 安装读取所选游戏素材。
