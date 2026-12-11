@@ -9,6 +9,7 @@ use unity_asset_binary::{
 };
 use unity_asset_core::UnityValue;
 pub mod prefab;
+pub mod selection;
 
 const MAX_ASSET:u64=256*1024*1024;
 const MAX_CACHE:u64=512*1024*1024;

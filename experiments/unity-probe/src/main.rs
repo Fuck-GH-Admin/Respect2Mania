@@ -93,31 +93,27 @@ fn run()->Result<(),String>{
         let root=store.load_prefab(&install.aa,asset)?;
         let sources=store.extract_notes(root,&modes,lr)?;
         let mut skin=respect2mania::osk::original_note_skin(&sources,&modes,&design,upscroll,lr).map_err(|e|e.to_string())?;
-        use respect2mania::skin_effects;
-        if let Some(selected)=judgement.as_deref(){
-            let asset=catalog["judgement"].iter().find(|a|a.name==selected).ok_or("Selected judgement not found")?;
-            let root=store.load_prefab(&install.aa,asset)?;
-            let art=store.extract_judgements(root)?;
-            for missing in skin_effects::add_judgements(&mut skin,&art).map_err(|e|e.to_string())?{eprintln!("Judgement fallback: {missing}");}
-        }
-        if no_explosions{skin_effects::disable_hit_explosions(&mut skin);}
-        else if let Some(selected)=coolbomb.as_deref(){
-            let all=respect2mania::catalog::read_skin_sources(&install.aa).map_err(|e|e.to_string())?;
-            let asset=all.iter().find(|a|a.category=="coolbomb"&&a.name==selected)
-                .or_else(||catalog["coolbomb"].iter().find(|a|a.name==selected)).ok_or("Selected Coolbomb not found")?;
-            let root=store.load_prefab(&install.aa,asset)?;
-            let effect=store.extract_coolbomb(root)?;
-            skin_effects::add_coolbomb(&mut skin,&effect).map_err(|e|e.to_string())?;
-        }
-        if let Some(selected)=combo.as_deref(){
-            let asset=catalog["combo"].iter().find(|a|a.name==selected).ok_or("Selected combo font not found")?;
-            let root=store.load_prefab(&install.aa,asset)?;
-            let glyphs=store.extract_combo_digits(root)?;
-            skin_effects::add_combo(&mut skin,&glyphs).map_err(|e|e.to_string())?;
-        }
+        let selection=respect2mania_unity_probe::selection::Components{
+            judgement:judgement.clone(),coolbomb,combo:combo.clone(),hit_explosions:!no_explosions,
+        };
+        for warning in selection.apply(&mut store,&install.aa,&catalog,&mut skin)?{eprintln!("{warning}");}
         let title=respect2mania::layout::automatic_skin_name(None,Some(name),judgement.as_deref(),combo.as_deref());
         let saved=respect2mania::osk::write_skin(&skin,output,&title,"DJMAX RESPECT V").map_err(|e|e.to_string())?;
         println!("{} (development export: notes and explicitly selected effects; Gear pending)",saved.display());return Ok(());
+    }
+    if args.first().is_some_and(|a|a=="--expect-combo"){
+        if args.len()!=3{return Err("Usage: --expect-combo <synthetic bundle> <output.osk>".into());}
+        let bundle=Path::new(&args[1]);let mut store=AssetStore::new();store.add_bundle(bundle)?;
+        let cabs=store.bundle_cabs(bundle)?;
+        let root=store.find_container(&cabs,"Assets/Fixture/Combo.prefab")?;
+        let glyphs=store.extract_combo_digits(root)?;
+        if glyphs.len()!=10||glyphs[&'0'].image.get_pixel(0,0).0!=[0,10,1,255]||glyphs[&'1'].image.get_pixel(0,0).0!=[1,20,2,255]{
+            return Err("Combo font fixture UV or flip mismatch".into());
+        }
+        let mut skin=respect2mania::osk::custom_skin(&[4],&Default::default(),false).map_err(|e|e.to_string())?;
+        respect2mania::skin_effects::add_combo(&mut skin,&glyphs).map_err(|e|e.to_string())?;
+        respect2mania::osk::write_skin(&skin,Path::new(&args[2]),"Synthetic combo fixture","Respect2Mania").map_err(|e|e.to_string())?;
+        println!("PASS bound TextMesh, Font, Material, UV crop, flipped glyph and combo OSK");return Ok(());
     }
     if args.first().is_some_and(|a|a=="--expect-effects"){
         if args.len()!=3{return Err("Usage: --expect-effects <synthetic bundle> <output.osk>".into());}

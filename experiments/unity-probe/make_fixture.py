@@ -196,3 +196,42 @@ entries.append(obj("sprite",213,sprite_nodes,sprite_body))
 entries.append(obj("texture",28,texture_nodes,pack("<iiii",2,2,4,len(pixel_data))+pixel_data))
 (out / "effect-prefab.bundle").write_bytes(unityfs(entries))
 print("Synthetic effect prefab: judgment and normal SpriteAnimator")
+
+
+# Combo TextMesh + Font + Material graph. Ten asymmetric glyphs exercise crop
+# coordinates and the TRANSVERSE flag; no commercial font asset is involved.
+names=["container","root","root-tr","group","group-script","tween","digits","digits-tr",
+       "mesh","renderer","font","material","texture"]
+cab_names={name:"CAB-combo-"+name for name in names}
+entries=[]
+entries.append(obj("container",142,container_nodes,pack("<i",1)+string_bytes("Assets/Fixture/Combo.prefab")+ptr("container","root")))
+entries.append(go("root","Root",["root-tr","group"]))
+entries.append(tr("root-tr","root",["digits-tr"]))
+entries.append(go("digits","Digits",["digits-tr","mesh","renderer"]))
+entries.append(tr("digits-tr","digits",[]))
+entries.append(obj("group-script",115,[(0,"MonoScript","Base",-1,0)]+string_nodes(1,"m_ClassName"),string_bytes("GroupTweener")))
+group_nodes=[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"MonoScript","m_Script")
+group_nodes+=vector_nodes(1,"m_subTweener",ptr_nodes(3,"MonoBehaviour","data"))
+entries.append(obj("group",114,group_nodes,ptr("group","group-script")+pack("<i",1)+ptr("group","tween")))
+entries.append(obj("tween",114,[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject"),ptr("tween","digits")))
+mesh_nodes=[(0,"TextMesh","Base",-1,0)]+ptr_nodes(1,"Font","m_Font")+scalar(1,"float","m_CharacterSize")+scalar(1,"int","m_Anchor")
+entries.append(obj("mesh",102,mesh_nodes,ptr("mesh","font")+pack("<fi",1,3)))
+renderer_nodes=[(0,"MeshRenderer","Base",-1,0)]+vector_nodes(1,"m_Materials",ptr_nodes(3,"Material","data"))
+entries.append(obj("renderer",23,renderer_nodes,pack("<i",1)+ptr("renderer","material")))
+font_nodes=[(0,"Font","Base",-1,0)]+sum((scalar(1,"float",name) for name in ["m_PixelScale","m_Ascent","m_Descent","m_Tracking"]),[])
+character=[(3,"CharacterInfo","data",-1,0)]+scalar(4,"int","index")
+character+=vec_fields(4,"Rectf","uv",["x","y","width","height"])+vec_fields(4,"Rectf","vert",["x","y","width","height"])
+character+=scalar(4,"float","advance")+[(4,"bool","flipped",1,16384)]
+font_nodes+=vector_nodes(1,"m_CharacterRects",character)
+font_body=pack("<4fi",1,2,-1,1,10)
+for digit in range(10):
+    font_body+=pack("<i9fB",48+digit,digit/10,0,0.1,1,0,2,2,-2,2,int(digit==1))+bytes(3)
+entries.append(obj("font",128,font_nodes,font_body))
+material_nodes=[(0,"Material","Base",-1,0),(1,"UnityPropertySheet","m_SavedProperties",-1,0),
+                (2,"map","m_TexEnvs",-1,0),(3,"Array","Array",-1,0),(4,"int","size",4,0),(4,"pair","data",-1,0)]
+material_nodes+=string_nodes(5,"first")+[(5,"UnityTexEnv","second",12,0)]+ptr_nodes(6,"Texture","m_Texture")
+entries.append(obj("material",21,material_nodes,pack("<i",1)+string_bytes("_MainTex")+ptr("material","texture")))
+font_pixels=bytes(channel for row in [20,10] for digit in range(10) for column in [1,2] for channel in [digit,row,column,255])
+entries.append(obj("texture",28,texture_nodes,pack("<iiii",20,2,4,len(font_pixels))+font_pixels))
+(out / "combo-prefab.bundle").write_bytes(unityfs(entries))
+print("Synthetic combo prefab: 10 atlas glyphs")

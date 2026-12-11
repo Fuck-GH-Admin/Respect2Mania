@@ -61,6 +61,8 @@ jobs:
           python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/original-note-fixture.osk'); assert z.testzip() is None; assert z.read('skin.ini').count(b'[Mania]') == 10; assert any(n.endswith('.png') for n in z.namelist())"
           "$binary" --expect-effects build/unity-probe-fixtures/effect-prefab.bundle build/unity-probe-audit/effect-fixture.osk | tee build/unity-probe-audit/effect-test.txt
           python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/effect-fixture.osk'); assert z.testzip() is None; assert 'mania-hit300g.png' in z.namelist(); assert 'lightingN-0@2x.png' in z.namelist()"
+          "$binary" --expect-combo build/unity-probe-fixtures/combo-prefab.bundle build/unity-probe-audit/combo-fixture.osk | tee build/unity-probe-audit/combo-test.txt
+          python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/combo-fixture.osk'); assert z.testzip() is None; assert all('combo-%d.png' % i in z.namelist() for i in range(10)); assert b'ComboPrefix: combo' in z.read('skin.ini')"
           wc -c "$binary" | tee build/unity-probe-audit/object-binary-size.txt
           echo 'Object/texture bridge development only; not a complete app measurement.' >> build/unity-probe-audit/object-binary-size.txt
       - name: Preserve audit evidence

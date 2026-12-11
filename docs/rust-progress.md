@@ -228,3 +228,10 @@
 - --note-export 支持可选 --judgement / --coolbomb / --combo / --no-hit-explosions，按实际选择生成可用素材和 skin.ini；本阶段仍无 Gear/饰件、动态判定烘焙或完整游戏预览。原版 GUI 当前仍只导出音符。
 - 合成测试覆盖图像与 OSK 配置；新增多 CAB 判定/Coolbomb fixture 并尝试端到端实际导出。Combo 图集 metadata 接入还未获得真实游戏或合成完整字体 Prefab 验证，单元测试只验证输出字形算法。CI 待回执。
 - R17 Windows 最小播放候选 274,944 B，null 回调 52 次/1013.7 ms；双平台成功（48862626795）。R18 GUI 集成待回执。
+
+## R20 — 组件混搭 GUI、共享导出选择与连击 Prefab 验证
+
+- R18 GUI（48863065211）双平台通过，正常构建 Windows 6,225,408 B、Linux 8,470,736 B；Linux 自定义、原版音符及独立 null-audio 窗口 smoke 通过。不是实际硬件音频验收。R19 Linux 28 个核心测试和判定/Coolbomb 端到端合成 fixture 通过。
+- 新增共享 Components 配置，使 CLI 和 GUI 使用同一资产提取、判定、Coolbomb/爆光、连击导出路径。GUI 可以独立选择/清除三类组件、切换爆光、与自定义或原版音符混搭，后台读取真实所选素材；现阶段额外组件只在导出时解析，预览明确不显示它们。
+- 新增合成 GroupTweener + TextMesh + Font + Material + Texture2D 多 CAB 连击 Prefab：验证10个数字、UV、翻转和实际 OSK 字体文件。CI 待回执。未使用或分发游戏资产。
+- 尚未实现 Gear/饰件、完整原版动画预览、动态判定烘焙、原版媒体、紧密 Sprite mesh 与最终发行封装；实际 DJMAX/TPK/声卡/客户端仍按 LOCAL 清单验收。

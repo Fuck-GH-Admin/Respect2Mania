@@ -5,7 +5,7 @@ use respect2mania::{
     original_notes::{prepare_original_notes, SourceLanes},
     osk::{custom_skin, original_note_skin, write_skin}, practice::{self, PracticeState}, steam,
 };
-use respect2mania_unity_probe::AssetStore;
+use respect2mania_unity_probe::{AssetStore,selection::Components};
 use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant}};
 
 type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
@@ -29,6 +29,7 @@ struct Workbench {
     catalog: Option<Catalog>,
     aa: Option<PathBuf>,
     original: Option<OriginalNotes>,
+    components: Components,
     original_loading: Option<mpsc::Receiver<OriginalResult>>,
     export_loading: Option<mpsc::Receiver<Result<PathBuf,String>>>,
     tpk: String,
@@ -81,7 +82,7 @@ impl Workbench {
         let smoke_original=fixture.is_some();
         let original=fixture.map(|path|original_from_fixture(&path).unwrap_or_else(|error|{eprintln!("Original fixture failed: {error}");std::process::exit(1);}));
         Self {
-            game: String::new(), catalog: None, aa:None, original, original_loading:None, export_loading:None,
+            game: String::new(), catalog: None, aa:None, original, components:Components::default(), original_loading:None, export_loading:None,
             tpk:String::new(),load_lr:false,loading: None, search: String::new(),
             category: "note", selected_asset: None, design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
@@ -120,6 +121,7 @@ impl Workbench {
                 self.catalog = Some(catalog);
                 self.selected_asset = None;
                 self.aa=Some(aa);
+                self.components=Components::default();
                 self.use_custom();
                 self.status = "Catalog loaded. Select an original note and load its artwork.".into();
                 self.loading = None;
@@ -150,7 +152,7 @@ impl Workbench {
     }
     fn use_custom(&mut self){
         self.original=None;self.preview_key=None;self.textures.clear();self.stop_practice();
-        self.name="Respect2Mania Custom".into();
+        self.update_default_name();
     }
     fn start_original(&mut self){
         if self.loading.is_some()||self.original_loading.is_some(){return;}
@@ -180,7 +182,7 @@ impl Workbench {
             Ok(Ok(original))=>{
                 self.name=respect2mania::layout::component_name("note",&original.name).to_owned();
                 self.status=format!("Original note loaded: {}",original.name);
-                self.original=Some(original);self.preview_key=None;self.textures.clear();self.original_loading=None;
+                self.original=Some(original);self.update_default_name();self.preview_key=None;self.textures.clear();self.original_loading=None;
             }
             Ok(Err(error))=>{
                 // Retain previous selected artwork, but explicitly report which load failed.
@@ -227,6 +229,20 @@ impl Workbench {
         self.textures = result;
         self.preview_key = Some((self.keys, self.design.clone()));
     }
+    fn select_export_component(&mut self){
+        let Some(name)=self.selected_asset.clone()else{return;};
+        match self.category{
+            "judgement"=>self.components.judgement=Some(name),
+            "coolbomb"=>{self.components.coolbomb=Some(name);self.components.hit_explosions=true;},
+            "combo"=>self.components.combo=Some(name),
+            _=>return,
+        }
+        self.update_default_name();
+    }
+    fn update_default_name(&mut self){
+        let note=self.original.as_ref().map(|o|o.name.as_str()).unwrap_or("NoteCustom");
+        self.name=respect2mania::layout::automatic_skin_name(None,Some(note),self.components.judgement.as_deref(),self.components.combo.as_deref());
+    }
     fn output_path(&self) -> Result<&Path,String> {
         let path = self.output.trim();
         if path.is_empty() { Err("Enter an output directory or file path.".into()) } else { Ok(Path::new(path)) }
@@ -236,6 +252,8 @@ impl Workbench {
         let path=match self.output_path(){Ok(path)=>path.to_owned(),Err(error)=>{self.status=error;return;}};
         let modes:Vec<_>=self.modes.iter().enumerate().filter_map(|(i,on)|on.then_some(i+1)).collect();
         let original=self.original.clone();let design=self.design.clone();
+        let components=self.components.clone();let aa=self.aa.clone();
+        let catalog=self.catalog.clone();let tpk=self.tpk.trim().to_owned();
         let (keys,upscroll,name)=(self.keys,self.upscroll,self.name.clone());
         let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status="Exporting…".into();
         std::thread::spawn(move||{
@@ -244,9 +262,16 @@ impl Workbench {
                     let path=if path.is_dir(){path.join(format!("Respect2Mania {keys}K.osz"))}else{path.with_extension("osz")};
                     return practice::write_practice_chart(&practice::practice_chart(keys).map_err(|e|e.to_string())?,&path).map_err(|e|e.to_string());
                 }
-                let skin=if let Some(original)=original{
+                let mut skin=if let Some(original)=original{
                     original_note_skin(&original.source,&modes,&design,upscroll,original.lr)
                 }else{custom_skin(&modes,&design,upscroll)}.map_err(|e|e.to_string())?;
+                if components.needs_assets(){
+                    let aa=aa.as_deref().ok_or("Load the game catalog before exporting components")?;
+                    let catalog=catalog.as_ref().ok_or("Game catalog missing")?;
+                    let mut store=AssetStore::new();
+                    if !tpk.is_empty(){store.load_tpk(Path::new(&tpk))?;}
+                    for warning in components.apply(&mut store,aa,catalog,&mut skin)?{eprintln!("{warning}");}
+                }else if !components.hit_explosions{respect2mania::skin_effects::disable_hit_explosions(&mut skin);}
                 write_skin(&skin,&path,&name,"Respect2Mania").map_err(|e|e.to_string())
             })();
             let _=send.send(result);
@@ -266,12 +291,15 @@ impl Workbench {
             if ui.selectable_label(self.category==key,label).clicked(){self.category=key;self.selected_asset=None;}
         }
         ui.text_edit_singleline(&mut self.search);
-        ui.small("Search names. Note artwork is supported; other categories are browse-only.");
+        ui.small("Notes support preview; judgement, Coolbomb and combo support export. Gear pending.");
         if self.category=="note"{
             ui.label("Optional local TPK path");ui.text_edit_singleline(&mut self.tpk);
             ui.checkbox(&mut self.load_lr,"Load DJMAX 8B L/R artwork");
             let ready=self.selected_asset.is_some()&&self.loading.is_none()&&self.original_loading.is_none();
             if ui.add_enabled(ready,egui::Button::new("Load selected note")).clicked(){self.start_original();}
+        }
+        if matches!(self.category,"judgement"|"coolbomb"|"combo"){
+            if ui.add_enabled(self.selected_asset.is_some()&&self.loading.is_none(),egui::Button::new("Use selected component on export")).clicked(){self.select_export_component();}
         }
         if self.original_loading.is_some(){ui.spinner();}
         if ui.add_enabled(self.original_loading.is_none(),egui::Button::new("Use custom notes")).clicked(){self.use_custom();}
@@ -343,6 +371,19 @@ impl Workbench {
             else{self.design.tracks.insert(self.keys,tracks);}
         }
         ui.separator();
+        ui.label("Additional export components");
+        for label in ["Judgement","Coolbomb","Combo"]{
+            let selected=match label{"Judgement"=>&mut self.components.judgement,"Coolbomb"=>&mut self.components.coolbomb,_=>&mut self.components.combo};
+            let mut cleared=false;
+            ui.horizontal(|ui|{
+                ui.label(format!("{label}: {}",selected.as_deref().unwrap_or("Default")));
+                if ui.add_enabled(selected.is_some(),egui::Button::new("Clear")).clicked(){*selected=None;cleared=true;}
+            });
+            if cleared{self.update_default_name();}
+        }
+        ui.checkbox(&mut self.components.hit_explosions,"Hit explosions");
+        ui.small("Additional components are extracted during export; not drawn in this preview yet.");
+        ui.separator();
         ui.label("Export modes");
         for group in 0..2 {
             ui.horizontal(|ui|{
@@ -355,7 +396,7 @@ impl Workbench {
         if ui.add_enabled(ready,egui::Button::new("Export note .osk")).clicked(){self.export(false);}
         if ui.add_enabled(ready,egui::Button::new("Export practice .osz")).clicked(){self.export(true);}
         if self.export_loading.is_some(){ui.spinner();}
-        ui.small("Original/custom note-only export. Gear, effects and game media are pending.");
+        ui.small("Note + selected effects export. Gear, animated judgement baking and game media pending.");
     }
     fn input(&mut self,ctx:&egui::Context) {
         if self.practice.is_none(){return;}
@@ -505,7 +546,7 @@ impl eframe::App for Workbench{
         self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);
         egui::TopBottomPanel::top("header").show(ctx,|ui|{
             ui.heading("Respect2Mania | Rust dev");
-            ui.small("Native development workbench — original/custom note export; full game conversion pending.");
+            ui.small("Native development workbench — notes, judgement, Coolbomb and combo export; full game conversion pending.");
         });
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{ui.label(&self.status);});
         egui::SidePanel::left("library").default_width(250.0).show(ctx,|ui|self.left(ui));

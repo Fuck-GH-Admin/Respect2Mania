@@ -34,3 +34,7 @@ R10 GUI：`cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`（�
 ### R18 GUI 默认包含实际音频设备
 
 正常开发 GUI 构建需先执行 `bash packaging/rust/prepare-miniaudio.sh`，设置输出的 MINIAUDIO_DIR，再运行 `cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`。不准备 miniaudio 时可用 `--no-default-features` 运行静音开发版。验证音频开启/关闭、无设备报错、窗口失焦停止、实际键盘与节拍延迟；Linux null CI 仅为合成调度测试。
+
+### R19–R20 组合导出（待相关 CI 通过）
+
+原版音符开发 CLI 可追加 `--judgement JudgementPixelArt --coolbomb CoolbombTradition --combo ComboDefault`；支持 `--no-hit-explosions`。GUI 可以独立选择原版/自定义音符与上述三类组件并输出 OSK。检查 osu! 判定静态图、Coolbomb 动画透明帧和连击十个字形及 overlap。额外组件尚不绘制在工作台预览；缺失素材或不支持的 Sprite/类型树必须明确报告。不要把合成图集测试标为真实游戏验收。

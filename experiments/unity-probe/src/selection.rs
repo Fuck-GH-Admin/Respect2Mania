@@ -1,0 +1,47 @@
+//! Shared, explicit non-Gear export component selection for CLI and native GUI.
+use crate::AssetStore;
+use respect2mania::{catalog::{self,Catalog},osk::Skin,skin_effects};
+use std::path::Path;
+
+#[derive(Clone,Debug)]
+pub struct Components{
+    pub judgement:Option<String>,
+    pub coolbomb:Option<String>,
+    pub combo:Option<String>,
+    pub hit_explosions:bool,
+}
+impl Default for Components{
+    fn default()->Self{Self{judgement:None,coolbomb:None,combo:None,hit_explosions:true}}
+}
+impl Components{
+    pub fn needs_assets(&self)->bool{
+        self.judgement.is_some()||self.combo.is_some()||(self.hit_explosions&&self.coolbomb.is_some())
+    }
+    pub fn apply(&self,store:&mut AssetStore,aa:&Path,catalog:&Catalog,skin:&mut Skin)->Result<Vec<String>,String>{
+        let mut warnings=Vec::new();
+        if let Some(name)=self.judgement.as_deref(){
+            let asset=catalog.get("judgement").and_then(|v|v.iter().find(|a|a.name==name)).ok_or("Selected judgement not found")?;
+            let root=store.load_prefab(aa,asset)?;
+            let source=store.extract_judgements(root)?;
+            for missing in skin_effects::add_judgements(skin,&source).map_err(|e|e.to_string())?{
+                warnings.push(format!("Judgement {missing} missing; osu! uses its default image"));
+            }
+        }
+        if !self.hit_explosions{skin_effects::disable_hit_explosions(skin);}
+        else if let Some(name)=self.coolbomb.as_deref(){
+            let all=catalog::read_skin_sources(aa).map_err(|e|e.to_string())?;
+            let asset=all.iter().find(|a|a.category=="coolbomb"&&a.name==name)
+                .or_else(||catalog.get("coolbomb").and_then(|v|v.iter().find(|a|a.name==name))).ok_or("Selected Coolbomb not found")?;
+            let root=store.load_prefab(aa,asset)?;
+            let effect=store.extract_coolbomb(root)?;
+            skin_effects::add_coolbomb(skin,&effect).map_err(|e|e.to_string())?;
+        }
+        if let Some(name)=self.combo.as_deref(){
+            let asset=catalog.get("combo").and_then(|v|v.iter().find(|a|a.name==name)).ok_or("Selected combo font not found")?;
+            let root=store.load_prefab(aa,asset)?;
+            let glyphs=store.extract_combo_digits(root)?;
+            skin_effects::add_combo(skin,&glyphs).map_err(|e|e.to_string())?;
+        }
+        Ok(warnings)
+    }
+}
