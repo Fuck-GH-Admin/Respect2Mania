@@ -180,3 +180,13 @@
 - R12's main CLI/GUI verification passed on both platforms, but its object-graph probe stopped at misplaced inner doc comments in the binary entry point. Corrected comment placement; the graph fixture itself still needs to run.
 - R13's first build stopped at an `Arc<ImageBuffer>` passed directly to `imageops::resize`. Use the underlying image reference. No change to the sampling or export semantics.
 - Re-run all affected CI jobs; do not count either previously failed job as a successful test.
+
+### R14 observed CI results
+
+- Core CI 48853532923: native (windows-latest) = success; native (ubuntu-22.04) = success.
+- Unity and texture probes CI 48853532883: probe (windows-latest) = success; probe (ubuntu-22.04) = success; texture (ubuntu-22.04) = success; texture (windows-latest) = success.
+- GUI CI 48853532705: gui (windows-latest) = in_progress; gui (ubuntu-22.04) = success.
+- Linux core: 26 tests passed. Cross-CAB embedded TypeTree, PPtr, RGBA32 and resource-range fixture passed on Linux; the PNG writer produced a 1x2 image. Full probe ELF: 2,281,128 B.
+- Windows probe log: PASS strict embedded TypeTree, external PPtr, RGBA32 Texture2D, resource range; build/unity-probe-audit/fixture-texture.png 1x2; 1929216 build/unity-probe-target/release/respect2mania-unity-probe.exe
+- Fixture coverage does not establish real DJMAX SpriteAtlas, MonoBehaviour/stripped TypeTree, TPK or skin conversion parity. Do not use individual binary sizes as a final release size. R10 window-level GUI smoke covered synthetic assets only.
+- Evidence: https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48853532923 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48853532883 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48853532705
