@@ -1,3 +1,4 @@
+use respect2mania_unity_probe::{AssetStore, ObjectId};
 //! Object metadata and raw bytes over bounded native UnityFS reads.
 //! This is still an isolated experiment, not a complete asset graph resolver.
 use respect2mania::bundle::Archive;
@@ -54,6 +55,51 @@ fn run()->Result<(),String>{
     let args=std::env::args_os().skip(1).collect::<Vec<_>>();
     if args.len()==1&&args[0]=="--version"{
         println!("Respect2Mania parser bridge probe: unity-asset-binary 0.2.0 + native UnityFS");
+        return Ok(());
+    }
+    if args.first().is_some_and(|a|a=="--expect-graph"){
+        if args.len()!=2{return Err("Usage: --expect-graph <fixture directory>".into());}
+        let directory=Path::new(&args[1]);
+        let mut store=AssetStore::new();
+        store.add_bundle(&directory.join("graph-source.bundle"))?;
+        store.add_bundle(&directory.join("graph-texture.bundle"))?;
+        let source=store.cab("CAB-graph-source")?;
+        let object=store.read(ObjectId{cab:source,path_id:101})?;
+        let pointer=object.get("m_Texture").ok_or("Synthetic pointer missing")?;
+        let target=store.resolve_value(source,pointer)?.ok_or("Unexpected null reference")?;
+        let img=store.decode_texture(target)?;
+        if img.dimensions()!=(1,2)||img.get_pixel(0,0).0!=[0,255,0,255]||img.get_pixel(0,1).0!=[255,0,0,128]{
+            return Err("Cross-CAB Texture2D RGBA mismatch".into());
+        }
+        let data=store.read_resource(source,"archive:/CAB-graph-texture/CAB-graph-texture.resS",1,3)?;
+        if data!=b"XYZ"{return Err("Stream resource range mismatch".into());}
+        println!("PASS strict embedded TypeTree, external PPtr, RGBA32 Texture2D, resource range");
+        return Ok(());
+    }
+    if args.first().is_some_and(|a|a=="--texture-png"){
+        if args.len()<5{return Err("Usage: --texture-png <CAB> <path id> <output.png> <bundle> [bundle ...] [--tpk path]".into());}
+        let cab=args[1].to_str().ok_or("CAB must be UTF-8")?;
+        let id=args[2].to_str().and_then(|s|s.parse::<i64>().ok()).ok_or("Invalid path id")?;
+        let output=Path::new(&args[3]);
+        if !output.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("png")){return Err("Output must be PNG".into());}
+        let mut store=AssetStore::new();
+        let mut index=4;
+        while index<args.len(){
+            if args[index]=="--tpk"{
+                index+=1;let path=args.get(index).ok_or("Missing TPK path")?;
+                store.load_tpk(Path::new(path))?;
+            }else{store.add_bundle(Path::new(&args[index]))?;}
+            index+=1;
+        }
+        let cab=store.cab(cab)?;
+        let image=store.decode_texture(ObjectId{cab,path_id:id})?;
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(|e|e.to_string())?;
+        use image::ImageEncoder;
+        let result=image::codecs::png::PngEncoder::new(&mut file).write_image(image.as_raw(),image.width(),image.height(),image::ExtendedColorType::Rgba8)
+            .map_err(|e|e.to_string()).and_then(|_|file.sync_all().map_err(|e|e.to_string()));
+        drop(file);
+        if let Err(e)=result{let _=fs::remove_file(output);return Err(e);}
+        println!("{} {}x{}",output.display(),image.width(),image.height());
         return Ok(());
     }
     if args.first().is_some_and(|a|a=="--bundle-entry"){

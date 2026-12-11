@@ -1,0 +1,151 @@
+//! Candidate asset graph: bounded UnityFS reads, strict TypeTrees and texture pixels.
+//! Only caller-registered local bundles may be opened. No extraction of unrelated assets.
+use respect2mania::{bundle::{Archive,Entry},texture};
+use std::{collections::{BTreeMap,HashMap},io::{Read,Seek,SeekFrom},path::{Path,PathBuf},sync::Arc};
+use unity_asset_binary::{
+    asset::{SerializedFile,SerializedFileParser},
+    object::UnityObject,
+    typetree::{TpkTypeTreeRegistry,TypeTreeRegistry,TypeTreeParseMode,TypeTreeParseOptions},
+};
+use unity_asset_core::UnityValue;
+
+const MAX_ASSET:u64=256*1024*1024;
+const MAX_CACHE:u64=512*1024*1024;
+const MAX_OBJECT:u32=128*1024*1024;
+const MAX_RESOURCE:u64=128*1024*1024;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
+pub struct ObjectId{pub cab:usize,pub path_id:i64}
+#[derive(Clone,Debug)]
+struct Location{bundle:PathBuf,index:usize,entry:Entry}
+pub struct AssetStore{
+    entries:Vec<Location>,
+    names:BTreeMap<String,Vec<usize>>,
+    loaded:HashMap<usize,SerializedFile>,
+    loaded_bytes:u64,
+    registry:Option<Arc<dyn TypeTreeRegistry>>,
+}
+fn name_key(path:&str)->Result<String,String>{
+    let name=path.rsplit(['/', '\\']).next().unwrap_or("");
+    if name.is_empty()||name=="."||name==".."||name.chars().any(char::is_control){
+        return Err("Invalid internal CAB/resource name".into());
+    }
+    Ok(name.to_ascii_lowercase())
+}
+fn get_int(value:&UnityValue,name:&str)->Result<i64,String>{
+    value.as_object().and_then(|v|v.get(name)).and_then(UnityValue::as_i64).ok_or_else(||format!("Missing or invalid integer field {name}"))
+}
+fn bytes(value:&UnityValue)->Result<Vec<u8>,String>{
+    if let Some(data)=value.as_bytes(){
+        if data.len() as u64>MAX_RESOURCE{return Err("Texture byte budget exceeded".into());}
+        return Ok(data.to_vec());
+    }
+    if let Some(data)=value.as_array(){
+        if data.len() as u64>MAX_RESOURCE{return Err("Texture byte budget exceeded".into());}
+        return data.iter().map(|v|v.as_i64().and_then(|n|u8::try_from(n).ok()).ok_or_else(||"Invalid texture byte".into())).collect();
+    }
+    Err("Unsupported texture byte value".into())
+}
+impl Default for AssetStore{fn default()->Self{Self::new()}}
+impl AssetStore{
+    pub fn new()->Self{Self{entries:vec![],names:BTreeMap::new(),loaded:HashMap::new(),loaded_bytes:0,registry:None}}
+    pub fn clear_cache(&mut self){self.loaded.clear();self.loaded_bytes=0;}
+    pub fn load_tpk(&mut self,path:&Path)->Result<(),String>{
+        let len=std::fs::metadata(path).map_err(|e|e.to_string())?.len();
+        if len>MAX_ASSET{return Err("TPK file budget exceeded".into());}
+        let registry=TpkTypeTreeRegistry::from_path(path).map_err(|e|format!("TPK load failed: {e:?}"))?;
+        self.registry=Some(Arc::new(registry));self.clear_cache();Ok(())
+    }
+    pub fn add_bundle(&mut self,path:&Path)->Result<(),String>{
+        let path=path.canonicalize().map_err(|e|e.to_string())?;
+        if self.entries.iter().any(|l|l.bundle==path){return Ok(());}
+        let archive=Archive::open(&path).map_err(|e|e.to_string())?;
+        let pending=archive.entries().iter().enumerate().map(|(index,entry)|{
+            Ok((name_key(&entry.name)?,Location{bundle:path.clone(),index,entry:entry.clone()}))
+        }).collect::<Result<Vec<_>,String>>()?;
+        for (name,location) in pending{
+            self.names.entry(name).or_default().push(self.entries.len());self.entries.push(location);
+        }
+        Ok(())
+    }
+    fn lookup(&self,name:&str,source:Option<usize>,serialized:bool)->Result<usize,String>{
+        let key=name_key(name)?;
+        let ids=self.names.get(&key).ok_or_else(||format!("Internal file not registered: {name}"))?;
+        let matches=ids.iter().copied().filter(|&id|(self.entries[id].entry.flags&4!=0)==serialized).collect::<Vec<_>>();
+        if let Some(source)=source.and_then(|id|self.entries.get(id)){
+            let same=matches.iter().copied().filter(|&id|self.entries[id].bundle==source.bundle).collect::<Vec<_>>();
+            if same.len()==1{return Ok(same[0]);}
+            if same.len()>1{return Err(format!("Ambiguous file inside bundle: {name}"));}
+        }
+        if matches.len()==1{Ok(matches[0])}else{Err(format!("Missing or ambiguous internal file: {name}"))}
+    }
+    pub fn cab(&self,name:&str)->Result<usize,String>{self.lookup(name,None,true)}
+    fn location(&self,id:usize)->Result<&Location,String>{self.entries.get(id).ok_or_else(||"Unknown CAB index".into())}
+    fn load(&mut self,id:usize)->Result<&SerializedFile,String>{
+        if !self.loaded.contains_key(&id){
+            let location=self.location(id)?.clone();
+            if location.entry.flags&4==0||location.entry.size>MAX_ASSET{return Err("Invalid SerializedFile entry or size".into());}
+            if self.loaded_bytes+location.entry.size>MAX_CACHE{self.clear_cache();}
+            let mut archive=Archive::open(&location.bundle).map_err(|e|e.to_string())?;
+            let mut data=Vec::with_capacity(location.entry.size as usize);
+            archive.entry_reader(location.index).map_err(|e|e.to_string())?.read_to_end(&mut data).map_err(|e|e.to_string())?;
+            if data.len() as u64!=location.entry.size{return Err("SerializedFile length changed".into());}
+            let mut file=SerializedFileParser::from_bytes(data).map_err(|e|format!("SerializedFile parse failed: {e:?}"))?;
+            if let Some(registry)=&self.registry{file.set_type_tree_registry(Some(registry.clone()));}
+            self.loaded_bytes+=location.entry.size;self.loaded.insert(id,file);
+        }
+        Ok(self.loaded.get(&id).expect("loaded CAB"))
+    }
+    pub fn resolve(&mut self,source:usize,file_id:i32,path_id:i64)->Result<Option<ObjectId>,String>{
+        if path_id==0{return Ok(None);}
+        if file_id<0{return Err("Negative external file ID".into());}
+        let target=if file_id==0{source}else{
+            let path=self.load(source)?.externals.get((file_id-1)as usize).ok_or("External file ID outside table")?.path.clone();
+            self.lookup(&path,Some(source),true)?
+        };
+        if self.load(target)?.find_object(path_id).is_none(){return Err(format!("Object {path_id} not found in CAB"));}
+        Ok(Some(ObjectId{cab:target,path_id}))
+    }
+    pub fn resolve_value(&mut self,source:usize,value:&UnityValue)->Result<Option<ObjectId>,String>{
+        let file_id=i32::try_from(get_int(value,"m_FileID")?).map_err(|_|"File ID out of range")?;
+        self.resolve(source,file_id,get_int(value,"m_PathID")?)
+    }
+    pub fn read(&mut self,id:ObjectId)->Result<UnityObject,String>{
+        let file=self.load(id.cab)?;
+        let object=file.find_object_handle(id.path_id).ok_or("Object path ID not found")?;
+        if object.byte_size()>MAX_OBJECT{return Err("Object size budget exceeded".into());}
+        let parsed=object.read_with_options(TypeTreeParseOptions{mode:TypeTreeParseMode::Strict}).map_err(|e|format!("TypeTree read failed: {e:?}"))?;
+        if !parsed.typetree_warnings().is_empty()||parsed.property_names().is_empty(){return Err("Object has no complete TypeTree properties; supply a compatible TPK/schema".into());}
+        Ok(parsed)
+    }
+    pub fn read_resource(&self,source:usize,path:&str,offset:u64,size:u64)->Result<Vec<u8>,String>{
+        if size>MAX_RESOURCE{return Err("Stream resource exceeds read budget".into());}
+        let id=self.lookup(path,Some(source),false)?;
+        let location=self.location(id)?;
+        if offset.checked_add(size).is_none_or(|end|end>location.entry.size){return Err("Stream resource outside entry".into());}
+        let mut archive=Archive::open(&location.bundle).map_err(|e|e.to_string())?;
+        let mut view=archive.entry_reader(location.index).map_err(|e|e.to_string())?;
+        view.seek(SeekFrom::Start(offset)).map_err(|e|e.to_string())?;
+        let mut data=vec![0;size as usize];view.read_exact(&mut data).map_err(|e|e.to_string())?;Ok(data)
+    }
+    pub fn decode_texture(&mut self,id:ObjectId)->Result<image::RgbaImage,String>{
+        let object=self.read(id)?;
+        if object.class_id()!=28{return Err("Object is not Texture2D".into());}
+        let integer=|name:&str|object.get(name).and_then(UnityValue::as_i64).ok_or_else(||format!("Missing Texture2D {name}"));
+        let width=usize::try_from(integer("m_Width")?).map_err(|_|"Invalid width")?;
+        let height=usize::try_from(integer("m_Height")?).map_err(|_|"Invalid height")?;
+        let format=i32::try_from(integer("m_TextureFormat")?).map_err(|_|"Invalid texture format")?;
+        let format_enum=texture::Format::from_unity(format).ok_or("Unsupported Unity texture format")?;
+        let expected=texture::mip0_size(format_enum,width,height).map_err(|e|e.to_string())?;
+        let inline=object.get("image data").or_else(||object.get("m_ImageData")).map(bytes).transpose()?.unwrap_or_default();
+        let data=if !inline.is_empty(){inline}else{
+            let stream=object.get("m_StreamData").ok_or("Texture has no inline or stream data")?;
+            let offset=u64::try_from(get_int(stream,"offset")?).map_err(|_|"Negative stream offset")?;
+            let size=u64::try_from(get_int(stream,"size")?).map_err(|_|"Negative stream size")?;
+            let path=stream.as_object().and_then(|s|s.get("path")).and_then(UnityValue::as_str).ok_or("Stream path missing")?;
+            if size<expected as u64{return Err("Stream smaller than texture mip0".into());}
+            self.read_resource(id.cab,path,offset,expected as u64)?
+        };
+        texture::decode_unity(format,width,height,&data).map_err(|e|e.to_string())
+    }
+}

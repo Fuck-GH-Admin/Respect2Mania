@@ -6,6 +6,10 @@ on:
     paths:
       - 'experiments/unity-probe/**'
       - 'experiments/texture-probe/**'
+      - 'src/texture.rs'
+      - 'src/bundle.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/unity-minimal-probe.yml'
   workflow_dispatch:
 
@@ -47,8 +51,10 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then binary="$binary.exe"; fi
           "$binary" --version
           "$binary" --expect-fixture build/unity-probe-fixtures/fixture.assets build/unity-probe-fixtures/fixture.bundle | tee build/unity-probe-audit/object-test.txt
+          "$binary" --expect-graph build/unity-probe-fixtures | tee build/unity-probe-audit/graph-test.txt
+          "$binary" --texture-png CAB-graph-texture 202 build/unity-probe-audit/fixture-texture.png build/unity-probe-fixtures/graph-texture.bundle
           wc -c "$binary" | tee build/unity-probe-audit/object-binary-size.txt
-          echo 'Object enumeration only; not a texture backend or complete app measurement.' >> build/unity-probe-audit/object-binary-size.txt
+          echo 'Object/texture bridge development only; not a complete app measurement.' >> build/unity-probe-audit/object-binary-size.txt
       - name: Preserve audit evidence
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()

@@ -30,7 +30,7 @@ jobs:
           rustc --version
           cargo --version
       - name: Source tests
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
       - name: Release-mode development binary
         run: cargo build --release --locked
       - name: Smoke test and size audit (partial implementation, not final release)

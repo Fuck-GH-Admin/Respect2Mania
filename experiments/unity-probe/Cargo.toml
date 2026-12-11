@@ -6,6 +6,9 @@ rust-version = "1.99"
 publish = false
 
 [dependencies]
+# Reuse the parsed object value types; no async feature.
+unity-asset-core = { version = "=0.2.0", default-features = false }
+image = { version = "=0.25.6", default-features = false, features = ["png"] }
 respect2mania = { path = "../.." }
 # Parser-only fallback; decoders are evaluated separately.
 unity-asset-binary = { version = "=0.2.0", default-features = false }

@@ -143,6 +143,23 @@
 - 新增合成测试验证多格式像素、首级 mip、翻转、透明 atlas/pivot/border、混音叠加、回调时间与输入错误。依赖改变后本轮 CI 临时允许 Cargo 更新锁文件，必须取得新实际 Cargo.lock 后恢复 --locked；不能将该阶段视为完整发行。
 - CI 尚待回执；R10 GUI 实际构建也须按结果补记。真实 Unity texture 格式清单、精确像素对照、Sprite packing/mesh、音视频和客户端仍待本机验收。
 
+## R10 实测回执
+
+- GUI CI 48851583750 双平台构建成功；Windows EXE 4,320,256 B，Linux ELF 6,382,368 B。Linux Xvfb/Mesa 窗口 smoke 成功（3帧更新、实际纹理创建、OSK/OSZ 样包）。Windows 仅 CLI --version/编译检查，不宣称真实桌面验收。GUI 此时未包含对象解析、音视频。
+- 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48851583750
+
+## R11 实测回执（Linux）
+
+- CI 48852209140 Linux 23 项测试成功；新增纹理/几何/混音模块尚未被 CLI 主路径调用，因此 ELF 817,648 B 不能作为加入全量纹理解码后的测量。已取得 CI 实际生成的根 Cargo.lock 并恢复 --locked。Windows 回执待补。
+- 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48852209140
+
+## R12 — 有界资产图、TypeTree 与 Texture2D 像素连接
+
+- 将实验解析器扩展为可复用 AssetStore：按调用方提供的 bundle 路径建立 CAB/资源索引；按需读取 SerializedFile、总缓存字节上限、对象 ID 与正向外部 fileID/PPtr 解析。只访问已登记 bundle 的内部条目，拒绝缺失/歧义 CAB，不能由游戏内字符串驱动任意文件读取。
+- 严格 TypeTree 字段读取；可显式加载本地 TPK 类型库，不把未经审计的大型 TPK 直接附入发行包。真实 TPK 与剥离 MonoBehaviour 类型信息仍待验证。Texture2D 的宽高、格式、内联像素/流式资源与原生 decode_unity 连接。新增只读单对象 PNG 调试输出，拒绝覆盖已有文件。
+- 生成独立非游戏的 v17 内嵌 TypeTree 跨 CAB fixture，CI 读取实际外部 PPtr、RGBA32 上下行、流式范围，调用真实 PNG 写入。实验依赖只启用 parser/core 和 PNG，不引入场景/模型/音频导出模块。
+- 尚未完成 DJMAX Prefab 实际对象树/MonoBehaviour 字段到皮肤 Lane/Gear/Sprite 的适配、TPK 分发、正式 GUI 资产接入。R12 的编译、测试与体积等待 CI，不宣称真实游戏提取通过。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam/Addressables/UnityFS 读取、独立音符 OSK 写入和试玩逻辑；尚未完成 Unity 对象/纹理提取、完整游戏皮肤导出、GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。
