@@ -20,3 +20,9 @@
 无需实际游戏素材即可运行：`cargo run --release --locked -- --custom-demo custom.osk --note-scale 70` 和 `cargo run --release --locked -- --practice-demo 5 practice.osz`。在 osu! 导入两个合成样包，检查布局、长键与变速。此项是本机验收入口，不要求现在执行。
 
 R10 GUI：`cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`（在其依赖解析/构建通过后使用）。先验证窗口、键盘、中文路径/字体、Wayland/X11 与 Windows；仅自定义音符和目录浏览，不是完整游戏转换器。
+
+### R15 原版音符开发验收（待 CI 确认后执行）
+
+`cargo +1.99.0 run --release --manifest-path experiments/unity-probe/Cargo.toml -- --note-export "<游戏目录>" NoteTradition "<本地输出.osk>" --modes 1,4,5,6,8,10`
+
+如遇缺失类型树，使用与本地 Unity 版本匹配、合法来源的类型库并指定 `--tpk "<本地类型库路径>"`。禁止上传游戏资产；错误报告只记录对象类别/字段与版本。该入口仅验证原版音符提取与输出，不代表 Gear/判定/Coolbomb/连击或全量预览完成。紧密网格等不支持的 Sprite 类型必须明确失败，不允许以猜测替代。

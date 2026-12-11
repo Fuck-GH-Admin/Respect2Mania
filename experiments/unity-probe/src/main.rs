@@ -57,6 +57,52 @@ fn run()->Result<(),String>{
         println!("Respect2Mania parser bridge probe: unity-asset-binary 0.2.0 + native UnityFS");
         return Ok(());
     }
+    if args.first().is_some_and(|a|a=="--note-export"){
+        // All source files are discovered from the supplied local installation and selected catalog entry.
+        // This development command exports notes only.
+        if args.len()<4{return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr]".into());}
+        let install=respect2mania::steam::manual_installation(Path::new(&args[1])).map_err(|e|e.to_string())?;
+        let name=args[2].to_str().ok_or("Note name must be UTF-8")?;
+        let output=Path::new(&args[3]);
+        let mut store=AssetStore::new();
+        let mut modes=vec![4,5,6,8];let mut design=respect2mania::note_design::NoteDesign::default();
+        let mut upscroll=false;let mut lr=false;let mut index=4;
+        while index<args.len(){
+            let arg=args[index].to_str().ok_or("Flag must be UTF-8")?;
+            match arg {
+                "--upscroll"=>upscroll=true,
+                "--djmax-8k-lr"=>lr=true,
+                "--tpk"=>{index+=1;store.load_tpk(Path::new(args.get(index).ok_or("Missing TPK path")?))?;},
+                "--modes"=>{index+=1;let value=args.get(index).and_then(|s|s.to_str()).ok_or("Missing mode list")?;
+                    modes=value.split(',').map(|v|v.parse::<usize>().map_err(|_|"Invalid key mode")).collect::<Result<Vec<_>,_>>()?;},
+                "--note-scale"=>{index+=1;design.scale=args.get(index).and_then(|s|s.to_str()).and_then(|s|s.parse().ok()).ok_or("Invalid note scale")?;},
+                _=>return Err(format!("Unknown flag {arg}")),
+            }
+            index+=1;
+        }
+        design.validate().map_err(|e|e.to_string())?;
+        let catalog=respect2mania::catalog::load_catalog(&install.aa).map_err(|e|e.to_string())?;
+        let asset=catalog["note"].iter().find(|a|a.name==name).ok_or("Selected original note was not found")?;
+        let root=store.load_prefab(&install.aa,asset)?;
+        let sources=store.extract_notes(root,&modes,lr)?;
+        let skin=respect2mania::osk::original_note_skin(&sources,&modes,&design,upscroll,lr).map_err(|e|e.to_string())?;
+        let saved=respect2mania::osk::write_skin(&skin,output,respect2mania::layout::component_name("note",name),"DJMAX RESPECT V").map_err(|e|e.to_string())?;
+        println!("{} (original note-only export; development)",saved.display());return Ok(());
+    }
+    if args.first().is_some_and(|a|a=="--expect-note"){
+        if args.len()!=3{return Err("Usage: --expect-note <synthetic bundle> <output.osk>".into());}
+        let bundle=Path::new(&args[1]);let mut store=AssetStore::new();
+        store.add_bundle(bundle)?;
+        let cabs=store.bundle_cabs(bundle)?;
+        let root=store.find_container(&cabs,"Assets/Fixture/Note.prefab")?;
+        let modes=(1..=10).collect::<Vec<_>>();
+        let notes=store.extract_notes(root,&modes,true)?;
+        let first=&notes[&4][0];
+        if first.parts[0].dimensions()!=(2,2)||first.parts[0].get_pixel(0,0).0!=[0,255,0,255]{return Err("Fixture note pixel mismatch".into());}
+        let skin=respect2mania::osk::original_note_skin(&notes,&modes,&Default::default(),false,true).map_err(|e|e.to_string())?;
+        respect2mania::osk::write_skin(&skin,Path::new(&args[2]),"Synthetic original-note fixture","Respect2Mania").map_err(|e|e.to_string())?;
+        println!("PASS AssetBundle container, GameObject hierarchy, MonoScript, original lanes and OSK");return Ok(());
+    }
     if args.first().is_some_and(|a|a=="--expect-graph"){
         if args.len()!=2{return Err("Usage: --expect-graph <fixture directory>".into());}
         let directory=Path::new(&args[1]);

@@ -190,3 +190,11 @@
 - Windows probe log: PASS strict embedded TypeTree, external PPtr, RGBA32 Texture2D, resource range; build/unity-probe-audit/fixture-texture.png 1x2; 1929216 build/unity-probe-target/release/respect2mania-unity-probe.exe
 - Fixture coverage does not establish real DJMAX SpriteAtlas, MonoBehaviour/stripped TypeTree, TPK or skin conversion parity. Do not use individual binary sizes as a final release size. R10 window-level GUI smoke covered synthetic assets only.
 - Evidence: https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48853532923 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48853532883 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48853532705
+
+## R15 — DJMAX 原版音符提取端到端开发路径
+
+- 在独立 Unity 适配器内实现 catalog 中指定 bundle 的 AssetBundle.m_Container 定位、GameObject/Transform/RectTransform 层级、MonoBehaviour 的 MonoScript 类名和 SpriteRenderer 引用。
+- 将 SteamNoteSource 的 4B/5B/6B/LR TrackIndex、短长键控制器、SpriteAnimator m_sprites 与已完成的原版音符切片、动画和 OSK writer 连接。PPtr 始终使用字段所属 CAB。共享 sprite/track 数据，按所选键数提取。
+- Sprite 矩形提取支持 Texture2D、alpha texture、SpriteAtlas 映射、atlas tag 查找与 packed rotation；依据 UnityPy SpriteHelper 的底部坐标与最终垂直翻转约定。紧密网格/UV、无法识别的 render schema 不生成假图，明确失败并留待后续。
+- 新增 --note-export <本机游戏或 aa> <目录音符名> <输出>，可选 TPK、键数、缩放、上滚和 8K L/R。仅原版音符，非完整皮肤，不写游戏目录。
+- CI 生成自有的多 CAB Prefab + SteamNoteSource + SpriteRenderer + Texture2D fixture，并尝试真实生成 1K–10K OSK（合成，不包含游戏文件）。本轮尚无 CI 回执。真实游戏的 TypeTree/MonoBehaviour、SpriteAtlas 和客户端仍为待测，GUI 未接入原版导出。

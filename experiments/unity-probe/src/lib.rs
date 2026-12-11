@@ -8,6 +8,7 @@ use unity_asset_binary::{
     typetree::{TpkTypeTreeRegistry,TypeTreeRegistry,TypeTreeParseMode,TypeTreeParseOptions},
 };
 use unity_asset_core::UnityValue;
+pub mod prefab;
 
 const MAX_ASSET:u64=256*1024*1024;
 const MAX_CACHE:u64=512*1024*1024;
@@ -109,6 +110,16 @@ impl AssetStore{
     pub fn resolve_value(&mut self,source:usize,value:&UnityValue)->Result<Option<ObjectId>,String>{
         let file_id=i32::try_from(get_int(value,"m_FileID")?).map_err(|_|"File ID out of range")?;
         self.resolve(source,file_id,get_int(value,"m_PathID")?)
+    }
+    pub fn class_id(&mut self,id:ObjectId)->Result<i32,String>{
+        self.load(id.cab)?.find_object(id.path_id).map(|o|o.type_id).ok_or_else(||"Object path ID not found".into())
+    }
+    pub fn objects_of_class(&mut self,cab:usize,class_id:i32)->Result<Vec<ObjectId>,String>{
+        Ok(self.load(cab)?.objects.iter().filter(|o|o.type_id==class_id).map(|o|ObjectId{cab,path_id:o.path_id}).collect())
+    }
+    pub fn bundle_cabs(&self,path:&Path)->Result<Vec<usize>,String>{
+        let path=path.canonicalize().map_err(|e|e.to_string())?;
+        Ok(self.entries.iter().enumerate().filter_map(|(i,l)|(l.bundle==path&&l.entry.flags&4!=0).then_some(i)).collect())
     }
     pub fn read(&mut self,id:ObjectId)->Result<UnityObject,String>{
         let file=self.load(id.cab)?;

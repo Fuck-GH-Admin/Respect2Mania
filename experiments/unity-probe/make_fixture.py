@@ -52,7 +52,10 @@ def node_blob(nodes):
 def serialized(class_id, path_id, nodes, body, externals=()):
     meta = bytearray(b"2019.4.0f1\0")
     meta += pack("<iBi", 19, 1, 1)
-    meta += pack("<iBh", class_id, 0, -1) + bytes(16)
+    meta += pack("<iBh", class_id, 0, -1)
+    if class_id == 114:
+        meta += bytes(16)  # script ID for MonoBehaviour
+    meta += bytes(16)
     meta += node_blob(nodes)
     meta += pack("<i", 1)
     while (20 + len(meta)) % 4:
@@ -96,3 +99,75 @@ source = serialized(1, 101, source_nodes, pack("<iq", 1, 202), ["archive:/CAB-gr
 texture = serialized(28, 202, texture_nodes, pack("<iiii", 1, 2, 4, len(texture_bytes)) + texture_bytes)
 (out / "graph-source.bundle").write_bytes(unityfs([("CAB-graph-source", 4, source)]))
 (out / "graph-texture.bundle").write_bytes(unityfs([("CAB-graph-texture", 4, texture), ("CAB-graph-texture.resS", 0, b"AXYZB")]))
+
+
+# Separate CABs allow a tiny synthetic Prefab while testing every real PPtr hop.
+names = ["container", "root", "source", "source-script", "controller", "note-go", "renderer", "sprite", "texture", "root-tr", "child-tr"]
+cab_names = {name: "CAB-note-" + name for name in names}
+def ptr(owner, target, path_id=1):
+    targets = [n for n in names if n != owner]
+    return pack("<iq", 0 if target == owner else targets.index(target) + 1, path_id)
+def ptr_nodes(level, kind, name):
+    return [(level, "PPtr<"+kind+">", name, 12, 0), (level+1, "int", "m_FileID", 4, 0),
+            (level+1, "SInt64", "m_PathID", 8, 0)]
+def scalar(level, typ, name, size=4):
+    return [(level,typ,name,size,0)]
+def string_nodes(level,name):
+    return [(level,"string",name,-1,0),(level+1,"Array","Array",-1,16384),
+            (level+2,"int","size",4,0),(level+2,"char","data",1,0)]
+def string_bytes(s):
+    b=s.encode("utf-8")
+    return pack("<i",len(b))+b+bytes((-len(b))%4)
+def vector_nodes(level,name,element_nodes):
+    return [(level,"vector",name,-1,0),(level+1,"Array","Array",-1,0),
+            (level+2,"int","size",4,0)] + element_nodes
+def vec_fields(level,kind,name,fields):
+    return [(level,kind,name,4*len(fields),0)]+[(level+1,"float",f,4,0) for f in fields]
+def obj(owner,cls,nodes,body):
+    external=[cab_names[n] for n in names if n!=owner]
+    return (cab_names[owner],4,serialized(cls,1,nodes,body,external))
+def go(owner,name,components):
+    nodes=[(0,"GameObject","Base",-1,0)]+string_nodes(1,"m_Name")
+    nodes+=vector_nodes(1,"m_Component",[(3,"ComponentPair","data",12,0)]+ptr_nodes(4,"Component","component"))
+    body=string_bytes(name)+pack("<i",len(components))+b"".join(ptr(owner,c) for c in components)
+    return obj(owner,1,nodes,body)
+def tr(owner,game_object,children):
+    nodes=[(0,"Transform","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject")
+    nodes+=vector_nodes(1,"m_Children",ptr_nodes(3,"Transform","data"))
+    return obj(owner,4,nodes,ptr(owner,game_object)+pack("<i",len(children))+b"".join(ptr(owner,c) for c in children))
+entries=[]
+# The fixture uses the same pair/AssetInfo shape as a Unity AssetBundle container.
+container_nodes=[(0,"AssetBundle","Base",-1,0),
+    (1,"map","m_Container",-1,0),(2,"Array","Array",-1,0),(3,"int","size",4,0),
+    (3,"pair","data",-1,0)]+string_nodes(4,"first")+[(4,"AssetInfo","second",12,0)]+ptr_nodes(5,"Object","asset")
+entries.append(obj("container",142,container_nodes,pack("<i",1)+string_bytes("Assets/Fixture/Note.prefab")+ptr("container","root")))
+entries.append(go("root","Root",["root-tr","source"]))
+entries.append(tr("root-tr","root",["child-tr"]))
+entries.append(go("note-go","SingleNoteSprite",["child-tr","renderer"]))
+entries.append(tr("child-tr","note-go",[]))
+entries.append(obj("source-script",115,[(0,"MonoScript","Base",-1,0)]+string_nodes(1,"m_ClassName"),string_bytes("SteamNoteSource")))
+source_nodes=[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"MonoScript","m_Script")
+source_body=ptr("source","source-script")
+for field,tracks in [("m_key4NoteSources",range(3,7)),("m_key5NoteSource",range(3,8)),
+                     ("m_key6NoteSource",range(3,9)),("m_lrSource",[10,11])]:
+    tracks=list(tracks)
+    row=[(3,"TrackSource","data",28,0)]+scalar(4,"int","TrackIndex")
+    row+=ptr_nodes(4,"MonoBehaviour","TrackSingleNoteSource")+ptr_nodes(4,"MonoBehaviour","TrackLongNoteSource")
+    source_nodes+=vector_nodes(1,field,row)
+    source_body+=pack("<i",len(tracks))
+    for track in tracks:
+        source_body+=pack("<i",track)+ptr("source","controller")+ptr("source","controller")
+entries.append(obj("source",114,source_nodes,source_body))
+entries.append(obj("controller",114,[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject"),ptr("controller","note-go")))
+entries.append(obj("renderer",212,[(0,"SpriteRenderer","Base",-1,0)]+ptr_nodes(1,"Sprite","m_Sprite"),ptr("renderer","sprite")))
+sprite_nodes=[(0,"Sprite","Base",-1,0)]+vec_fields(1,"Rectf","m_Rect",["x","y","width","height"])
+sprite_nodes+=vec_fields(1,"Vector4f","m_Border",["x","y","z","w"])+vec_fields(1,"Vector2f","m_Pivot",["x","y"])
+sprite_nodes+=scalar(1,"float","m_PixelsToUnits")+[(1,"SpriteRenderData","m_RD",-1,0)]
+sprite_nodes+=ptr_nodes(2,"Texture2D","texture")+vec_fields(2,"Rectf","textureRect",["x","y","width","height"])
+sprite_nodes+=vec_fields(2,"Vector2f","textureRectOffset",["x","y"])+scalar(2,"UInt32","settingsRaw")
+sprite_body=pack("<11f",0,0,2,2,0,0,0,0,0.5,0.5,100)+ptr("sprite","texture")+pack("<6fI",0,0,2,2,0,0,2)
+entries.append(obj("sprite",213,sprite_nodes,sprite_body))
+pixel_data=bytes([255,0,0,128,255,0,0,128,0,255,0,255,0,255,0,255])
+entries.append(obj("texture",28,texture_nodes,pack("<iiii",2,2,4,len(pixel_data))+pixel_data))
+(out / "note-prefab.bundle").write_bytes(unityfs(entries))
+print("Synthetic note prefab: 11 CABs, original note extraction fixture")
