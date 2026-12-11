@@ -26,3 +26,7 @@ R10 GUI：`cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`（�
 `cargo +1.99.0 run --release --manifest-path experiments/unity-probe/Cargo.toml -- --note-export "<游戏目录>" NoteTradition "<本地输出.osk>" --modes 1,4,5,6,8,10`
 
 如遇缺失类型树，使用与本地 Unity 版本匹配、合法来源的类型库并指定 `--tpk "<本地类型库路径>"`。禁止上传游戏资产；错误报告只记录对象类别/字段与版本。该入口仅验证原版音符提取与输出，不代表 Gear/判定/Coolbomb/连击或全量预览完成。紧密网格等不支持的 Sprite 类型必须明确失败，不允许以猜测替代。
+
+### R17 声音设备（待双平台 CI 确认）
+
+先运行 `bash packaging/rust/prepare-miniaudio.sh`，按其输出设置 MINIAUDIO_DIR，再运行 `cargo +1.99.0 run --release --manifest-path rust-audio/Cargo.toml -- --probe`。正常模式会实际向当前默认播放设备输出短暂合成节拍/击键声并检查 callback。Linux 无需主动访问音频输入；Windows 使用 WASAPI，Linux PulseAudio/ALSA。null 测试不证明真实声卡、延迟或可听输出。仅合成音频，不上传游戏声音。

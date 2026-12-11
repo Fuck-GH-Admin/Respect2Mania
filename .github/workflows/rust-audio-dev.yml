@@ -1,0 +1,62 @@
+name: Rust minimal audio development
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'rust-audio/**'
+      - 'src/audio_mix.rs'
+      - 'src/practice.rs'
+      - 'packaging/rust/prepare-miniaudio.sh'
+      - '.github/workflows/rust-audio-dev.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audio:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare pinned build-only dependency
+        run: |
+          bash packaging/rust/prepare-miniaudio.sh
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            echo "MINIAUDIO_DIR=$(cygpath -w "$PWD/build/miniaudio-source")" >> "$GITHUB_ENV"
+          else
+            echo "MINIAUDIO_DIR=$PWD/build/miniaudio-source" >> "$GITHUB_ENV"
+          fi
+      - name: Build playback-only release and callback-test variant
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          mkdir -p build/audio-audit
+          if [[ ! -f rust-audio/Cargo.lock ]]; then cargo +1.99.0 generate-lockfile --manifest-path rust-audio/Cargo.toml; fi
+          cp rust-audio/Cargo.lock build/audio-audit/Cargo.lock
+          cargo +1.99.0 tree --manifest-path rust-audio/Cargo.toml --locked -e features > build/audio-audit/features.txt
+          cargo +1.99.0 build --release --locked --manifest-path rust-audio/Cargo.toml --target-dir build/audio-target
+          production=build/audio-target/release/respect2mania-audio
+          if [[ "$RUNNER_OS" == Windows ]]; then production="$production.exe"; fi
+          "$production" --version
+          wc -c "$production" | tee build/audio-audit/production-size.txt
+          if "$production" --null-probe; then echo 'Production unexpectedly accepted null probe'; exit 1; fi
+          cargo +1.99.0 build --release --locked --manifest-path rust-audio/Cargo.toml --features null-probe --target-dir build/audio-null-target
+          test_binary=build/audio-null-target/release/respect2mania-audio
+          if [[ "$RUNNER_OS" == Windows ]]; then test_binary="$test_binary.exe"; fi
+          "$test_binary" --null-probe | tee build/audio-audit/callback-test.txt
+          wc -c "$test_binary" | tee build/audio-audit/null-probe-size.txt
+          echo 'Null backend only proves callback scheduling, not real hardware playback.' > build/audio-audit/scope.txt
+      - name: Preserve evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: rust-audio-audit-${{ matrix.os }}
+          path: build/audio-audit/
+          if-no-files-found: ignore

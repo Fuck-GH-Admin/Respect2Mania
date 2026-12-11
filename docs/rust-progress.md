@@ -205,3 +205,11 @@
 - 原版加载失败时保留当前活动素材，明确报告失败；不以自定义音符冒充原图。选择成功后原生 preview 纹理和 OSK writer 使用同一组原图、轨道配色和缩放；不在 GUI 主线程读取整个资源包或写 OSK。
 - GUI CI 加入 R15 非游戏 Prefab fixture 的窗口 smoke、纹理创建和实际 1K–10K 原版音符 OSK 输出；保持现有自定义测试。GUI 当前仅绘制原版音符基础帧，原版动画时序、Gear、其他组件和真实音视频待迁移。
 - R15 Linux 端到端测试通过（CI 48861753592）；Windows 当时未终态。R16 新构建和窗口测试未确认，最终完整包体积不可由此前 GUI 数据替代。
+
+## R17 — 最小化 miniaudio 设备回调
+
+- 新建 rust-audio 独立库，复用 Rust PracticeMixer/AudioClock。固定 miniaudio 0.11.23 上游 commit f40cf03f80cdb7e741d43e53b7e706e8c1394bcf；构建前显式准备源码，Cargo 不自行联网下载 miniaudio，运行时不下载依赖。
+- C shim 仅保留设备播放、格式转换及必要后端（Windows WASAPI，Linux PulseAudio/ALSA），关闭解码/编码、资源管理、node graph、engine、waveform/noise 和其他后端。测试 null 后端仅由独立 null-probe feature 编入，不计为真实声音设备通过；生产路径不允许默默回退到 null。
+- Rust callback 实现有界 PCM 混音与按键声队列、原子回调时钟快照、音频状态错误上报、C 设备停止后回收 Rust state；CI 验证实际 callback/帧计数，不访问真实用户音频设备。
+- 双平台分别构建并测量实际设备候选及 null 测试产物。尚未集成 GUI，真实硬件输出/延迟校准、OGG 试听及 FFmpeg 播放仍需后续实现和实测。
+- R15 Windows/Linux 全部通过（48861753592）；R16 GUI 验证中。R17 CI 尚待回执。

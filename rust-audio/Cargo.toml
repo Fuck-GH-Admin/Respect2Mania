@@ -1,0 +1,23 @@
+[package]
+name = "respect2mania-audio"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[features]
+default = []
+# Never enable this for the release application.
+null-probe = []
+
+[dependencies]
+respect2mania = { path = ".." }
+
+[build-dependencies]
+cc = { version = "1.2", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
