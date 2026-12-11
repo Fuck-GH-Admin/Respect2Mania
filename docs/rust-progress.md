@@ -174,3 +174,9 @@
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam/Addressables/UnityFS 读取、独立音符 OSK 写入和试玩逻辑；尚未完成 Unity 对象/纹理提取、完整游戏皮肤导出、GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。
+
+### R14 — CI compilation corrections
+
+- R12's main CLI/GUI verification passed on both platforms, but its object-graph probe stopped at misplaced inner doc comments in the binary entry point. Corrected comment placement; the graph fixture itself still needs to run.
+- R13's first build stopped at an `Arc<ImageBuffer>` passed directly to `imageops::resize`. Use the underlying image reference. No change to the sampling or export semantics.
+- Re-run all affected CI jobs; do not count either previously failed job as a successful test.

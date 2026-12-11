@@ -1,6 +1,6 @@
 use respect2mania_unity_probe::{AssetStore, ObjectId};
-//! Object metadata and raw bytes over bounded native UnityFS reads.
-//! This is still an isolated experiment, not a complete asset graph resolver.
+// Object metadata and raw bytes over bounded native UnityFS reads.
+// Isolated experiment; not a complete asset graph resolver.
 use respect2mania::bundle::Archive;
 use std::{fs,io::Read,path::Path,process::ExitCode};
 use unity_asset_binary::asset::{SerializedFile,SerializedFileParser};

@@ -75,7 +75,7 @@ pub fn note_sequence(frames:&[Arc<RgbaImage>],fallback:&Arc<RgbaImage>,body:bool
         return Err(invalid("Invalid animation frames"));
     }
     let normalized=frames.iter().map(|img|if img.dimensions()==fallback.dimensions(){img.clone()}else{
-        Arc::new(imageops::resize(img,fallback.width(),fallback.height(),FilterType::Lanczos3))
+        Arc::new(imageops::resize(img.as_ref(),fallback.width(),fallback.height(),FilterType::Lanczos3))
     }).collect::<Vec<_>>();
     if frames[1..].iter().all(|img|img.as_ref()==frames[0].as_ref()){
         return if normalized[0].as_ref()==fallback.as_ref(){Ok(vec![])}else{Ok(vec![normalized[0].clone()])};
