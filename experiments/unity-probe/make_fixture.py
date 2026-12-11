@@ -171,3 +171,28 @@ pixel_data=bytes([255,0,0,128,255,0,0,128,0,255,0,255,0,255,0,255])
 entries.append(obj("texture",28,texture_nodes,pack("<iiii",2,2,4,len(pixel_data))+pixel_data))
 (out / "note-prefab.bundle").write_bytes(unityfs(entries))
 print("Synthetic note prefab: 11 CABs, original note extraction fixture")
+
+
+# Judgment and normal Coolbomb SpriteAnimator graph. Reuse the known Sprite/Texture
+# schemas but give each CAB a new identity and exact external reference table.
+names=["container","root","root-tr","max","max-tr","normal","normal-tr","renderer","animator","animator-script","sprite","texture"]
+cab_names={name:"CAB-effect-"+name for name in names}
+entries=[]
+entries.append(obj("container",142,container_nodes,pack("<i",1)+string_bytes("Assets/Fixture/Effects.prefab")+ptr("container","root")))
+entries.append(go("root","Root",["root-tr"]))
+entries.append(tr("root-tr","root",["max-tr","normal-tr"]))
+entries.append(go("max","MAX",["max-tr","renderer"]))
+entries.append(tr("max-tr","max",[]))
+entries.append(go("normal","Normal",["normal-tr","animator"]))
+entries.append(tr("normal-tr","normal",[]))
+entries.append(obj("renderer",212,[(0,"SpriteRenderer","Base",-1,0)]+ptr_nodes(1,"Sprite","m_Sprite"),ptr("renderer","sprite")))
+entries.append(obj("animator-script",115,[(0,"MonoScript","Base",-1,0)]+string_nodes(1,"m_ClassName"),string_bytes("SpriteAnimator")))
+anim_nodes=[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"MonoScript","m_Script")+scalar(1,"float","m_fps")
+anim_nodes+=vector_nodes(1,"m_sprites",ptr_nodes(3,"Sprite","data"))
+anim_body=ptr("animator","animator-script")+pack("<fi",30,2)+ptr("animator","sprite")+pack("<iq",0,0)
+entries.append(obj("animator",114,anim_nodes,anim_body))
+sprite_body=pack("<11f",0,0,2,2,0,0,0,0,0.5,0.5,100)+ptr("sprite","texture")+pack("<6fI",0,0,2,2,0,0,2)
+entries.append(obj("sprite",213,sprite_nodes,sprite_body))
+entries.append(obj("texture",28,texture_nodes,pack("<iiii",2,2,4,len(pixel_data))+pixel_data))
+(out / "effect-prefab.bundle").write_bytes(unityfs(entries))
+print("Synthetic effect prefab: judgment and normal SpriteAnimator")

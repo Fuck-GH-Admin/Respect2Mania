@@ -53,7 +53,7 @@ fn valid_bundle_name(name:&str)->bool{
     name.strip_suffix(".bundle").is_some_and(|stem|!stem.is_empty()&&stem.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.')))
 }
 #[derive(Debug,Clone)]
-pub struct GameNode{pub path:Vec<String>,pub components:Vec<ObjectId>}
+pub struct GameNode{pub id:ObjectId,pub path:Vec<String>,pub components:Vec<ObjectId>}
 #[derive(Clone)]
 struct SpriteArt{image:Arc<RgbaImage>,rect:[f64;2],border:[f64;4],pivot:[f64;2],pixels_per_unit:f64,offset:[i64;2]}
 impl SpriteArt{
@@ -123,7 +123,7 @@ impl AssetStore{
                 }
             }
             for child in children.into_iter().rev(){pending.push((child,path.clone()));}
-            result.push(GameNode{path,components});
+            result.push(GameNode{id,path,components});
         }
         Ok(result)
     }
@@ -292,6 +292,147 @@ impl AssetStore{
             }
             result.insert(mode,lanes);
         }
+        Ok(result)
+    }
+}
+
+
+// Export adapters for the non-Gear components. Keep authored references and timing;
+// static judgment art is intentionally not presented as animated judgment baking.
+impl AssetStore{
+    pub fn extract_judgements(&mut self,root:ObjectId)->Result<std::collections::BTreeMap<String,Arc<RgbaImage>>,String>{
+        let mut available=std::collections::BTreeMap::new();
+        for node in self.walk_gameobjects(root)?{
+            if node.path.len()<2{continue;}
+            let name=node.path[1].to_ascii_uppercase();
+            if !respect2mania::skin_effects::JUDGEMENT_MAP.iter().any(|(_,source)|*source==name)
+                ||!node.path.last().is_some_and(|s|s.eq_ignore_ascii_case(&name))||available.contains_key(&name){continue;}
+            if let Some(id)=self.first_sprite(&node.components)?{
+                let art=self.decode_sprite_art(id)?;
+                available.insert(name,Arc::new(original_notes::resized(&art.image,512).map_err(|e|e.to_string())?));
+            }
+        }
+        if available.is_empty(){return Err("No judgment sprite found".into());}
+        Ok(available)
+    }
+    fn decode_effect(&mut self,animation:ObjectId)->Result<Option<respect2mania::skin_effects::Effect>,String>{
+        let object=self.read(animation)?;
+        let frames=array(property(&object,"m_sprites")?)?;
+        if frames.len()>MAX_FRAMES{return Err("Coolbomb frame limit exceeded".into());}
+        let mut images=Vec::with_capacity(frames.len());
+        let mut cache=HashMap::<ObjectId,Arc<RgbaImage>>::new();
+        for frame in frames{
+            let Some(id)=self.resolve_value(animation.cab,frame)? else{images.push(None);continue;};
+            let image=if let Some(image)=cache.get(&id){image.clone()}else{
+                let art=self.decode_sprite_art(id)?;
+                let img=Arc::new(original_notes::resized(&art.image,384).map_err(|e|e.to_string())?);
+                cache.insert(id,img.clone());img
+            };
+            images.push(Some(image));
+        }
+        if images.iter().all(Option::is_none){return Ok(None);}
+        let fps=number(property(&object,"m_fps")?)?;
+        respect2mania::skin_effects::pad_effect(images,fps).map(Some).map_err(|e|e.to_string())
+    }
+    pub fn extract_coolbomb(&mut self,root:ObjectId)->Result<respect2mania::skin_effects::Effect,String>{
+        let nodes=self.walk_gameobjects(root)?;
+        let root_node=nodes.first().ok_or("Empty Coolbomb prefab")?;
+        for &component in &root_node.components{
+            if self.script_name(component)?.as_deref()!=Some("SteamCoolbombController"){continue;}
+            let controller=self.read(component)?;
+            let rows=array(property(&controller,"m_key4Coolbombs")?)?;
+            for track in [3,4,5,6]{
+                for row in rows{
+                    if get_int(row,"TrackIndex")?!=track{continue;}
+                    if let Some(id)=self.resolve_value(component.cab,field(row,"NormalSpriteAnim")?)?{
+                        if let Some(effect)=self.decode_effect(id)?{return Ok(effect);}
+                    }
+                }
+            }
+            return Err("SteamCoolbombController has no normal hit animation".into());
+        }
+        for node in nodes{
+            if !node.path[1..].iter().any(|name|name.eq_ignore_ascii_case("normal")){continue;}
+            for &component in &node.components{
+                if self.script_name(component)?.as_deref()==Some("SpriteAnimator"){
+                    if let Some(effect)=self.decode_effect(component)?{return Ok(effect);}
+                }
+            }
+            if let Some(id)=self.first_sprite(&node.components)?{
+                let art=self.decode_sprite_art(id)?;
+                let image=Arc::new(original_notes::resized(&art.image,384).map_err(|e|e.to_string())?);
+                return Ok(respect2mania::skin_effects::Effect{frames:vec![image],fps:60.0});
+            }
+        }
+        Err("Normal Coolbomb animation not found".into())
+    }
+    pub fn extract_combo_digits(&mut self,root:ObjectId)->Result<std::collections::BTreeMap<char,respect2mania::skin_effects::Glyph>,String>{
+        let nodes=self.walk_gameobjects(root)?;
+        let first=nodes.first().ok_or("Empty combo prefab")?;
+        let mut bound=HashSet::new();
+        for &component in &first.components{
+            if self.script_name(component)?.as_deref()!=Some("GroupTweener"){continue;}
+            let group=self.read(component)?;
+            for ptr in array(property(&group,"m_subTweener")?)?{
+                if let Some(id)=self.resolve_value(component.cab,ptr)?{
+                    let tween=self.read(id)?;
+                    if let Some(go)=self.resolve_value(id.cab,property(&tween,"m_GameObject")?)?{bound.insert(go);}
+                }
+            }
+        }
+        if bound.is_empty(){return Err("Combo GroupTweener bindings missing".into());}
+        for node in nodes{
+            if !bound.contains(&node.id){continue;}
+            let(mut mesh,mut renderer)=(None,None);
+            for component in node.components{
+                match self.class_id(component)?{102=>mesh=Some(component),23=>renderer=Some(component),_=>{}}
+            }
+            if let (Some(mesh),Some(renderer))=(mesh,renderer){return self.bitmap_glyphs(mesh,renderer);}
+        }
+        Err("Bound combo TextMesh/MeshRenderer not found".into())
+    }
+    fn bitmap_glyphs(&mut self,mesh:ObjectId,renderer:ObjectId)->Result<std::collections::BTreeMap<char,respect2mania::skin_effects::Glyph>,String>{
+        let mesh_object=self.read(mesh)?;
+        let font=required(self.resolve_value(mesh.cab,property(&mesh_object,"m_Font")?)?,"TextMesh font")?;
+        let font_object=self.read(font)?;
+        let renderer_object=self.read(renderer)?;
+        let materials=array(property(&renderer_object,"m_Materials")?)?;
+        let first=materials.first().ok_or("Combo renderer has no material")?;
+        let material=required(self.resolve_value(renderer.cab,first)?,"Combo material")?;
+        let material_object=self.read(material)?;
+        let envs=field(property(&material_object,"m_SavedProperties")?,"m_TexEnvs")?;
+        let slot=if let Some(map)=envs.as_object(){map.get("_MainTex")}
+            else{pairs(envs)?.into_iter().find_map(|(k,v)|(k.as_str()==Some("_MainTex")).then_some(v))}.ok_or("Combo material missing _MainTex")?;
+        let texture=required(self.resolve_value(material.cab,field(slot,"m_Texture")?)?,"Combo font texture")?;
+        let atlas=self.decode_texture(texture)?;
+        let scale=number(property(&mesh_object,"m_CharacterSize")?)?*number(property(&font_object,"m_PixelScale")?)?;
+        if !scale.is_finite()||scale<=0.0{return Err("Invalid combo font scale".into());}
+        let middle=matches!(property(&mesh_object,"m_Anchor")?.as_i64(),Some(3|4|5));
+        let ascent=number(property(&font_object,"m_Ascent")?)?;
+        let descent=number(property(&font_object,"m_Descent")?)?;
+        let anchor_y=-(ascent+if middle{descent}else{ascent})/2.0;
+        let tracking=number(property(&font_object,"m_Tracking")?)?;
+        let mut result=std::collections::BTreeMap::new();
+        for character in array(property(&font_object,"m_CharacterRects")?)?{
+            let index=get_int(character,"index")?;
+            if !(48..=57).contains(&index){continue;}
+            let digit=char::from_u32(index as u32).ok_or("Invalid combo digit")?;
+            let [x,y,w,h]=rect(field(character,"uv")?)?;
+            let x0=rounded_u32(x*f64::from(atlas.width()))?;
+            let y0=rounded_u32(y*f64::from(atlas.height()))?;
+            let x1=rounded_u32((x+w)*f64::from(atlas.width()))?;
+            let y1=rounded_u32((y+h)*f64::from(atlas.height()))?;
+            let bitmap=sprite::crop_bottom_rect(&atlas,BottomRect{x:x0,y:y0,width:x1.checked_sub(x0).ok_or("Invalid glyph width")?,height:y1.checked_sub(y0).ok_or("Invalid glyph height")?}).map_err(|e|e.to_string())?;
+            let flipped=field(character,"flipped")?;
+            let flipped=flipped.as_bool().or_else(||flipped.as_i64().map(|n|n!=0)).ok_or("Invalid glyph flip")?;
+            // PIL TRANSVERSE is reflection across the anti-diagonal.
+            let bitmap=if flipped{image::imageops::flip_vertical(&image::imageops::rotate90(&bitmap))}else{bitmap};
+            let [x,y,w,h]=rect(field(character,"vert")?)?;
+            let advance=number(field(character,"advance")?)?*tracking*scale;
+            let glyph=respect2mania::skin_effects::Glyph{image:Arc::new(bitmap),x:x*scale,top:(y+anchor_y)*scale,width:w*scale,height:h.abs()*scale,advance};
+            if result.insert(digit,glyph).is_some(){return Err("Duplicate combo digit".into());}
+        }
+        if result.len()!=10{return Err("Combo font atlas missing decimal digits".into());}
         Ok(result)
     }
 }

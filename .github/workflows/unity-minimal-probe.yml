@@ -11,6 +11,7 @@ on:
       - 'src/sprite.rs'
       - 'src/original_notes.rs'
       - 'src/osk.rs'
+      - 'src/skin_effects.rs'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/unity-minimal-probe.yml'
@@ -58,6 +59,8 @@ jobs:
           "$binary" --texture-png CAB-graph-texture 202 build/unity-probe-audit/fixture-texture.png build/unity-probe-fixtures/graph-texture.bundle
           "$binary" --expect-note build/unity-probe-fixtures/note-prefab.bundle build/unity-probe-audit/original-note-fixture.osk | tee build/unity-probe-audit/note-test.txt
           python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/original-note-fixture.osk'); assert z.testzip() is None; assert z.read('skin.ini').count(b'[Mania]') == 10; assert any(n.endswith('.png') for n in z.namelist())"
+          "$binary" --expect-effects build/unity-probe-fixtures/effect-prefab.bundle build/unity-probe-audit/effect-fixture.osk | tee build/unity-probe-audit/effect-test.txt
+          python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/effect-fixture.osk'); assert z.testzip() is None; assert 'mania-hit300g.png' in z.namelist(); assert 'lightingN-0@2x.png' in z.namelist()"
           wc -c "$binary" | tee build/unity-probe-audit/object-binary-size.txt
           echo 'Object/texture bridge development only; not a complete app measurement.' >> build/unity-probe-audit/object-binary-size.txt
       - name: Preserve audit evidence

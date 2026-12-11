@@ -60,17 +60,24 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--note-export"){
         // All source files are discovered from the supplied local installation and selected catalog entry.
         // This development command exports notes only.
-        if args.len()<4{return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr]".into());}
+        if args.len()<4{return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr] [--judgement <name>] [--coolbomb <name>] [--combo <name>] [--no-hit-explosions]".into());}
         let install=respect2mania::steam::manual_installation(Path::new(&args[1])).map_err(|e|e.to_string())?;
         let name=args[2].to_str().ok_or("Note name must be UTF-8")?;
         let output=Path::new(&args[3]);
         let mut store=AssetStore::new();
         let mut modes=vec![4,5,6,8];let mut design=respect2mania::note_design::NoteDesign::default();
         let mut upscroll=false;let mut lr=false;let mut index=4;
+        let mut judgement=None;let mut coolbomb=None;let mut combo=None;let mut no_explosions=false;
         while index<args.len(){
             let arg=args[index].to_str().ok_or("Flag must be UTF-8")?;
             match arg {
                 "--upscroll"=>upscroll=true,
+                "--no-hit-explosions"=>no_explosions=true,
+                "--judgement"|"--coolbomb"|"--combo"=>{
+                    index+=1;
+                    let value=args.get(index).and_then(|s|s.to_str()).ok_or("Missing component name")?.to_owned();
+                    match arg{"--judgement"=>judgement=Some(value),"--coolbomb"=>coolbomb=Some(value),_=>combo=Some(value)}
+                },
                 "--djmax-8k-lr"=>lr=true,
                 "--tpk"=>{index+=1;store.load_tpk(Path::new(args.get(index).ok_or("Missing TPK path")?))?;},
                 "--modes"=>{index+=1;let value=args.get(index).and_then(|s|s.to_str()).ok_or("Missing mode list")?;
@@ -85,9 +92,46 @@ fn run()->Result<(),String>{
         let asset=catalog["note"].iter().find(|a|a.name==name).ok_or("Selected original note was not found")?;
         let root=store.load_prefab(&install.aa,asset)?;
         let sources=store.extract_notes(root,&modes,lr)?;
-        let skin=respect2mania::osk::original_note_skin(&sources,&modes,&design,upscroll,lr).map_err(|e|e.to_string())?;
-        let saved=respect2mania::osk::write_skin(&skin,output,respect2mania::layout::component_name("note",name),"DJMAX RESPECT V").map_err(|e|e.to_string())?;
-        println!("{} (original note-only export; development)",saved.display());return Ok(());
+        let mut skin=respect2mania::osk::original_note_skin(&sources,&modes,&design,upscroll,lr).map_err(|e|e.to_string())?;
+        use respect2mania::skin_effects;
+        if let Some(selected)=judgement.as_deref(){
+            let asset=catalog["judgement"].iter().find(|a|a.name==selected).ok_or("Selected judgement not found")?;
+            let root=store.load_prefab(&install.aa,asset)?;
+            let art=store.extract_judgements(root)?;
+            for missing in skin_effects::add_judgements(&mut skin,&art).map_err(|e|e.to_string())?{eprintln!("Judgement fallback: {missing}");}
+        }
+        if no_explosions{skin_effects::disable_hit_explosions(&mut skin);}
+        else if let Some(selected)=coolbomb.as_deref(){
+            let all=respect2mania::catalog::read_skin_sources(&install.aa).map_err(|e|e.to_string())?;
+            let asset=all.iter().find(|a|a.category=="coolbomb"&&a.name==selected)
+                .or_else(||catalog["coolbomb"].iter().find(|a|a.name==selected)).ok_or("Selected Coolbomb not found")?;
+            let root=store.load_prefab(&install.aa,asset)?;
+            let effect=store.extract_coolbomb(root)?;
+            skin_effects::add_coolbomb(&mut skin,&effect).map_err(|e|e.to_string())?;
+        }
+        if let Some(selected)=combo.as_deref(){
+            let asset=catalog["combo"].iter().find(|a|a.name==selected).ok_or("Selected combo font not found")?;
+            let root=store.load_prefab(&install.aa,asset)?;
+            let glyphs=store.extract_combo_digits(root)?;
+            skin_effects::add_combo(&mut skin,&glyphs).map_err(|e|e.to_string())?;
+        }
+        let title=respect2mania::layout::automatic_skin_name(None,Some(name),judgement.as_deref(),combo.as_deref());
+        let saved=respect2mania::osk::write_skin(&skin,output,&title,"DJMAX RESPECT V").map_err(|e|e.to_string())?;
+        println!("{} (development export: notes and explicitly selected effects; Gear pending)",saved.display());return Ok(());
+    }
+    if args.first().is_some_and(|a|a=="--expect-effects"){
+        if args.len()!=3{return Err("Usage: --expect-effects <synthetic bundle> <output.osk>".into());}
+        let bundle=Path::new(&args[1]);let mut store=AssetStore::new();store.add_bundle(bundle)?;
+        let cabs=store.bundle_cabs(bundle)?;
+        let root=store.find_container(&cabs,"Assets/Fixture/Effects.prefab")?;
+        let art=store.extract_judgements(root)?;
+        let effect=store.extract_coolbomb(root)?;
+        if !art.contains_key("MAX")||effect.frames.len()!=2||effect.frames[1].pixels().any(|p|p[3]!=0){return Err("Effect fixture mismatch".into());}
+        let mut skin=respect2mania::osk::custom_skin(&[4,5,6,8],&Default::default(),false).map_err(|e|e.to_string())?;
+        respect2mania::skin_effects::add_judgements(&mut skin,&art).map_err(|e|e.to_string())?;
+        respect2mania::skin_effects::add_coolbomb(&mut skin,&effect).map_err(|e|e.to_string())?;
+        respect2mania::osk::write_skin(&skin,Path::new(&args[2]),"Synthetic effect fixture","Respect2Mania").map_err(|e|e.to_string())?;
+        println!("PASS Prefab judgment and Coolbomb animation extraction and OSK");return Ok(());
     }
     if args.first().is_some_and(|a|a=="--expect-note"){
         if args.len()!=3{return Err("Usage: --expect-note <synthetic bundle> <output.osk>".into());}

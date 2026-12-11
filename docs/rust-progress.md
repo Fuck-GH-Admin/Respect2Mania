@@ -220,3 +220,11 @@
 - 默认 GUI 启用最小 miniaudio playback 后端。试玩时由回调时钟驱动谱面和判定，击中排队音效；选择静音模式时用 monotonic 时钟。设备失败停止并明确报错，用户可自行启用静音；不暗中使用 null 设备。
 - 切换素材、键数、关闭试玩或窗口失焦均释放音频；切换音频选项时停止当前试玩。生产 GUI 不编入 null-probe。Linux CI 单独构建显式 audio-null-probe 测试变体，检查窗口内回调实际推进；不把 null 当作声卡验证。
 - 本地构建 GUI 前准备并设置 MINIAUDIO_DIR；可选 --no-default-features 构建无声开发版。没有新增通用解码器。R18 CI 待回执，真实音频设备、延迟、音效及视频仍需实际接入/验收。
+
+## R19 — 判定、Coolbomb 与连击字体导出
+
+- 核心迁移静态判定六类映射、Coolbomb 帧对齐/空帧、60fps 采样与 SD/@2x 素材、关闭爆光的透明替代，以及 Combo 十个数字的共同基线/advance/overlap，写入现有 OSK 数据结构；无新增依赖。
+- Unity 适配器增加实际 Prefab 路径匹配、SteamCoolbombController/Normal SpriteAnimator 引用读取、GroupTweener 绑定 TextMesh/Font/Material _MainTex 字形抽取。m_CharacterRects 的 UV、翻转、anchor、tracking 均按 Python 基准。
+- --note-export 支持可选 --judgement / --coolbomb / --combo / --no-hit-explosions，按实际选择生成可用素材和 skin.ini；本阶段仍无 Gear/饰件、动态判定烘焙或完整游戏预览。原版 GUI 当前仍只导出音符。
+- 合成测试覆盖图像与 OSK 配置；新增多 CAB 判定/Coolbomb fixture 并尝试端到端实际导出。Combo 图集 metadata 接入还未获得真实游戏或合成完整字体 Prefab 验证，单元测试只验证输出字形算法。CI 待回执。
+- R17 Windows 最小播放候选 274,944 B，null 回调 52 次/1013.7 ms；双平台成功（48862626795）。R18 GUI 集成待回执。
