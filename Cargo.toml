@@ -1,0 +1,19 @@
+[package]
+name = "respect2mania"
+version = "0.1.11"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+description = "DJMAX RESPECT V to osu!mania skin converter (Rust rewrite)"
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+# Read Steam install paths from the native registry. No serialization features.
+winreg = { version = "=0.55.0", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

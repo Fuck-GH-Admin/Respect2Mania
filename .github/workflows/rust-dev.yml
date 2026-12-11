@@ -1,0 +1,57 @@
+name: Rust dev verification
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup override set 1.85.1
+          rustc --version
+          cargo --version
+      - name: Source tests
+        run: cargo test --all-targets
+      - name: Release-mode development binary
+        run: cargo build --release --locked
+      - name: Smoke test and size audit (partial implementation, not final release)
+        run: |
+          mkdir -p build/rust-audit
+          cargo tree --locked -e features > build/rust-audit/dependencies.txt
+          cargo metadata --locked --format-version 1 > build/rust-audit/metadata.json
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary=target/release/respect2mania.exe
+          else
+            binary=target/release/respect2mania
+            ldd "$binary" > build/rust-audit/shared-libraries.txt
+          fi
+          "$binary" --version
+          "$binary" --help
+          wc -c "$binary" | tee build/rust-audit/binary-size.txt
+          echo 'This is the partial Rust development binary, NOT a complete app or AppImage.' >> build/rust-audit/binary-size.txt
+      - name: Upload verification reports
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: rust-dev-audit-${{ matrix.os }}
+          path: build/rust-audit/
+          if-no-files-found: ignore

@@ -13,3 +13,4 @@ test-results/
 .env.*
 *.pem
 *.key
+/target/
