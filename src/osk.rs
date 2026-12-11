@@ -1,6 +1,7 @@
 //! Native archive writing and custom-note subset of populate().
 use crate::layout::{column_widths,skin_filename,DEFAULT_NAME,REPOSITORY_URL};
 use crate::note_design::{custom_note_parts,Lane,NoteDesign,Shape,Colour};
+use crate::original_notes::{SourceLanes,prepare_original_notes};
 use image::{codecs::png::PngEncoder,ImageEncoder,RgbaImage};
 use std::collections::{BTreeMap,HashMap,HashSet};
 use std::fs::{self,OpenOptions};
@@ -79,6 +80,34 @@ pub fn custom_skin(modes:&[usize],design:&NoteDesign,upscroll:bool)->io::Result<
             if let Some([r,g,b])=track.track_colour{
                 pair(&mut row,&format!("Colour{}",index+1),format!("{r},{g},{b},255"));
             }
+        }
+        skin.rows.push((mode,row));
+    }
+    Ok(skin)
+}
+/// Note-only OSK from already extracted original DJMAX lane artwork.
+/// Gear, decorations and other components are separate conversion stages.
+pub fn original_note_skin(sources:&SourceLanes,modes:&[usize],design:&NoteDesign,upscroll:bool,djmax_8k_lr:bool)->io::Result<Skin>{
+    let prepared=prepare_original_notes(sources,modes,design,djmax_8k_lr)?;
+    let mut skin=Skin::default();
+    let mut lane_names=HashMap::<*const Lane,[String;4]>::new();
+    for &mode in modes{
+        let widths=column_widths(mode).ok_or_else(||invalid("无效键数。"))?;
+        let stage_width=widths.iter().sum::<u32>();
+        let mut row=vec![];
+        pair(&mut row,"ColumnStart",320-stage_width/2);
+        pair(&mut row,"ColumnWidth",widths.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+        for (key,value) in [("HitPosition","405"),("JudgementLine","1"),("NoteBodyStyle","0"),("NoteFlipWhenUpsideDownT","1"),("KeysUnderNotes","1")]{pair(&mut row,key,value);}
+        if upscroll{pair(&mut row,"UpsideDown","1");}
+        for (index,lane) in prepared[&mode].iter().enumerate(){
+            let key=Arc::as_ptr(lane);
+            let names=lane_names.entry(key).or_insert_with(||skin.add_lane(mode,index,lane));
+            for (suffix,name) in ["","H","L","T"].into_iter().zip(names.iter()){
+                pair(&mut row,&format!("NoteImage{index}{suffix}"),name);
+            }
+        }
+        for (index,track) in design.for_mode(mode)?.iter().enumerate(){
+            if let Some([r,g,b])=track.track_colour{pair(&mut row,&format!("Colour{}",index+1),format!("{r},{g},{b},255"));}
         }
         skin.rows.push((mode,row));
     }

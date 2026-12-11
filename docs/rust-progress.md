@@ -160,6 +160,17 @@
 - 生成独立非游戏的 v17 内嵌 TypeTree 跨 CAB fixture，CI 读取实际外部 PPtr、RGBA32 上下行、流式范围，调用真实 PNG 写入。实验依赖只启用 parser/core 和 PNG，不引入场景/模型/音频导出模块。
 - 尚未完成 DJMAX Prefab 实际对象树/MonoBehaviour 字段到皮肤 Lane/Gear/Sprite 的适配、TPK 分发、正式 GUI 资产接入。R12 的编译、测试与体积等待 CI，不宣称真实游戏提取通过。
 
+## R11 实测回执（双平台补齐）
+
+- CI 48852209140 Windows/Linux 均通过 23 项合成测试及 OSK/OSZ smoke。R11 GUI CI 48852209124 两平台也通过，Linux 窗口 smoke 成功；新纹理模块尚未进入 GUI 资源渲染路径。
+
+## R13 — 原版音符切片、动画及独立 OSK 转换核心
+
+- 迁移 converter.py 的 resized、hold_images、align_hold_cap、note_sequence 和 note 模式重排：透明图、九切片的头/身/尾、圆形长键保留、seam 对齐、原动画去重及按 120 BPM 参考周期重采样、1K–10K 和 8B L/R 源映射。
+- 新增 prepare_original_notes 与 original_note_skin：接收已提取的 Arc<Lane> 原始图像及动画，复用跨键位/配色结果，对所有头身尾和帧同步染色/尺寸变换，按现有 OSK writer 实际生成原版音符专用皮肤包；不混入自定义音符的 shape 规则。
+- 纯合成测试覆盖切片分支、圆形 ribbon、seam、动画去重/帧数、模式重排、8K L/R、颜色与 OSK 文件集合。未增加第三方依赖。
+- 本阶段已连接转换数据模型和 OSK，但真实 SteamNoteSource/MonoBehaviour、SpriteAtlas/Prefab、Gear、判定和音效等实际素材提取仍未完成；Pillow 边缘像素及 osu! 视觉验收待本机。CI 待回执。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam/Addressables/UnityFS 读取、独立音符 OSK 写入和试玩逻辑；尚未完成 Unity 对象/纹理提取、完整游戏皮肤导出、GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。

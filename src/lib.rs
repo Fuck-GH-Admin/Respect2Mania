@@ -11,3 +11,4 @@ pub mod practice;
 pub mod texture;
 pub mod sprite;
 pub mod audio_mix;
+pub mod original_notes;
