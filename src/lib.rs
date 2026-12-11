@@ -2,3 +2,6 @@
 pub mod catalog;
 pub mod steam;
 pub mod bundle;
+pub mod layout;
+pub mod note_design;
+pub mod osk;

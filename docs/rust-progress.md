@@ -51,6 +51,19 @@
 - 维护本机验收清单 docs/rust-local-verification.md。开发、合成测试和 CI 不等待本机游戏，真实数据兼容性单独标注。
 - 验证：R04 CI 待回执，Cargo.lock 需在新增依赖解析后取实际生成的版本并提交。
 
+## R04 实测回执
+
+- CI 48847040960 Windows/Linux 双平台各 10 项合成测试通过，开发二进制分别 302,080 B / 494,064 B。真实 bundle 仍待本机差分。
+- 已取得 Linux CI 实际生成的 Cargo.lock（包含 lz4_flex 0.11.6），作为本次扩展依赖的解析基线。证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48847040960
+
+## R05 — 音符图像变换、键位映射和 OSK 写入核心
+
+- 迁移 1K–10K 列宽、原始模式键位映射及 8K L/R 选项、皮肤命名和文件名处理。
+- 自定义球形/砖形音符、RGB 默认配色、每列独立形状/音符色/轨道色、50–100% 透明边距缩放、保持 alpha 的原图染色，短键和长键头/身/尾以及动画帧变换。自定义形状以基准相同的 3x 采样和 Lanczos 下采样，Pillow 边缘像素差分仍需实际比较。
+- 新增独立 OSK writer：UTF-8 BOM/CRLF skin.ini、General/Fonts/Mania 配置、PNG 和存储式 ZIP、素材复用、支持追加 HUD JSON 和原音频字节；拒绝不安全路径、重复文件与覆盖既有文件。新增 --custom-demo 输出 1K–10K 自定义音符样包。这不是完整 DJMAX 皮肤转换。
+- 依赖：image 0.25.6 关闭默认，仅 png；zip 2.4.2 关闭默认，使用 Stored，不启用 Deflate/BZip2/Zstd/加密等。暂保持现有 Rust 1.85.1。所有传递版本将根据本次 CI 实际生成的新锁文件更新，之后使用 --locked。
+- 验证：R05 新增测试及实际生成样包尚待 CI。真实资源接入、GUI、音频、媒体生产后端和实机客户端仍未完成。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam 发现及 Addressables 目录枚举功能，未实现 Unity 资源提取、OSK 导出、完整 GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。

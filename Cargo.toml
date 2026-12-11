@@ -7,6 +7,10 @@ license = "MIT"
 description = "DJMAX RESPECT V to osu!mania skin converter (Rust rewrite)"
 
 [dependencies]
+# PNG only; no image default formats or rayon.
+image = { version = "=0.25.6", default-features = false, features = ["png"] }
+# OSK stores PNG and audio bytes directly; no ZIP compression/encryption codecs.
+zip = { version = "=2.4.2", default-features = false }
 # UnityFS raw LZ4 blocks only; keep the checked safe decoder.
 lz4_flex = { version = "=0.11.6", default-features = false, features = ["std", "safe-decode"] }
 

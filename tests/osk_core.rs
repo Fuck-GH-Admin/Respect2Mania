@@ -1,0 +1,72 @@
+use respect2mania::layout::{automatic_skin_name,column_widths,skin_filename,source_lanes};
+use respect2mania::note_design::{custom_note_parts,transform_lane,NoteDesign,Shape,TrackDesign};
+use respect2mania::osk::{archive_bytes,custom_skin,write_skin};
+use std::io::{Cursor,Read};
+use std::sync::Arc;
+use image::{Rgba,RgbaImage};
+use zip::ZipArchive;
+
+#[test]
+fn all_layouts_and_names(){
+    for mode in 1..=10{assert_eq!(column_widths(mode).unwrap().len(),mode);assert_eq!(source_lanes(mode,false).unwrap().len(),mode);}
+    assert_eq!(source_lanes(8,true).unwrap(),(0..8).map(|i|(8,i)).collect::<Vec<_>>());
+    assert_eq!(source_lanes(9,false).unwrap()[4],(5,2));
+    assert!(column_widths(0).is_none());assert!(source_lanes(11,false).is_none());
+    let name=automatic_skin_name(Some("GearVex2"),Some("NoteCustom"),Some("JudgementPixelArt"),Some("ComboDefault"));
+    assert_eq!(name,"EXTENSION 2 + 自定义音符 + PixelArt + RESPECT");
+    assert_eq!(skin_filename("CON"),"_CON.osk");assert_eq!(skin_filename("A/B: C"),"A_B_ C.osk");
+}
+#[test]
+fn rgba_and_animation_tint_scale(){
+    let white=Arc::new(RgbaImage::from_pixel(12,12,Rgba([255,255,255,255])));
+    let mut lane=custom_note_parts(Shape::Ball,[255,255,255],100).unwrap();
+    lane.parts[0]=white.clone();lane.animations[0]=vec![white.clone(),white.clone()];
+    let changed=transform_lane(&lane,Some([255,20,90]),50).unwrap();
+    assert_eq!(changed.parts[0].dimensions(),(24,12));
+    assert_eq!(changed.parts[0].get_pixel(12,0).0,[255,20,90,255]);
+    assert_eq!(changed.parts[0].get_pixel(0,0)[3],0);
+    assert_eq!(changed.animations[0][1],changed.parts[0]);
+    assert_eq!(lane.parts[0].get_pixel(0,0).0,[255,255,255,255]);
+    assert!(transform_lane(&lane,None,0).is_err());
+}
+#[test]
+fn custom_1_to_10k_zip_png_and_configuration(){
+    let mut design=NoteDesign{ball_colour:[245,64,64],brick_colour:[35,224,107],..NoteDesign::default()};
+    design.tracks.insert(3,vec![TrackDesign{track_colour:Some([30,35,70]),..Default::default()},
+        TrackDesign{shape:Some(Shape::Brick),..Default::default()},
+        TrackDesign{shape:Some(Shape::Ball),note_colour:Some([77,170,255]),track_colour:None}]);
+    let skin=custom_skin(&(1..=10).collect::<Vec<_>>(),&design,true).unwrap();
+    assert_eq!(skin.images.len(),12); // three unique lane palettes across all modes
+    let bytes=archive_bytes(&skin,"Test\nName","DJMAX RESPECT V").unwrap();
+    let mut archive=ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert_eq!(archive.len(),13);
+    let mut ini=Vec::new();archive.by_name("skin.ini").unwrap().read_to_end(&mut ini).unwrap();
+    assert_eq!(&ini[..3],&[0xef,0xbb,0xbf]);
+    let ini=std::str::from_utf8(&ini[3..]).unwrap();
+    assert!(ini.contains("Name: Test Name\r\n"));assert!(ini.contains("Colour1: 30,35,70,255\r\n"));
+    assert_eq!(ini.matches("[Mania]").count(),10);assert_eq!(ini.matches("UpsideDown: 1").count(),10);
+    for (filename,img) in &skin.images{
+        let mut png=Vec::new();archive.by_name(filename).unwrap().read_to_end(&mut png).unwrap();
+        assert_eq!(image::load_from_memory_with_format(&png,image::ImageFormat::Png).unwrap().to_rgba8(),**img);
+    }
+    let ball=custom_note_parts(Shape::Ball,design.ball_colour,100).unwrap();
+    let brick=custom_note_parts(Shape::Brick,design.brick_colour,100).unwrap();
+    assert!(ball.parts[0].height()>brick.parts[0].height());
+    assert_eq!(&ball.parts[0].get_pixel(49,54).0[..3],&design.ball_colour);
+    assert_eq!(&brick.parts[0].get_pixel(49,14).0[..3],&design.brick_colour);
+    assert_eq!(ball.parts[2].height(),1);
+}
+#[test]
+fn rejects_duplicate_paths_and_preserves_existing_output(){
+    let mut skin=custom_skin(&[4],&NoteDesign::default(),false).unwrap();
+    skin.extra.insert("../escape".to_owned(),vec![1]);
+    assert!(archive_bytes(&skin,"Test","Test").is_err());skin.extra.clear();
+    skin.extra.insert("SKIN.INI".to_owned(),vec![1]);assert!(archive_bytes(&skin,"Test","Test").is_err());skin.extra.clear();
+    let path=std::env::temp_dir().join(format!("respect2mania-osk-{}.osk",std::process::id()));
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+    assert!(write_skin(&skin,&path,"Test","Test").is_err());assert_eq!(std::fs::metadata(&path).unwrap().len(),0);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(write_skin(&skin,&path,"Test","Test").unwrap(),path);
+    assert!(std::fs::metadata(&path).unwrap().len()>0);
+    std::fs::remove_file(path).unwrap();
+}

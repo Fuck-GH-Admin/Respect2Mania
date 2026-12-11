@@ -1,3 +1,5 @@
+use respect2mania::note_design::NoteDesign;
+use respect2mania::osk::{custom_skin, write_skin};
 use respect2mania::bundle::Archive;
 use respect2mania::catalog::{load_catalog, CATEGORIES, CUSTOM_NOTE};
 use respect2mania::steam::{find_installation, manual_installation, Installation};
@@ -22,6 +24,20 @@ fn run() -> Result<(), String> {
             let path = args.next();
             if args.next().is_some() { return Err("用法: respect2mania --locate [目录]".into()); }
             println!("{}", installation(path)?.aa.display());
+        }
+        Some("--custom-demo") => {
+            let path = args.next().ok_or("--custom-demo 需要输出路径。")?;
+            let scale = match args.next() {
+                None => 100,
+                Some(flag) if flag == "--note-scale" => args.next().and_then(|s| s.to_str().and_then(|s| s.parse::<u8>().ok())).ok_or("--note-scale 需要 50–100 的整数。")?,
+                _ => return Err("用法: respect2mania --custom-demo <输出路径> [--note-scale 50–100]".into()),
+            };
+            if args.next().is_some() { return Err("多余参数。".into()); }
+            let design = NoteDesign { scale, ..NoteDesign::default() };
+            let skin = custom_skin(&(1..=10).collect::<Vec<_>>(), &design, false).map_err(|err| err.to_string())?;
+            let result = write_skin(&skin, Path::new(&path), "Respect2Mania Rust custom demo", "Respect2Mania").map_err(|err| err.to_string())?;
+            println!("{}", result.display());
+            eprintln!("开发版自定义音符样包，不包含 DJMAX 游戏素材；完整导出尚未迁移。");
         }
         Some("--bundle-info") => {
             let path = args.next().ok_or("--bundle-info 需要文件路径。")?;
@@ -51,7 +67,7 @@ fn run() -> Result<(), String> {
             eprintln!("Rust 开发版本：音效、预览与 OSK 导出尚未迁移。");
         }
         None | Some("--help") => {
-            println!("Respect2Mania Rust 开发版本\n--version\n--locate [游戏、aa 或 Steam 目录]\n--list [--game <目录>]\n--bundle-info <文件>\n当前仅提供资源定位及皮肤目录枚举；音效、预览和 OSK 导出尚未迁移。");
+            println!("Respect2Mania Rust 开发版本\n--version\n--locate [游戏、aa 或 Steam 目录]\n--list [--game <目录>]\n--bundle-info <文件>\n--custom-demo <输出路径> [--note-scale 50–100]\n当前提供资源定位、皮肤目录枚举、UnityFS 目录读取和自定义音符 OSK 样包；完整游戏素材导出、音效和预览尚未迁移。");
         }
         _ => return Err("未知或无效参数；请使用 --help。".into()),
     }

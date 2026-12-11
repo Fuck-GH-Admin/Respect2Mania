@@ -1,0 +1,154 @@
+//! Native archive writing and custom-note subset of populate().
+use crate::layout::{column_widths,skin_filename,DEFAULT_NAME,REPOSITORY_URL};
+use crate::note_design::{custom_note_parts,Lane,NoteDesign,Shape,Colour};
+use image::{codecs::png::PngEncoder,ImageEncoder,RgbaImage};
+use std::collections::{BTreeMap,HashMap,HashSet};
+use std::fs::{self,OpenOptions};
+use std::io::{self,Cursor,Seek,Write};
+use std::path::{Path,PathBuf};
+use std::sync::Arc;
+use zip::{write::SimpleFileOptions,CompressionMethod,ZipWriter};
+
+fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput,message) }
+fn zip_error(error: zip::result::ZipError) -> io::Error { io::Error::other(error) }
+fn one_line(s:&str)->String { s.lines().collect::<Vec<_>>().join(" ").trim().replace("//","/") }
+fn pair(row:&mut Vec<(String,String)>,k:&str,v:impl ToString) {row.push((k.to_owned(),v.to_string()));}
+#[derive(Default)]
+pub struct Skin {
+    pub rows: Vec<(usize,Vec<(String,String)>)>,
+    pub images: BTreeMap<String,Arc<RgbaImage>>,
+    pub extra: BTreeMap<String,Vec<u8>>,
+    pub combo_overlap: Option<i32>,
+}
+impl Skin {
+    pub fn ini(&self,name:&str,author:&str)->String {
+        let name=one_line(name); let author=one_line(author);
+        let mut lines=vec!["[General]".to_owned(),
+            format!("Name: {}",if name.is_empty(){DEFAULT_NAME}else{&name}),
+            format!("Author: {}",if author.is_empty(){"DJMAX RESPECT V"}else{&author}),
+            "Version: 2.7".into(),"AnimationFramerate: 60".into(),
+            format!("// Exported with Respect2Mania: {REPOSITORY_URL}")];
+        if let Some(overlap)=self.combo_overlap {
+            lines.extend(["".to_owned(),"[Fonts]".into(),"ComboPrefix: combo".into(),format!("ComboOverlap: {overlap}")]);
+        }
+        for (keys,row) in &self.rows {
+            lines.extend(["".to_owned(),"[Mania]".into(),format!("Keys: {keys}")]);
+            lines.extend(row.iter().map(|(k,v)|format!("{k}: {v}")));
+        }
+        lines.join("\r\n")+"\r\n"
+    }
+    fn add_lane(&mut self,mode:usize,index:usize,lane:&Lane)->[String;4] {
+        std::array::from_fn(|part|{
+            let name=format!("note-{mode}k-{index}{}",["","h","l","t"][part]);
+            self.images.insert(format!("{name}.png"),lane.parts[part].clone());
+            for (i,frame) in lane.animations[part].iter().enumerate(){
+                self.images.insert(format!("{name}-{i}.png"),frame.clone());
+            }
+            name
+        })
+    }
+}
+pub fn custom_skin(modes:&[usize],design:&NoteDesign,upscroll:bool)->io::Result<Skin>{
+    design.validate()?;
+    if modes.is_empty() || modes.iter().collect::<HashSet<_>>().len()!=modes.len(){return Err(invalid("键数不能为空或重复。"));}
+    let mut skin=Skin::default();
+    let mut lane_names=BTreeMap::<(Shape,Colour),[String;4]>::new();
+    for &mode in modes{
+        let widths=column_widths(mode).ok_or_else(||invalid("无效键数。"))?;
+        let stage_width=widths.iter().sum::<u32>();
+        let mut row=vec![];
+        pair(&mut row,"ColumnStart",320-stage_width/2);
+        pair(&mut row,"ColumnWidth",widths.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+        for (key,value) in [("HitPosition","405"),("JudgementLine","1"),("NoteBodyStyle","0"),("NoteFlipWhenUpsideDownT","1"),("KeysUnderNotes","1")]{
+            pair(&mut row,key,value);
+        }
+        if upscroll{pair(&mut row,"UpsideDown","1");}
+        for (index,track) in design.for_mode(mode)?.into_iter().enumerate(){
+            let shape=track.shape.unwrap_or(design.shape);
+            let colour=track.note_colour.unwrap_or_else(||design.colour(shape));
+            if !lane_names.contains_key(&(shape,colour)){
+                let lane=custom_note_parts(shape,colour,design.scale)?;
+                lane_names.insert((shape,colour),skin.add_lane(mode,index,&lane));
+            }
+            let names=&lane_names[&(shape,colour)];
+            for (suffix,name) in ["","H","L","T"].into_iter().zip(names){
+                pair(&mut row,&format!("NoteImage{index}{suffix}"),name);
+            }
+        }
+        for (index,track) in design.for_mode(mode)?.iter().enumerate(){
+            if let Some([r,g,b])=track.track_colour{
+                pair(&mut row,&format!("Colour{}",index+1),format!("{r},{g},{b},255"));
+            }
+        }
+        skin.rows.push((mode,row));
+    }
+    Ok(skin)
+}
+fn safe_entry(name:&str)->bool{
+    !name.is_empty() && !name.contains(['\\',':','\0']) && !name.chars().any(char::is_control) &&
+    name.split('/').all(|part|!part.is_empty()&&part!="."&&part!="..")
+}
+pub fn write_archive<W:Write+Seek>(skin:&Skin,stream:W,name:&str,author:&str)->io::Result<W>{
+    if skin.images.is_empty(){return Err(invalid("没有可导出的素材。"));}
+    let mut used=HashSet::from(["skin.ini".to_owned()]);
+    let mut modes=HashSet::new();
+    for (keys,row) in &skin.rows{
+        if column_widths(*keys).is_none()||!modes.insert(*keys)||row.iter().any(|(k,v)|k.is_empty()||k.contains(['\n','\r',':','[',']'])||v.contains(['\n','\r'])){
+            return Err(invalid("无效 skin.ini 配置。"));
+        }
+    }
+    for name in skin.images.keys().chain(skin.extra.keys()){
+        if !safe_entry(name)||!used.insert(name.to_ascii_lowercase()){return Err(invalid("无效或重复的归档文件名。"));}
+    }
+    let mut zip=ZipWriter::new(stream);
+    let options=SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    zip.start_file("skin.ini",options).map_err(zip_error)?;
+    zip.write_all(&[0xef,0xbb,0xbf])?;
+    zip.write_all(skin.ini(name,author).as_bytes())?;
+    let mut counts=HashMap::<*const RgbaImage,usize>::new();
+    for img in skin.images.values(){*counts.entry(Arc::as_ptr(img)).or_default()+=1;}
+    let mut encoded=HashMap::<*const RgbaImage,Vec<u8>>::new();
+    for (filename,img) in &skin.images{
+        let key=Arc::as_ptr(img);
+        if !encoded.contains_key(&key){
+            let mut data=Vec::new();
+            PngEncoder::new(&mut data).write_image(img.as_raw(),img.width(),img.height(),image::ExtendedColorType::Rgba8).map_err(io::Error::other)?;
+            encoded.insert(key,data);
+        }
+        let data=&encoded[&key];
+        zip.start_file(filename,options.large_file(data.len() as u64>=0x7fff_ffff)).map_err(zip_error)?;
+        zip.write_all(data)?;
+        let remaining=counts.get_mut(&key).expect("image counted");
+        *remaining-=1;
+        if *remaining==0{encoded.remove(&key);}
+    }
+    for (filename,data) in &skin.extra{
+        zip.start_file(filename,options.large_file(data.len() as u64>=0x7fff_ffff)).map_err(zip_error)?;
+        zip.write_all(data)?;
+    }
+    zip.finish().map_err(zip_error)
+}
+pub fn write_skin(skin:&Skin,path:&Path,name:&str,author:&str)->io::Result<PathBuf>{
+    let destination=if path.is_dir(){path.join(skin_filename(name))}else if path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("osk")){path.to_owned()}else{path.with_extension("osk")};
+    // Stage in a same-directory, exclusively created temporary file; never replace a skin.
+    // A hard link publishes atomically on filesystems that support it. On other filesystems
+    // report the error rather than silently overwriting the destination.
+    let parent=destination.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut staged=None;
+    for n in 0..100u32{
+        let temp=parent.join(format!(".respect2mania-{}-{n}.partial",std::process::id()));
+        match OpenOptions::new().write(true).read(true).create_new(true).open(&temp){
+            Ok(file)=>{staged=Some((temp,file));break;},
+            Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,
+            Err(e)=>return Err(e),
+        }
+    }
+    let (temp,file)=staged.ok_or_else(||io::Error::new(io::ErrorKind::AlreadyExists,"No free staging file"))?;
+    let result=(||{let file=write_archive(skin,file,name,author)?;file.sync_all()?;drop(file);fs::hard_link(&temp,&destination)})();
+    let removed=fs::remove_file(&temp);
+    result?;removed?;
+    Ok(destination)
+}
+pub fn archive_bytes(skin:&Skin,name:&str,author:&str)->io::Result<Vec<u8>>{
+    write_archive(skin,Cursor::new(Vec::new()),name,author).map(Cursor::into_inner)
+}
