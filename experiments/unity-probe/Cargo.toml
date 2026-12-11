@@ -6,6 +6,7 @@ rust-version = "1.99"
 publish = false
 
 [dependencies]
+respect2mania = { path = "../.." }
 # Parser-only fallback; decoders are evaluated separately.
 unity-asset-binary = { version = "=0.2.0", default-features = false }
 

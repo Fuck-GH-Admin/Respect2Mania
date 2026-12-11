@@ -109,6 +109,18 @@
 - 并行独立 texture-probe：固定 texture2ddecoder 0.1.2，关闭默认 alloc/Crunch；只调用 BC1、BC3、BC7、ASTC LDR 方块，校验 RGBA 通道顺序、裁边、透明度、尺寸和截断错误。以精确构造的纯合成块验证，不使用游戏素材。无运行时 Python、无图形/音频/图像导出库。
 - 这些实验的独立二进制体积不能直接加总推算最终发行包。仅验证已调用的格式；第三方许可与真实格式覆盖仍需审计。两组 CI 尚待回执。根项目保持 R06 锁定依赖，不假定任一新候选已经可用。
 
+## R08 实测回执
+
+- CI 48849855302：unity-asset-binary 0.2.0 对象枚举在 Windows 与 Linux 均通过（合成裸 SerializedFile 与 UnityFS）。独立扫描器 Windows 1,643,520 B / Linux 1,991,936 B；尚非完整对象/纹理后端。上游 parser 的传递压缩/regex/serde 依赖需继续审计，不将整套库直接打包。
+- texture2ddecoder 0.1.2 无 alloc 构建在两个平台均失败；crnlib、crunch、unitycrunch、pvrtc 的条件编译路径报错。根工程 CI 48849855480 成功，19 项合成测试/平台。
+- 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48849855302
+
+## R09 — 资源读取桥接与纹理解码重试
+
+- 纹理候选显式开启 alloc（上游无 alloc 编译路径错误），保持只调用 BC1/3/7/ASTC；以 release LTO/strip 后实际产物为准，不因为启用 alloc 就声称所有功能均被分发或均被裁掉。
+- 将已通过 CI 的 SerializedFileParser 接入原生 UnityFS 有界读取器的独立实验：读取指定 SerializedFile 条目而非完整解压整个包；限制单个序列化文件 256 MiB，检查目录标志、对象 ID、对象数据长度，支持按 path ID 查验合成 TextAsset 的精确字节内容。提供 --bundle-entry <bundle> <entry> 与 --expect-fixture 模式。仍未将它加入主程序发行依赖。
+- 本机 --bundle-entry 可用于确认 CAB 数据及读取；真实 Unity 类型树、剥离类型、PPtr、Sprite 和流式纹理解析仍未完成。CI 需确认 R09 实现；不把候选试验宣称为完整转换后端。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam/Addressables/UnityFS 读取、独立音符 OSK 写入和试玩逻辑；尚未完成 Unity 对象/纹理提取、完整游戏皮肤导出、GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。
