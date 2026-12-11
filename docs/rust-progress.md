@@ -129,6 +129,20 @@
 - GUI CI 独立双平台构建和依赖树/大小审计；Linux 使用 Xvfb/Mesa 执行窗口级 smoke，实际生成自定义 OSK/练习 OSZ，渲染多个帧后自动关闭。Windows 仅构建，真实桌面渲染/中文输入需本机验收。仅上传合成样包/审计，不发布正式版本。
 - 暂未复刻 Python GUI 全部控件/中文视觉、文件选择对话框、原版 DJMAX 动画预览、媒体和实际游戏素材导出。R10 构建、窗口测试和体积均待 CI 回执；GUI 候选与根项目的锁文件隔离。
 
+## R09 实测回执
+
+- CI 48851141135 四个实验任务均成功。原生 UnityFS + SerializedFile bridge Windows 227,840 B / Linux 424,408 B；独立纹理探针 Windows 198,656 B / Linux 416,240 B。与 R08 约 1.64/1.99 MB 的对象探针相比，避开第三方整包解析路径使链接器能移除更多未用实现。
+- BC1、BC3、BC7、ASTC 4x4 的已知 RGBA、4x4 和裁边 3x2、短输入均通过。启用 alloc 修复的是上游构建问题，实际运行调用仍受我们的格式白名单约束。
+- 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48851141135
+
+## R11 — 正式纹理像素核心、Sprite 几何、试听混音
+
+- 主 Rust 库接入已验证的 texture2ddecoder 0.1.2（default-features=false，显式 alloc），只调用 BC1/BC3/BC7 和 ASTC LDR 4/5/6/8/10/12 方块入口；其他格式不无条件开启。加入 Alpha8/RGB24/RGBA32/ARGB32/BGRA32/RGB565/ARGB4444/RGBA4444 直接像素转换，mip0 长度、尺寸上限与 Unity 自底向上行顺序处理。
+- Sprite 模块实现明确的裁剪坐标系、旋转/镜像、裁剪 atlas 恢复透明画布及 pivot/border 同步翻转；将旋转转换定义为显式几何变换，不先猜测真实 Unity packingRotation 映射。紧密网格、alpha split 和实际 atlas metadata 接入仍待完成。
+- 音频模块迁移原 Python 试玩回调的合成 PCM 混音、饱和裁剪、活跃击键声与回调时钟估计。该模块不依赖系统设备；音频驱动/OGG解码仍待接入。设备测试不阻塞混音测试。
+- 新增合成测试验证多格式像素、首级 mip、翻转、透明 atlas/pivot/border、混音叠加、回调时间与输入错误。依赖改变后本轮 CI 临时允许 Cargo 更新锁文件，必须取得新实际 Cargo.lock 后恢复 --locked；不能将该阶段视为完整发行。
+- CI 尚待回执；R10 GUI 实际构建也须按结果补记。真实 Unity texture 格式清单、精确像素对照、Sprite packing/mesh、音视频和客户端仍待本机验收。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam/Addressables/UnityFS 读取、独立音符 OSK 写入和试玩逻辑；尚未完成 Unity 对象/纹理提取、完整游戏皮肤导出、GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。

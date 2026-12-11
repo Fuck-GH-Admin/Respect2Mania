@@ -7,6 +7,8 @@ license = "MIT"
 description = "DJMAX RESPECT V to osu!mania skin converter (Rust rewrite)"
 
 [dependencies]
+# Alloc is required by the pinned upstream crate's build; use only selected decode entrypoints.
+texture2ddecoder = { version = "=0.1.2", default-features = false, features = ["alloc"] }
 # PNG only; no image default formats or rayon.
 image = { version = "=0.25.6", default-features = false, features = ["png"] }
 # OSK stores PNG and audio bytes directly; no ZIP compression/encryption codecs.

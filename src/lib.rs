@@ -8,3 +8,6 @@ pub mod osk;
 pub mod chart_clock;
 pub mod unity_curves;
 pub mod practice;
+pub mod texture;
+pub mod sprite;
+pub mod audio_mix;
