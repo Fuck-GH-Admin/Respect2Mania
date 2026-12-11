@@ -171,12 +171,12 @@ fn platform_roots() -> Vec<PathBuf> {
     use winreg::{enums::*, RegKey};
 
     let mut roots = Vec::new();
-    let locations: &[(HKEY, &str, u32, &[&str])] = &[
-        (HKEY_CURRENT_USER, r"Software\Valve\Steam", KEY_READ, &["SteamPath", "SteamExe"]),
-        (HKEY_LOCAL_MACHINE, r"Software\Valve\Steam", KEY_READ | KEY_WOW64_32KEY, &["InstallPath"]),
-        (HKEY_LOCAL_MACHINE, r"Software\Valve\Steam", KEY_READ | KEY_WOW64_64KEY, &["InstallPath"]),
+    let locations = [
+        (HKEY_CURRENT_USER, r"Software\Valve\Steam", KEY_READ, &["SteamPath", "SteamExe"][..]),
+        (HKEY_LOCAL_MACHINE, r"Software\Valve\Steam", KEY_READ | KEY_WOW64_32KEY, &["InstallPath"][..]),
+        (HKEY_LOCAL_MACHINE, r"Software\Valve\Steam", KEY_READ | KEY_WOW64_64KEY, &["InstallPath"][..]),
     ];
-    for &(hive, subkey, flags, names) in locations {
+    for (hive, subkey, flags, names) in locations {
         if let Ok(entry) = RegKey::predef(hive).open_subkey_with_flags(subkey, flags) {
             for &name in names {
                 if let Ok(value) = entry.get_value::<String, _>(name) {
