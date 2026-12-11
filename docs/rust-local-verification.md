@@ -7,10 +7,10 @@
 | LOCAL-01 | Windows/Linux Steam 自动发现 | 待测；运行 cargo run --release -- --locate，与实际游戏路径对照，包含额外盘、Flatpak/Snap |
 | LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 待测；运行 scripts/verify_rust_catalog.py --binary <Rust开发二进制> --game <安装目录> --report <本地报告>，对照 Python 五类目录 |
 | LOCAL-03 | UnityFS 真实 bundle 目录/随机读 | 待测；--bundle-info <本地.bundle>，对照 bundle.py 的 Archive.entries；后续加入跨块数据 hash 差分 |
-| LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 实现未完成；真实游戏的脚本、跨包引用、BC7/ASTC、RGBA、sprite 裁切与翻转全部需对照 |
-| LOCAL-05 | 视频和音频 | Linux 最小 FFmpeg 合成样本已通过；真实 BGA/失败视频及音效、seek、时间同步和 Windows 端待测 |
-| LOCAL-06 | OSK 与客户端兼容 | 自定义 OSK/练习 OSZ 已能生成；完整游戏素材导出未完成；85 套音符、1K–10K、动画、长键、颜色、血条、上下滚与 osu!stable/lazer 实际游玩待验收 |
-| LOCAL-07 | GUI 和性能 | R10 原生工作台候选已提交；中文字体/输入、原版/OSK 实时预览、交互、硬件后端与内存/帧率待测 |
+| LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 合成对象图/原版 note/effects/字体已运行；真实 Unity 脚本、TPK、SpriteAtlas、紧密网格/UV、BC7/ASTC 和实际像素差分待验收 |
+| LOCAL-05 | 视频和音频 | Linux 最小 FFmpeg 合成样本通过；双平台 miniaudio null 回调及 GUI 音频集成验证成功；真实音频输出、延迟、OGG、BGA/失败视频、Windows FFmpeg 与实际同步待验收 |
+| LOCAL-06 | OSK 与客户端兼容 | 自定义及合成原版音符、判定、Coolbomb、连击 OSK 可生成；真实游戏和完整 Gear/饰件未验收；85 套音符、1K–10K、动画、长键、颜色、血条、上下滚与 osu!stable/lazer 实际游玩待验收 |
+| LOCAL-07 | GUI 和性能 | 双平台构建及 Linux 原版/自定义/音频测试窗口通过；真实桌面中文、输入、完整预览、额外组件、硬件后端和性能待测 |
 | LOCAL-08 | 最终发行 | 实现未完成；完整 EXE/AppImage、干净系统离线运行、总包 <= 10,000,000 字节、许可证与依赖清单 |
 
 不得用上述表格中的“待测”作为停止实现其他独立模块的理由。记录每次实际测试的版本、命令、平台、结果和证据链接，敏感路径按需脱敏。
@@ -38,3 +38,7 @@ R10 GUI：`cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`（�
 ### R19–R20 组合导出（待相关 CI 通过）
 
 原版音符开发 CLI 可追加 `--judgement JudgementPixelArt --coolbomb CoolbombTradition --combo ComboDefault`；支持 `--no-hit-explosions`。GUI 可以独立选择原版/自定义音符与上述三类组件并输出 OSK。检查 osu! 判定静态图、Coolbomb 动画透明帧和连击十个字形及 overlap。额外组件尚不绘制在工作台预览；缺失素材或不支持的 Sprite/类型树必须明确报告。不要把合成图集测试标为真实游戏验收。
+
+## 当前优先级（R20）
+
+不要求用户现在进行人工测试。先完成 Gear/饰件、完整 Sprite 网格、动画预览、视频解码/播放及原版音效；其后补足实际资源差分、客户端对照与发行封装。每个实机结果必须记录实际构建 commit、命令、平台与可复核输出。

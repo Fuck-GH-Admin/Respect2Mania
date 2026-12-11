@@ -1,5 +1,7 @@
 # Rust 重构进度
 
+> 当前状态（R20）：原生程序已打通合成 Unity Prefab → 原版音符/静态判定/Coolbomb/连击字体 → OSK；原生 GUI 已支持原版/自定义音符、组件混搭导出与最小化音频播放。R18 集成 GUI 正常构建体积 Windows 6,225,408 B / Linux 8,470,736 B。最新 R20 CI 状态见文末实测回执。尚无实际 DJMAX 安装资源或 osu! 客户端验收，未完成 Gear/饰件、完整原版预览、真实媒体、紧密 Sprite mesh、完整 TPK 及发行封装；不宣称完整重写完成或正式包 <=10 MB。
+
 基准：Python v0.1.11；dev 创建于 main 的 6e8f6389。现有 Python 发行方式保留作参照，本分支的 Rust 构建尚不是正式发行版。
 
 ## R01 — Rust 工程与 Steam 安装定位
@@ -235,3 +237,16 @@
 - 新增共享 Components 配置，使 CLI 和 GUI 使用同一资产提取、判定、Coolbomb/爆光、连击导出路径。GUI 可以独立选择/清除三类组件、切换爆光、与自定义或原版音符混搭，后台读取真实所选素材；现阶段额外组件只在导出时解析，预览明确不显示它们。
 - 新增合成 GroupTweener + TextMesh + Font + Material + Texture2D 多 CAB 连击 Prefab：验证10个数字、UV、翻转和实际 OSK 字体文件。CI 待回执。未使用或分发游戏资产。
 - 尚未实现 Gear/饰件、完整原版动画预览、动态判定烘焙、原版媒体、紧密 Sprite mesh 与最终发行封装；实际 DJMAX/TPK/声卡/客户端仍按 LOCAL 清单验收。
+
+## R20 实测回执
+
+- CI 48864026546: native (windows-latest) = success；native (ubuntu-22.04) = success。https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48864026546
+  - native (windows-latest): 620544 target/release/respect2mania.exe
+  - native (ubuntu-22.04): 817648 target/release/respect2mania
+- CI 48864026709: probe (windows-latest) = success；texture (ubuntu-22.04) = success；probe (ubuntu-22.04) = success；texture (windows-latest) = success。https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48864026709
+  - probe (windows-latest): PASS strict embedded TypeTree, external PPtr, RGBA32 Texture2D, resource range；PASS AssetBundle container, GameObject hierarchy, MonoScript, original lanes and OSK；PASS Prefab judgment and Coolbomb animation extraction and OSK；PASS bound TextMesh, Font, Material, UV crop, flipped glyph and combo OSK；2378240 build/unity-probe-target/release/respect2mania-unity-probe.exe
+  - texture (ubuntu-22.04): 416240 build/texture-probe-target/release/respect2mania-texture-probe
+  - probe (ubuntu-22.04): PASS strict embedded TypeTree, external PPtr, RGBA32 Texture2D, resource range；PASS AssetBundle container, GameObject hierarchy, MonoScript, original lanes and OSK；PASS Prefab judgment and Coolbomb animation extraction and OSK；PASS bound TextMesh, Font, Material, UV crop, flipped glyph and combo OSK；2727912 build/unity-probe-target/release/respect2mania-unity-probe
+  - texture (windows-latest): 198656 build/texture-probe-target/release/respect2mania-texture-probe.exe
+- CI 48864026571: gui (windows-latest) = in_progress；gui (ubuntu-22.04) = in_progress。https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48864026571
+- R19 两平台 28 项核心测试、原版音符、静态判定、Coolbomb 合成资产图均通过（48863528633 / 48863528548）。R20 已观察到 Linux 28 项核心测试及完整连击字体 Prefab 验证成功；其他结果以本次回执为准。合成素材不替代真实游戏，字体包、客户端动画、真实声卡、视频和最终发行大小仍待验收。
