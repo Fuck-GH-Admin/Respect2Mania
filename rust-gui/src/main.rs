@@ -1,12 +1,25 @@
-//! Native GUI development workbench. The game asset extraction backend is not yet connected.
+//! Native GUI development workbench. Original note extraction uses the bounded asset adapter.
 use eframe::egui::{self, Color32, ColorImage, FontId, Key, Rect, TextureHandle, Vec2, pos2, vec2};
 use respect2mania::{
     catalog::{self, Catalog}, layout::column_widths, note_design::{self, NoteDesign, Shape, TrackDesign},
-    osk::{custom_skin, write_skin}, practice::{self, PracticeState}, steam,
+    original_notes::{prepare_original_notes, SourceLanes},
+    osk::{custom_skin, original_note_skin, write_skin}, practice::{self, PracticeState}, steam,
 };
-use std::{path::{Path, PathBuf}, sync::mpsc, time::{Duration, Instant}};
+use respect2mania_unity_probe::AssetStore;
+use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant}};
 
-type LoadResult = Result<(PathBuf, Catalog), String>;
+type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
+#[derive(Clone)]
+struct OriginalNotes { name: String, source: SourceLanes, lr: bool }
+type OriginalResult = Result<OriginalNotes,String>;
+fn original_from_fixture(path:&Path)->OriginalResult{
+    let mut store=AssetStore::new();
+    store.add_bundle(path)?;
+    let cabs=store.bundle_cabs(path)?;
+    let root=store.find_container(&cabs,"Assets/Fixture/Note.prefab")?;
+    let source=store.extract_notes(root,&[4,5,6,8],true)?;
+    Ok(OriginalNotes{name:"Synthetic fixture".into(),source,lr:true})
+}
 struct LaneTextures {
     parts: [TextureHandle;4],
     track_colour: [u8;3],
@@ -14,6 +27,12 @@ struct LaneTextures {
 struct Workbench {
     game: String,
     catalog: Option<Catalog>,
+    aa: Option<PathBuf>,
+    original: Option<OriginalNotes>,
+    original_loading: Option<mpsc::Receiver<OriginalResult>>,
+    export_loading: Option<mpsc::Receiver<Result<PathBuf,String>>>,
+    tpk: String,
+    load_lr: bool,
     loading: Option<mpsc::Receiver<LoadResult>>,
     search: String,
     category: &'static str,
@@ -30,10 +49,11 @@ struct Workbench {
     speed: f64,
     practice: Option<(Instant, PracticeState)>,
     smoke: Option<PathBuf>,
+    smoke_original: bool,
     smoke_frames: usize,
 }
 impl Workbench {
-    fn new(cc: &eframe::CreationContext<'_>, smoke: Option<PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, smoke: Option<PathBuf>, fixture: Option<PathBuf>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         // Use installed system fonts as fallbacks; never distribute a full CJK font.
         let candidates = [
@@ -53,18 +73,21 @@ impl Workbench {
                 break;
             }
         }
+        let smoke_original=fixture.is_some();
+        let original=fixture.map(|path|original_from_fixture(&path).unwrap_or_else(|error|{eprintln!("Original fixture failed: {error}");std::process::exit(1);}));
         Self {
-            game: String::new(), catalog: None, loading: None, search: String::new(),
+            game: String::new(), catalog: None, aa:None, original, original_loading:None, export_loading:None,
+            tpk:String::new(),load_lr:false,loading: None, search: String::new(),
             category: "note", selected_asset: None, design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
             name: "Respect2Mania Custom".into(), output: String::new(),
-            status: "Rust development build — original assets are not yet connected.".into(),
+            status: "Rust development build — original and custom note export; other components pending.".into(),
             preview_key: None, textures: Vec::new(), speed: practice::DEFAULT_SPEED,
-            practice: None, smoke, smoke_frames: 0,
+            practice: None, smoke, smoke_original, smoke_frames: 0,
         }
     }
     fn start_load(&mut self, automatic: bool) {
-        if self.loading.is_some() { return; }
+        if self.loading.is_some() || self.original_loading.is_some() { return; }
         let path = self.game.trim().to_owned();
         let (send, recv) = mpsc::channel();
         self.loading = Some(recv);
@@ -78,7 +101,7 @@ impl Workbench {
                     steam::manual_installation(Path::new(&path)).map_err(|e|e.to_string())?
                 };
                 let catalog = catalog::load_catalog(&install.aa).map_err(|e|e.to_string())?;
-                Ok((install.game_directory().to_owned(), catalog))
+                Ok((install.game_directory().to_owned(), install.aa.clone(), catalog))
             })();
             let _ = send.send(result);
         });
@@ -86,11 +109,13 @@ impl Workbench {
     fn poll_load(&mut self, ctx: &egui::Context) {
         let Some(receiver) = &self.loading else { return };
         match receiver.try_recv() {
-            Ok(Ok((path, catalog))) => {
+            Ok(Ok((path, aa, catalog))) => {
                 self.game = path.to_string_lossy().into_owned();
                 self.catalog = Some(catalog);
                 self.selected_asset = None;
-                self.status = "Catalog loaded. Original skins are browse-only in this build.".into();
+                self.aa=Some(aa);
+                self.use_custom();
+                self.status = "Catalog loaded. Select an original note and load its artwork.".into();
                 self.loading = None;
             }
             Ok(Err(error)) => { self.status = error; self.loading = None; }
@@ -98,16 +123,75 @@ impl Workbench {
             Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
         }
     }
+    fn use_custom(&mut self){
+        self.original=None;self.preview_key=None;self.textures.clear();self.practice=None;
+        self.name="Respect2Mania Custom".into();
+    }
+    fn start_original(&mut self){
+        if self.loading.is_some()||self.original_loading.is_some(){return;}
+        let Some(aa)=self.aa.clone() else{self.status="Load the catalog first.".into();return;};
+        if self.category!="note"{self.status="Only original note extraction is connected.".into();return;}
+        let Some(asset)=self.catalog.as_ref().and_then(|c|c.get("note")).and_then(|items|items.iter().find(|item|Some(&item.name)==self.selected_asset.as_ref())).cloned() else{
+            self.status="Select a note from the library.".into();return;
+        };
+        let tpk=self.tpk.trim().to_owned();let lr=self.load_lr;
+        let (send,recv)=mpsc::channel();self.original_loading=Some(recv);
+        self.status=format!("Loading original note {}…",asset.name);self.practice=None;
+        std::thread::spawn(move||{
+            let result=(||{
+                let mut store=AssetStore::new();
+                if !tpk.is_empty(){store.load_tpk(Path::new(&tpk))?;}
+                let root=store.load_prefab(&aa,&asset)?;
+                let modes=if lr{vec![4,5,6,8]}else{vec![4,5,6]};
+                let source=store.extract_notes(root,&modes,lr)?;
+                Ok(OriginalNotes{name:asset.name,source,lr})
+            })();
+            let _=send.send(result);
+        });
+    }
+    fn poll_original(&mut self,ctx:&egui::Context){
+        let Some(recv)=&self.original_loading else{return;};
+        match recv.try_recv(){
+            Ok(Ok(original))=>{
+                self.name=respect2mania::layout::component_name("note",&original.name).to_owned();
+                self.status=format!("Original note loaded: {}",original.name);
+                self.original=Some(original);self.preview_key=None;self.textures.clear();self.original_loading=None;
+            }
+            Ok(Err(error))=>{
+                // Retain previous selected artwork, but explicitly report which load failed.
+                self.status=format!("Original note load failed: {error}. Active artwork unchanged.");
+                self.original_loading=None;
+            }
+            Err(mpsc::TryRecvError::Disconnected)=>{self.original_loading=None;self.status="Original note worker stopped. Active artwork unchanged.".into();}
+            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(40)),
+        }
+    }
+    fn poll_export(&mut self,ctx:&egui::Context){
+        let Some(recv)=&self.export_loading else{return;};
+        match recv.try_recv(){
+            Ok(result)=>{self.export_loading=None;self.status=match result{Ok(path)=>format!("Saved {}",path.display()),Err(error)=>format!("Export failed: {error}")};}
+            Err(mpsc::TryRecvError::Disconnected)=>{self.export_loading=None;self.status="Export worker stopped.".into();}
+            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(40)),
+        }
+    }
     fn refresh_textures(&mut self, ctx: &egui::Context) {
         if self.preview_key.as_ref().is_some_and(|(mode, design)| *mode == self.keys && design == &self.design) { return; }
         let tracks = self.design.for_mode(self.keys).expect("validated UI state");
+        let original_lanes=match &self.original{
+            Some(original)=>match prepare_original_notes(&original.source,&[self.keys],&self.design,original.lr){
+                Ok(mut lanes)=>lanes.remove(&self.keys),
+                Err(error)=>{self.status=format!("Preview failed: {error}");self.textures.clear();self.practice=None;self.preview_key=Some((self.keys,self.design.clone()));return;}
+            },
+            None=>None,
+        };
         let mut result = Vec::new();
         for (index, track) in tracks.into_iter().enumerate() {
             let shape = track.shape.unwrap_or(self.design.shape);
             let colour = track.note_colour.unwrap_or_else(||self.design.colour(shape));
-            let lane = match note_design::custom_note_parts(shape,colour,self.design.scale) {
-                Ok(lane) => lane, Err(e) => { self.status = e.to_string(); return; }
-            };
+            let lane = if let Some(lanes)=&original_lanes{lanes[index].clone()}
+            else{match note_design::custom_note_parts(shape,colour,self.design.scale) {
+                Ok(lane) => Arc::new(lane), Err(e) => { self.status = e.to_string(); self.textures.clear();self.practice=None;return; }
+            }};
             let parts = std::array::from_fn(|i| {
                 let img = &lane.parts[i];
                 let data = ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw());
@@ -123,26 +207,33 @@ impl Workbench {
         if path.is_empty() { Err("Enter an output directory or file path.".into()) } else { Ok(Path::new(path)) }
     }
     fn export(&mut self, chart: bool) {
-        let result = (|| -> Result<PathBuf,String> {
-            let path = self.output_path()?;
-            if chart {
-                let path = if path.is_dir() { path.join(format!("Respect2Mania {}K.osz",self.keys)) } else { path.with_extension("osz") };
-                practice::write_practice_chart(&practice::practice_chart(self.keys).map_err(|e|e.to_string())?,&path).map_err(|e|e.to_string())
-            } else {
-                let modes: Vec<_> = self.modes.iter().enumerate().filter_map(|(i,on)|on.then_some(i+1)).collect();
-                let skin = custom_skin(&modes,&self.design,self.upscroll).map_err(|e|e.to_string())?;
-                write_skin(&skin,path,&self.name,"Respect2Mania").map_err(|e|e.to_string())
-            }
-        })();
-        self.status = match result { Ok(path)=>format!("Saved {}",path.display()),Err(e)=>format!("Export failed: {e}") };
+        if self.export_loading.is_some()||self.original_loading.is_some(){return;}
+        let path=match self.output_path(){Ok(path)=>path.to_owned(),Err(error)=>{self.status=error;return;}};
+        let modes:Vec<_>=self.modes.iter().enumerate().filter_map(|(i,on)|on.then_some(i+1)).collect();
+        let original=self.original.clone();let design=self.design.clone();
+        let (keys,upscroll,name)=(self.keys,self.upscroll,self.name.clone());
+        let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status="Exporting…".into();
+        std::thread::spawn(move||{
+            let result=(||->Result<PathBuf,String>{
+                if chart {
+                    let path=if path.is_dir(){path.join(format!("Respect2Mania {keys}K.osz"))}else{path.with_extension("osz")};
+                    return practice::write_practice_chart(&practice::practice_chart(keys).map_err(|e|e.to_string())?,&path).map_err(|e|e.to_string());
+                }
+                let skin=if let Some(original)=original{
+                    original_note_skin(&original.source,&modes,&design,upscroll,original.lr)
+                }else{custom_skin(&modes,&design,upscroll)}.map_err(|e|e.to_string())?;
+                write_skin(&skin,&path,&name,"Respect2Mania").map_err(|e|e.to_string())
+            })();
+            let _=send.send(result);
+        });
     }
     fn left(&mut self,ui:&mut egui::Ui) {
         ui.heading("Local skin library");
         ui.label("DJMAX / aa / Steam directory");
         ui.text_edit_singleline(&mut self.game);
         ui.horizontal(|ui|{
-            if ui.add_enabled(self.loading.is_none(),egui::Button::new("Auto detect")).clicked(){self.start_load(true);}
-            if ui.add_enabled(self.loading.is_none(),egui::Button::new("Load path")).clicked(){self.start_load(false);}
+            if ui.add_enabled(self.loading.is_none()&&self.original_loading.is_none(),egui::Button::new("Auto detect")).clicked(){self.start_load(true);}
+            if ui.add_enabled(self.loading.is_none()&&self.original_loading.is_none(),egui::Button::new("Load path")).clicked(){self.start_load(false);}
         });
         if self.loading.is_some(){ui.spinner();}
         ui.separator();
@@ -150,7 +241,16 @@ impl Workbench {
             if ui.selectable_label(self.category==key,label).clicked(){self.category=key;self.selected_asset=None;}
         }
         ui.text_edit_singleline(&mut self.search);
-        ui.small("Search names. Original assets are browse-only.");
+        ui.small("Search names. Note artwork is supported; other categories are browse-only.");
+        if self.category=="note"{
+            ui.label("Optional local TPK path");ui.text_edit_singleline(&mut self.tpk);
+            ui.checkbox(&mut self.load_lr,"Load DJMAX 8B L/R artwork");
+            let ready=self.selected_asset.is_some()&&self.loading.is_none()&&self.original_loading.is_none();
+            if ui.add_enabled(ready,egui::Button::new("Load selected note")).clicked(){self.start_original();}
+        }
+        if self.original_loading.is_some(){ui.spinner();}
+        if ui.add_enabled(self.original_loading.is_none(),egui::Button::new("Use custom notes")).clicked(){self.use_custom();}
+        ui.label(match &self.original{Some(original)=>format!("Active: {}{}",original.name,if original.lr{" (8B L/R)"}else{""}),None=>"Active: custom notes".into()});
         if let Some(catalog)=&self.catalog {
             let search=self.search.to_lowercase();
             egui::ScrollArea::vertical().show(ui,|ui|{
@@ -166,13 +266,15 @@ impl Workbench {
         } else { ui.small("Load your local game to browse its catalog."); }
     }
     fn right(&mut self,ui:&mut egui::Ui) {
-        ui.heading("Custom note export");
+        ui.heading("Note export");
+        ui.add_enabled_ui(self.original.is_none(),|ui|{
         ui.horizontal(|ui|{
             ui.selectable_value(&mut self.design.shape,Shape::Ball,"Ball");
             ui.selectable_value(&mut self.design.shape,Shape::Brick,"Brick");
         });
         ui.horizontal(|ui|{ui.label("Ball");ui.color_edit_button_srgb(&mut self.design.ball_colour);});
         ui.horizontal(|ui|{ui.label("Brick");ui.color_edit_button_srgb(&mut self.design.brick_colour);});
+        });
         ui.add(egui::Slider::new(&mut self.design.scale,50..=100).text("Size %"));
         ui.checkbox(&mut self.upscroll,"Upscroll");
         ui.separator();
@@ -185,11 +287,11 @@ impl Workbench {
         egui::CollapsingHeader::new("Per-lane palette").show(ui,|ui|{
             for (i,track) in tracks.iter_mut().enumerate(){
                 ui.label(format!("Lane {}",i+1));
-                ui.horizontal(|ui|{
+                ui.add_enabled_ui(self.original.is_none(),|ui|ui.horizontal(|ui|{
                     ui.selectable_value(&mut track.shape,None,"Default");
                     ui.selectable_value(&mut track.shape,Some(Shape::Ball),"Ball");
                     ui.selectable_value(&mut track.shape,Some(Shape::Brick),"Brick");
-                });
+                }));
                 let shape=track.shape.unwrap_or(self.design.shape);
                 let mut override_note=track.note_colour.is_some();
                 ui.horizontal(|ui|{
@@ -224,9 +326,11 @@ impl Workbench {
         }
         ui.label("Skin name");ui.text_edit_singleline(&mut self.name);
         ui.label("Output path / directory");ui.text_edit_singleline(&mut self.output);
-        if ui.button("Export custom .osk").clicked(){self.export(false);}
-        if ui.button("Export practice .osz").clicked(){self.export(true);}
-        ui.small("Only custom notes are exported. Game assets are not yet connected.");
+        let ready=self.export_loading.is_none()&&self.original_loading.is_none();
+        if ui.add_enabled(ready,egui::Button::new("Export note .osk")).clicked(){self.export(false);}
+        if ui.add_enabled(ready,egui::Button::new("Export practice .osz")).clicked(){self.export(true);}
+        if self.export_loading.is_some(){ui.spinner();}
+        ui.small("Original/custom note-only export. Gear, effects and game media are pending.");
     }
     fn input(&mut self,ctx:&egui::Context) {
         let Some((start,state))=&mut self.practice else{return};
@@ -247,10 +351,10 @@ impl Workbench {
     }
     fn preview(&mut self,ui:&mut egui::Ui) {
         ui.horizontal(|ui|{
-            ui.heading("Custom skin preview");
+            ui.heading(if self.original.is_some(){"Original note preview"}else{"Custom note preview"});
             if self.practice.is_some(){
                 if ui.button("Stop").clicked(){self.practice=None;}
-            }else if ui.button("Practice").clicked(){
+            }else if ui.add_enabled(self.textures.len()==self.keys&&self.original_loading.is_none(),egui::Button::new("Practice")).clicked(){
                 self.practice=Some((Instant::now(),PracticeState::new(practice::practice_chart(self.keys).expect("valid keys"))));
             }
         });
@@ -295,7 +399,7 @@ impl Workbench {
             for item in &state.notes{
                 if item.completion.is_some(){continue;}
                 let note=item.note;
-                let lane=lanes[note.lane];let tex=&self.textures[note.lane];
+                let lane=lanes[note.lane];let Some(tex)=self.textures.get(note.lane) else{continue};
                 let head=if item.pinned(){hit}else{map_y(state.chart.y_at(f64::from(note.start),state.time,405.0,self.speed))};
                 if let Some(end)=note.end{
                     let tail=map_y(state.chart.y_at(f64::from(end),state.time,405.0,self.speed));
@@ -326,7 +430,12 @@ impl Workbench {
             let skin=custom_skin(&[4,5,6,8],&self.design,false)?;
             write_skin(&skin,&parent.join("gui-custom.osk"),"GUI smoke","Respect2Mania")?;
             practice::write_practice_chart(&practice::practice_chart(5)?,&parent.join("gui-practice.osz"))?;
-            std::fs::write(&report,"pass: native window, three update frames, preview textures, custom OSK and practice OSZ\n")?;
+            if self.smoke_original{
+                let original=self.original.as_ref().ok_or("Original fixture not loaded")?;
+                let skin=original_note_skin(&original.source,&(1..=10).collect::<Vec<_>>(),&self.design,false,original.lr)?;
+                write_skin(&skin,&parent.join("gui-original.osk"),"Original GUI fixture","Respect2Mania")?;
+            }
+            std::fs::write(&report,if self.smoke_original{"pass: original prefab, native GUI preview textures, original OSK and synthetic practice OSZ\n"}else{"pass: native window, three update frames, preview textures, custom OSK and practice OSZ\n"})?;
             Ok(())
         })();
         if let Err(e)=result{eprintln!("GUI smoke failed: {e}");std::process::exit(1);}
@@ -339,10 +448,10 @@ fn label_key(label:&str)->Option<Key>{
 }
 impl eframe::App for Workbench{
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
-        self.poll_load(ctx);
+        self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);
         egui::TopBottomPanel::top("header").show(ctx,|ui|{
             ui.heading("Respect2Mania | Rust dev");
-            ui.small("Native development workbench — custom notes only; original game conversion pending.");
+            ui.small("Native development workbench — original/custom note export; full game conversion pending.");
         });
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{ui.label(&self.status);});
         egui::SidePanel::left("library").default_width(250.0).show(ctx,|ui|self.left(ui));
@@ -356,9 +465,10 @@ impl eframe::App for Workbench{
 fn main()->eframe::Result{
     let args:Vec<_>=std::env::args_os().skip(1).collect();
     if args.len()==1&&args[0]=="--version"{println!("Respect2Mania GUI v{} (Rust dev)",env!("CARGO_PKG_VERSION"));return Ok(());}
-    let smoke=if args.len()==2&&args[0]=="--smoke"{Some(PathBuf::from(&args[1]))}
-        else if args.is_empty(){None}else{eprintln!("Usage: respect2mania-gui [--smoke report.txt]");std::process::exit(2)};
+    let (smoke,fixture)=if args.len()==2&&args[0]=="--smoke"{(Some(PathBuf::from(&args[1])),None)}
+        else if args.len()==3&&args[0]=="--smoke-original"{(Some(PathBuf::from(&args[1])),Some(PathBuf::from(&args[2])))}
+        else if args.is_empty(){(None,None)}else{eprintln!("Usage: respect2mania-gui [--smoke report.txt | --smoke-original report.txt fixture.bundle]");std::process::exit(2)};
     let options=eframe::NativeOptions{renderer:eframe::Renderer::Glow,
         viewport:egui::ViewportBuilder::default().with_inner_size(Vec2::new(1120.0,760.0)).with_min_inner_size(Vec2::new(900.0,540.0)),..Default::default()};
-    eframe::run_native("Respect2Mania Rust dev",options,Box::new(move|cc|Ok(Box::new(Workbench::new(cc,smoke)))))
+    eframe::run_native("Respect2Mania Rust dev",options,Box::new(move|cc|Ok(Box::new(Workbench::new(cc,smoke,fixture)))))
 }

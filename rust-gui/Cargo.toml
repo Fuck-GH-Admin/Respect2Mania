@@ -6,6 +6,8 @@ publish = false
 
 [dependencies]
 respect2mania = { path = ".." }
+# Reuse the verified bounded asset adapter; no new parser or renderer.
+respect2mania-unity-probe = { path = "../experiments/unity-probe" }
 # Only native GL renderer and desktop window backends. No wgpu or webview.
 eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 

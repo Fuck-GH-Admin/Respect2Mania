@@ -198,3 +198,10 @@
 - Sprite 矩形提取支持 Texture2D、alpha texture、SpriteAtlas 映射、atlas tag 查找与 packed rotation；依据 UnityPy SpriteHelper 的底部坐标与最终垂直翻转约定。紧密网格/UV、无法识别的 render schema 不生成假图，明确失败并留待后续。
 - 新增 --note-export <本机游戏或 aa> <目录音符名> <输出>，可选 TPK、键数、缩放、上滚和 8K L/R。仅原版音符，非完整皮肤，不写游戏目录。
 - CI 生成自有的多 CAB Prefab + SteamNoteSource + SpriteRenderer + Texture2D fixture，并尝试真实生成 1K–10K OSK（合成，不包含游戏文件）。本轮尚无 CI 回执。真实游戏的 TypeTree/MonoBehaviour、SpriteAtlas 和客户端仍为待测，GUI 未接入原版导出。
+
+## R16 — 原版音符 GUI 集成
+
+- 将 R15 原版 note adapter 引入原生 glow 工作台。选中本机 catalog 音符后异步加载，仅按选择的源模式解析；支持显式选择本机 TPK 和 8B L/R；原版与自定义音符是独立状态。
+- 原版加载失败时保留当前活动素材，明确报告失败；不以自定义音符冒充原图。选择成功后原生 preview 纹理和 OSK writer 使用同一组原图、轨道配色和缩放；不在 GUI 主线程读取整个资源包或写 OSK。
+- GUI CI 加入 R15 非游戏 Prefab fixture 的窗口 smoke、纹理创建和实际 1K–10K 原版音符 OSK 输出；保持现有自定义测试。GUI 当前仅绘制原版音符基础帧，原版动画时序、Gear、其他组件和真实音视频待迁移。
+- R15 Linux 端到端测试通过（CI 48861753592）；Windows 当时未终态。R16 新构建和窗口测试未确认，最终完整包体积不可由此前 GUI 数据替代。

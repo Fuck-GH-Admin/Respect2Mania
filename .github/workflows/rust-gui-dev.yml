@@ -4,6 +4,7 @@ on:
     branches: [dev]
     paths:
       - 'rust-gui/**'
+      - 'experiments/unity-probe/**'
       - 'src/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -52,6 +53,11 @@ jobs:
           cat build/gui-audit/gui-smoke.txt
           test -s build/gui-audit/gui-custom.osk
           test -s build/gui-audit/gui-practice.osz
+          python experiments/unity-probe/make_fixture.py build/gui-fixtures
+          mkdir -p build/gui-audit/original
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 60s xvfb-run -a build/gui-target/release/respect2mania-gui --smoke-original build/gui-audit/original/gui-smoke.txt build/gui-fixtures/note-prefab.bundle
+          cat build/gui-audit/original/gui-smoke.txt
+          test -s build/gui-audit/original/gui-original.osk
       - name: Preserve audit
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
