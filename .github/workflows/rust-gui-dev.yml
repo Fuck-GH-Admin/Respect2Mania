@@ -1,0 +1,61 @@
+name: Rust native GUI development
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'rust-gui/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/rust-gui-dev.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install GUI build/test requirements
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri xvfb xauth
+      - name: Build glow-only workbench and audit
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          mkdir -p build/gui-audit
+          if [[ ! -f rust-gui/Cargo.lock ]]; then cargo +1.99.0 generate-lockfile --manifest-path rust-gui/Cargo.toml; fi
+          cp rust-gui/Cargo.lock build/gui-audit/Cargo.lock
+          cargo +1.99.0 tree --manifest-path rust-gui/Cargo.toml --locked -e features > build/gui-audit/features.txt
+          cargo +1.99.0 build --manifest-path rust-gui/Cargo.toml --locked --release --target-dir build/gui-target
+          binary=build/gui-target/release/respect2mania-gui
+          if [[ "$RUNNER_OS" == Windows ]]; then binary="$binary.exe"; fi
+          "$binary" --version
+          wc -c "$binary" | tee build/gui-audit/binary-size.txt
+          echo 'GUI dev binary only; not final application distribution.' >> build/gui-audit/binary-size.txt
+      - name: Linux native window smoke
+        if: runner.os == 'Linux'
+        run: |
+          ldd build/gui-target/release/respect2mania-gui | tee build/gui-audit/shared-libraries.txt
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 60s xvfb-run -a build/gui-target/release/respect2mania-gui --smoke build/gui-audit/gui-smoke.txt
+          cat build/gui-audit/gui-smoke.txt
+          test -s build/gui-audit/gui-custom.osk
+          test -s build/gui-audit/gui-practice.osz
+      - name: Preserve audit
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rust-gui-audit-${{ matrix.os }}
+          path: build/gui-audit/
+          if-no-files-found: ignore

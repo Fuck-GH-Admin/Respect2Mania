@@ -1,0 +1,16 @@
+[package]
+name = "respect2mania-gui"
+version = "0.1.11"
+edition = "2021"
+publish = false
+
+[dependencies]
+respect2mania = { path = ".." }
+# Only native GL renderer and desktop window backends. No wgpu or webview.
+eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

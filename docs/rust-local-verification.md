@@ -10,7 +10,7 @@
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 实现未完成；真实游戏的脚本、跨包引用、BC7/ASTC、RGBA、sprite 裁切与翻转全部需对照 |
 | LOCAL-05 | 视频和音频 | Linux 最小 FFmpeg 合成样本已通过；真实 BGA/失败视频及音效、seek、时间同步和 Windows 端待测 |
 | LOCAL-06 | OSK 与客户端兼容 | 自定义 OSK/练习 OSZ 已能生成；完整游戏素材导出未完成；85 套音符、1K–10K、动画、长键、颜色、血条、上下滚与 osu!stable/lazer 实际游玩待验收 |
-| LOCAL-07 | GUI 和性能 | 实现未完成；中文字体/输入、原版/OSK 实时预览、交互、硬件后端与内存/帧率待测 |
+| LOCAL-07 | GUI 和性能 | R10 原生工作台候选已提交；中文字体/输入、原版/OSK 实时预览、交互、硬件后端与内存/帧率待测 |
 | LOCAL-08 | 最终发行 | 实现未完成；完整 EXE/AppImage、干净系统离线运行、总包 <= 10,000,000 字节、许可证与依赖清单 |
 
 不得用上述表格中的“待测”作为停止实现其他独立模块的理由。记录每次实际测试的版本、命令、平台、结果和证据链接，敏感路径按需脱敏。
@@ -18,3 +18,5 @@
 ## 可立即在本机使用的开发命令
 
 无需实际游戏素材即可运行：`cargo run --release --locked -- --custom-demo custom.osk --note-scale 70` 和 `cargo run --release --locked -- --practice-demo 5 practice.osz`。在 osu! 导入两个合成样包，检查布局、长键与变速。此项是本机验收入口，不要求现在执行。
+
+R10 GUI：`cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`（在其依赖解析/构建通过后使用）。先验证窗口、键盘、中文路径/字体、Wayland/X11 与 Windows；仅自定义音符和目录浏览，不是完整游戏转换器。

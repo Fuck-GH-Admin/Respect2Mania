@@ -121,6 +121,14 @@
 - 将已通过 CI 的 SerializedFileParser 接入原生 UnityFS 有界读取器的独立实验：读取指定 SerializedFile 条目而非完整解压整个包；限制单个序列化文件 256 MiB，检查目录标志、对象 ID、对象数据长度，支持按 path ID 查验合成 TextAsset 的精确字节内容。提供 --bundle-entry <bundle> <entry> 与 --expect-fixture 模式。仍未将它加入主程序发行依赖。
 - 本机 --bundle-entry 可用于确认 CAB 数据及读取；真实 Unity 类型树、剥离类型、PPtr、Sprite 和流式纹理解析仍未完成。CI 需确认 R09 实现；不把候选试验宣称为完整转换后端。
 
+## R10 — 原生 GUI 可运行工作台（第一阶段）
+
+- 新建 rust-gui 独立 Cargo 工程，复用主工程的 Steam、catalog、NoteDesign、OSK、PracticeState 等真实 Rust 模块。采用 eframe 0.31.1，关闭默认 features，只启用 glow、default_fonts、x11、wayland；不启用 wgpu、WebView、Qt、持久化或额外文件对话框框架。单独解析依赖并称重，待验证后并入正式发行路径。
+- 实现可交互的安装目录自动定位/手动输入、后台皮肤目录读取、五类素材清单与搜索、自定义音符球/砖形状、两种默认配色、逐列独立形状/颜色/轨道色、50–100% 大小、上滚、1K–10K 多选导出、输出路径与名称。原版清单仅供浏览，未接入素材转换，界面明确提示。
+- 实现实际 RGBA 纹理绘制、预览场地、按键测试、短键/长键、变速试玩、连击/血量/判定显示、练习 OSZ 输出；音频设备播放尚未集成。输入焦点丢失或编辑文本时停止试玩以防止卡键。生成的 OSK 使用主工程真实写入器。
+- GUI CI 独立双平台构建和依赖树/大小审计；Linux 使用 Xvfb/Mesa 执行窗口级 smoke，实际生成自定义 OSK/练习 OSZ，渲染多个帧后自动关闭。Windows 仅构建，真实桌面渲染/中文输入需本机验收。仅上传合成样包/审计，不发布正式版本。
+- 暂未复刻 Python GUI 全部控件/中文视觉、文件选择对话框、原版 DJMAX 动画预览、媒体和实际游戏素材导出。R10 构建、窗口测试和体积均待 CI 回执；GUI 候选与根项目的锁文件隔离。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam/Addressables/UnityFS 读取、独立音符 OSK 写入和试玩逻辑；尚未完成 Unity 对象/纹理提取、完整游戏皮肤导出、GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。

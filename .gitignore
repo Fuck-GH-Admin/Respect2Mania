@@ -15,3 +15,5 @@ test-results/
 *.key
 /target/
 /experiments/unity-probe/target/
+/rust-gui/target/
+/experiments/texture-probe/target/
