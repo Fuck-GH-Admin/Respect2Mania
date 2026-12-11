@@ -1,0 +1,57 @@
+name: UnityRS minimal dependency probe
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'experiments/unity-probe/**'
+      - '.github/workflows/unity-minimal-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare isolated toolchain
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup run 1.99.0 rustc --version
+      - name: Resolve features and audit dependency APIs
+        run: |
+          mkdir -p build/unity-probe-audit
+          cargo +1.99.0 metadata --manifest-path experiments/unity-probe/Cargo.toml --format-version 1 > build/unity-probe-audit/metadata.json
+          cargo +1.99.0 tree --manifest-path experiments/unity-probe/Cargo.toml --locked -e features > build/unity-probe-audit/features.txt
+          python experiments/unity-probe/audit_api.py build/unity-probe-audit/metadata.json | tee build/unity-probe-audit/api.txt
+          cp experiments/unity-probe/Cargo.lock build/unity-probe-audit/Cargo.lock
+      - name: Compile isolated object probe
+        run: cargo +1.99.0 build --manifest-path experiments/unity-probe/Cargo.toml --locked --release --target-dir build/unity-probe-target
+      - name: Synthetic object enumeration and size
+        run: |
+          python experiments/unity-probe/make_fixture.py build/unity-probe-fixtures
+          binary=build/unity-probe-target/release/respect2mania-unity-probe
+          if [[ "$RUNNER_OS" == Windows ]]; then binary="$binary.exe"; fi
+          "$binary" --version
+          "$binary" --expect-fixture build/unity-probe-fixtures/fixture.assets build/unity-probe-fixtures/fixture.bundle | tee build/unity-probe-audit/object-test.txt
+          wc -c "$binary" | tee build/unity-probe-audit/object-binary-size.txt
+          echo 'Object enumeration only; not a texture backend or complete app measurement.' >> build/unity-probe-audit/object-binary-size.txt
+      - name: Preserve audit evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: unity-probe-${{ matrix.os }}
+          path: build/unity-probe-audit/
+          if-no-files-found: ignore

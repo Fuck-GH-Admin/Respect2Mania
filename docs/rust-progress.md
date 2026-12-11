@@ -79,6 +79,20 @@
 - 本机待测：长键/变速/键位实机行为、曲线与原版 prefab 对照、osu! 实机导入。真实 Unity 对象解析及 GUI/音频设备/生产视频仍未完成。
 - R06 CI 待回执。
 
+## R06 实测回执（Linux）
+
+- CI 48848693306 Linux 19 项合成测试通过，开发 ELF 817,648 B，实际 --custom-demo 与 --practice-demo 成功生成 OSK/OSZ；Windows 最终回执待补。
+- R05 Windows 14 项通过，开发 EXE 563,200 B。证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48847704750
+- R06 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48848693306 。仍非完整发行体积或实机验证。
+
+## R07 — Unity 对象解析库独立评估
+
+- 新建 experiments/unity-probe 独立 Cargo manifest，候选 unityrs 1.0.0 关闭默认 features，仅启用 texture；不将它加入主程序的 Cargo.lock 或已验证依赖图。它宣称兼容 UnityPy 1.25.2 并提供对象、TypeTree/TPK、纹理解码 API；与现有 UnityPy 1.25.4 的差异必须实际验证。
+- 按上游文档使用独立 Rust 1.99.0 工具链；根项目仍使用已通过的 1.85.1。CI 打印解析后的依赖/feature/许可清单、准确 API 摘要，构建候选对象扫描器并以自行生成的 Unity SerializedFile v17 / UnityFS v7 测试资源验证对象 metadata。探针仅用于评估，不作为发行应用。
+- 当前探针只调用对象枚举，未实际调用纹理解码；不得将其二进制大小视为纹理后端完整体积。后续应验证 RGBA32/BC7/ASTC、嵌入和剥离 TypeTree、外部 CAB 引用、MonoBehaviour、Sprite、流式资源和 TPK，再决定是否接入及如何裁剪格式。
+- UnityRS 版本/API/工具链与构建仍待 CI 回执；若不可用，重新评估成熟备选而不是默认自行实现全量解析器。
+- 本机游戏资源不需要上传；CI synthetic fixture 与真实游戏验证严格区分。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam/Addressables/UnityFS 读取、独立音符 OSK 写入和试玩逻辑；尚未完成 Unity 对象/纹理提取、完整游戏皮肤导出、GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。
