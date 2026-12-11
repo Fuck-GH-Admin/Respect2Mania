@@ -36,6 +36,21 @@
 - Rust CI 额外保存并打印实际生成的 Cargo.lock，供后续提交锁文件；本次尚未取得锁文件，未冒充已锁定全部传递版本。
 - R03 验证状态：FFmpeg 探针、差分工具尚未在实际 CI/本机游戏中运行，需按回执补记；当前不是生产媒体实现。Windows FFmpeg 构建及 LGPL 正式分发/重新链接安排尚待验证，完整包目标仍未验收。
 
+## R03 实测回执
+
+- FFmpeg Linux probe CI 48845171106 成功；仅 H.264/VP8 decoder、MOV/Matroska demuxer，合成 MP4/WebM 的解码、seek 与 RGBA 转换均通过，strip 后复测通过。
+- libavcodec 1,158,736 B；libswscale 842,536 B；libavutil 699,232 B；libavformat 442,824 B；合计 3,143,328 B。包含动态库版本链接的 tar.xz 压缩流为 924,936 B。不是最终 AppImage/EXE 的大小，也没有计入许可材料或应用本身。
+- FFmpeg 构建显示 LGPL 2.1 or later；实际分发义务、Windows 构建和真实 DJMAX 视频仍待验证。证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48845171106
+- R03 Rust CI 48845170874 双平台成功。8 项合成测试/平台，尚无实际游戏资源验收。
+
+## R04 — UnityFS 随机读取
+
+- 从 Python bundle.py 迁移 UnityFS 7/8 文件头、块目录、尾置目录、16 字节对齐、按需块解压、跨块随机读、内部文件范围及 Seek/Read 视图。限定与基准一致的无压缩和 LZ4/LZ4HC；不凭空假设游戏需要 LZMA。
+- 使用 lz4_flex 0.11.6，关闭默认 features，仅启用 std、safe-decode；不引入 LZ4 frame、hash 或其他压缩格式。该版本包含 0.11 系列的 2026-0041 解码安全修复。保留安全检查，分块缓存最多 32 块且总上限 64 MiB。
+- 提供 --bundle-info <文件> 只读目录探测，不解出到磁盘；含合成双块、对齐、尾置目录、LZ4、损坏数据和越界检查测试。还未解析 SerializedFile/TPK 或纹理对象。
+- 维护本机验收清单 docs/rust-local-verification.md。开发、合成测试和 CI 不等待本机游戏，真实数据兼容性单独标注。
+- 验证：R04 CI 待回执，Cargo.lock 需在新增依赖解析后取实际生成的版本并提交。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam 发现及 Addressables 目录枚举功能，未实现 Unity 资源提取、OSK 导出、完整 GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。

@@ -7,6 +7,8 @@ license = "MIT"
 description = "DJMAX RESPECT V to osu!mania skin converter (Rust rewrite)"
 
 [dependencies]
+# UnityFS raw LZ4 blocks only; keep the checked safe decoder.
+lz4_flex = { version = "=0.11.6", default-features = false, features = ["std", "safe-decode"] }
 
 [target.'cfg(windows)'.dependencies]
 # Read Steam install paths from the native registry. No serialization features.

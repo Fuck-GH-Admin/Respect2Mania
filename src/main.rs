@@ -1,3 +1,4 @@
+use respect2mania::bundle::Archive;
 use respect2mania::catalog::{load_catalog, CATEGORIES, CUSTOM_NOTE};
 use respect2mania::steam::{find_installation, manual_installation, Installation};
 use std::ffi::OsString;
@@ -22,6 +23,15 @@ fn run() -> Result<(), String> {
             if args.next().is_some() { return Err("用法: respect2mania --locate [目录]".into()); }
             println!("{}", installation(path)?.aa.display());
         }
+        Some("--bundle-info") => {
+            let path = args.next().ok_or("--bundle-info 需要文件路径。")?;
+            if args.next().is_some() { return Err("用法: respect2mania --bundle-info <文件>".into()); }
+            let archive = Archive::open(Path::new(&path)).map_err(|err| err.to_string())?;
+            println!("UnityFS {} | {} bytes", archive.version, archive.len());
+            for entry in archive.entries() {
+                println!("{}\t{}\t{}\t{}", entry.offset, entry.size, entry.flags, entry.name);
+            }
+        }
         Some("--list") => {
             let path = match args.next() {
                 None => None,
@@ -41,7 +51,7 @@ fn run() -> Result<(), String> {
             eprintln!("Rust 开发版本：音效、预览与 OSK 导出尚未迁移。");
         }
         None | Some("--help") => {
-            println!("Respect2Mania Rust 开发版本\n--version\n--locate [游戏、aa 或 Steam 目录]\n--list [--game <目录>]\n当前仅提供资源定位及皮肤目录枚举；音效、预览和 OSK 导出尚未迁移。");
+            println!("Respect2Mania Rust 开发版本\n--version\n--locate [游戏、aa 或 Steam 目录]\n--list [--game <目录>]\n--bundle-info <文件>\n当前仅提供资源定位及皮肤目录枚举；音效、预览和 OSK 导出尚未迁移。");
         }
         _ => return Err("未知或无效参数；请使用 --help。".into()),
     }
