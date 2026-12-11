@@ -42,6 +42,12 @@ def run_smoke(report):
                          (6000, 3, 28, 1), BuildTarget.StandaloneWindows64)
         if sprite.getpixel((0, 0)) != (180, 100, 45, 255) or compressed.size != (4, 4):
             raise RuntimeError("Unity texture decoding produced unexpected data")
+        astc_format = TextureFormat.ASTC_RGB_4x4
+        astc_block = Texture2DConverter.compress_astc(sprite.tobytes(), 4, 4, astc_format)
+        astc = Texture2DConverter.parse_image_data(astc_block, 4, 4, astc_format,
+                   (6000, 3, 28, 1), BuildTarget.StandaloneWindows64)
+        if astc.size != sprite.size:
+            raise RuntimeError("The portable ASTC decoder could not read an ASTC texture")
         lane = Lane(sprite, sprite, sprite, sprite)
         skin = Skin(notes={4: [lane]*4}, combo_digits=dict.fromkeys("0123456789", sprite))
         populate(skin, (4,))
@@ -68,7 +74,7 @@ def run_smoke(report):
                 raise RuntimeError("The skin archive is missing osu! combo configuration")
         stage.close()
         report.write_text(json.dumps({"result": "pass", "version": VERSION, "platform": app.platformName(),
-                                      "checks": ["Unity type database", "Unity sprite and BC7 loading",
+                                      "checks": ["Unity type database", "Unity sprite, BC7 and ASTC loading",
                                                  "audio decoder", "WebM/VP8 decoder", "MP4/H.264 decoder",
                                                  "Qt preview", "OSK writer", "osu! combo font"]}),
                           encoding="utf-8")

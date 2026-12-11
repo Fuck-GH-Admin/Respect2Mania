@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 from catalog import CATEGORIES, load_catalog
-from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, Converter, write_skin
+from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, SOURCE_MODES, Converter, write_skin
 from project import VERSION
 from sounds import SOUND_CATEGORIES, load_sounds
 from steam import manual_installation, steam_installation
@@ -22,7 +22,7 @@ def main():
     actions.add_argument("--output", type=Path, help="Export directly to an .osk file")
     actions.add_argument("--self-test", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--name", default=DEFAULT_NAME, help="Displayed name of the exported skin")
-    parser.add_argument("--modes", nargs="+", type=int, choices=MODES, default=MODES)
+    parser.add_argument("--modes", nargs="+", type=int, choices=MODES, default=SOURCE_MODES)
     for category, default in DEFAULTS.items():
         parser.add_argument(f"--{category}", default=default, help=f"Component name or 'none' (default: {default})")
     for category, label in SOUND_CATEGORIES.items():
@@ -31,6 +31,10 @@ def main():
         parser.add_argument(f"--{slot}", default=FOLLOW_GEAR, help="Gear name, 'none', or 'follow'")
     parser.add_argument("--animate-sides", action="store_true", help="Play the side decoration loops")
     parser.add_argument("--upscroll", action="store_true", help="Export upscroll placement and enable upscroll in osu!stable")
+    parser.add_argument("--no-hit-explosions", action="store_true", help="Hide short and long note hit lighting")
+    parser.add_argument("--no-stage-lights", action="store_true", help="Hide lane lighting when keys are pressed")
+    parser.add_argument("--legacy-health", action="store_true", help="Use the traditional health HUD for osu!stable")
+    parser.add_argument("--djmax-8k-lr", action="store_true", help="Use DJMAX 8B L/R artwork on the outer 8K columns")
     args = parser.parse_args()
 
     try:
@@ -73,7 +77,9 @@ def main():
                         raise ValueError(f"找不到{SOUND_CATEGORIES[category]} {name}。")
                     presets.append(preset)
             skin = converter.prepare(selection, args.modes, lambda message: print(message, file=sys.stderr),
-                                     animate_sides=args.animate_sides, upscroll=args.upscroll)
+                                     animate_sides=args.animate_sides, upscroll=args.upscroll,
+                                     hit_explosions=not args.no_hit_explosions, stage_lights=not args.no_stage_lights,
+                                     djmax_8k_lr=args.djmax_8k_lr, native_health=not args.legacy_health)
             print(write_skin(skin, args.output, args.name, sound_presets=presets))
             for warning in skin.warnings:
                 print(warning, file=sys.stderr)

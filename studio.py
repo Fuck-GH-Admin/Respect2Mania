@@ -5,11 +5,11 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 
 from miniaudio import MiniaudioError
-from PySide6.QtCore import QEvent, QRectF, QSignalBlocker, QSize, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, QSettings, QSignalBlocker, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
-    QHBoxLayout, QLabel,
+    QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSizePolicy,
     QSpinBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
 )
@@ -17,9 +17,10 @@ from PySide6.QtWidgets import (
 from app import DEFAULT_NAME
 from catalog import CATEGORIES
 from combo import COMBO_POSITION_RANGE
-from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, Converter, Skin, write_skin
+from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, SOURCE_MODES, Converter, Skin, write_skin
 from fever import FEVER_POSITION_RANGE
 from mania_preview import SPEED_RANGE, SPEED_STEP, TITLE as PRACTICE_TITLE, practice_chart, scroll_time, write_practice_chart
+from onboarding import GuideStep, Onboarding
 from project import ISSUES_URL, REPOSITORY_URL, VERSION
 from sounds import SOUND_CATEGORIES, SoundPlayer, load_sounds
 from source_preview import JUDGEMENT_POSITION_RANGE, SIDE_NOTE_GREEN, WHITE, SourcePresentation
@@ -46,55 +47,63 @@ HUD_CONTROLS = {
 }
 
 STYLE = """
-QMainWindow, QDialog { background: #0e121b; }
-QWidget { color: #d9e4f6; font-size: 13px; }
-QLabel#title { font-size: 29px; font-weight: 700; color: #f4f8ff; }
-QLabel#subtle { color: #93a3bd; }
-QLabel#section { font-size: 16px; font-weight: 650; color: #eff5ff; }
-QLabel#caption { color: #91a0ba; font-size: 12px; }
-QLabel#chosen { color: #def4f1; font-weight: 600; }
-QLabel#sourcePath { color: #a4b3cd; font-size: 12px; }
-QLabel#sourceState { color: #7eedcc; font-weight: 650; }
-QLabel#sourceState[connected=false] { color: #ffcb8b; }
-QFrame#card { background: #151c2a; border: 1px solid #28334a; border-radius: 14px; }
-QFrame#connection { background: #131c28; border: 1px solid #26364a; border-radius: 11px; }
-QFrame#line { background: #28334a; min-height: 1px; max-height: 1px; }
+QMainWindow, QDialog { background: #141218; }
+QWidget { color: #e8e0e9; font-size: 13px; }
+QLabel#title { font-size: 29px; font-weight: 700; color: #f1eaf2; }
+QLabel#subtle { color: #cfc3d4; }
+QLabel#section { font-size: 16px; font-weight: 650; color: #eee5f0; }
+QLabel#caption { color: #cbbdd1; font-size: 12px; }
+QLabel#chosen { color: #f0dbff; font-weight: 600; }
+QLabel#sourcePath { color: #cfc3d4; font-size: 12px; }
+QLabel#sourceState { color: #d4bbff; font-weight: 650; }
+QLabel#sourceState[connected=false] { color: #ffc797; }
+QFrame#card { background: #211e26; border: 1px solid #403847; border-radius: 20px; }
+QFrame#connection { background: #26222c; border: 1px solid #473c53; border-radius: 16px; }
+QFrame#line { background: #403847; min-height: 1px; max-height: 1px; }
 QPushButton {
-    background: #222e43; color: #dce7f9; border: 1px solid #33445e;
-    padding: 7px 12px; border-radius: 7px; font-weight: 600; min-height: 16px;
+    background: #312a3b; color: #efe3f8; border: 1px solid #54485e;
+    padding: 7px 13px; border-radius: 16px; font-weight: 600; min-height: 16px;
 }
-QPushButton:hover { background: #2b3c55; border-color: #5a7393; }
-QPushButton:focus { border-color: #7eedcc; }
-QPushButton:disabled { background: #1a2231; border-color: #28364b; color: #75839c; }
-QPushButton#compact { padding: 5px 8px; font-size: 12px; }
-QPushButton:checked { color: #8df6d4; background: #243c3f; border-color: #4d847c; }
+QPushButton:hover { background: #433751; border-color: #88769a; }
+QPushButton:focus { border-color: #d4bbff; }
+QPushButton:disabled { background: #27232d; border-color: #28364b; color: #aaa0af; }
+QPushButton#compact { border-radius: 10px; padding: 5px 8px; font-size: 12px; }
+QPushButton:checked { color: #f0dcff; background: #4e3b67; border-color: #9674c2; }
 QPushButton#export {
-    background: #7eedcc; color: #101e27; border: 1px solid #91f6d9;
+    background: #d4bbff; color: #38205b; border: 1px solid #d4bbff;
     font-size: 14px; padding: 11px 12px;
 }
-QPushButton#export:hover { background: #a7f8df; }
-QPushButton#export:disabled { background: #284049; color: #a0b4bc; border-color: #38585f; }
+QPushButton#export:hover { background: #e7d0ff; }
+QPushButton#export:disabled { background: #392d48; color: #b8a9c4; border-color: #38585f; }
 QLineEdit {
-    background: #101724; color: #edf5ff; border: 1px solid #34435e;
-    border-radius: 7px; padding: 9px; selection-background-color: #426065;
+    background: #1a171f; color: #f0e5f4; border: 1px solid #5a4e64;
+    border-radius: 7px; padding: 9px; selection-background-color: #634b7c;
 }
-QLineEdit:focus { border-color: #76d7c3; }
+QLineEdit:focus { border-color: #d4bbff; }
 QComboBox, QAbstractSpinBox {
-    background: #101724; border: 1px solid #34435e; border-radius: 7px; padding: 5px 8px;
+    background: #1a171f; border: 1px solid #5a4e64; border-radius: 7px; padding: 5px 8px;
     min-height: 18px;
 }
 QFrame[compactControls=true] QComboBox, QFrame[compactControls=true] QAbstractSpinBox { padding: 3px 8px; }
 QComboBox#hudOption, QAbstractSpinBox#hudOption { padding: 3px 5px; }
-QComboBox:hover, QComboBox:focus, QAbstractSpinBox:focus { border-color: #76d7c3; }
-QComboBox QAbstractItemView { background: #151c2a; color: #edf5ff; selection-background-color: #253d42; }
-QListWidget { background: #101724; border: 1px solid #28344b; border-radius: 8px; outline: 0; padding: 3px; }
+QComboBox:hover, QComboBox:focus, QAbstractSpinBox:focus { border-color: #d4bbff; }
+QComboBox QAbstractItemView { background: #211e26; color: #f0e5f4; selection-background-color: #4e3b67; }
+QListWidget { background: #1a171f; border: 1px solid #4c3f57; border-radius: 8px; outline: 0; padding: 3px; }
 QListWidget::item { padding: 8px 11px; border: 1px solid transparent; border-radius: 6px; }
-QListWidget::item:hover { background: #1e2a3d; }
-QListWidget::item:selected { background: #253d42; border-color: #447c75; color: #a3f7de; }
+QListWidget::item:hover { background: #30273c; }
+QListWidget::item:selected { background: #4e3b67; border-color: #447c75; color: #f1e1ff; }
 QScrollBar:vertical { background: transparent; width: 9px; margin: 3px 2px 3px 0; }
-QScrollBar::handle:vertical { background: #405573; min-height: 24px; border-radius: 3px; }
+QScrollBar::handle:vertical { background: #665471; min-height: 24px; border-radius: 3px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+QPushButton#textButton { background: transparent; color: #d4bbff; border-color: transparent; }
+QPushButton#textButton:hover { background: #342b40; }
+QPushButton#textButton:focus { border-color: #d4bbff; }
+QFrame#guideCard { background: #302937; border: 1px solid #74657d; border-radius: 20px; }
+QPushButton#guideNext { background: #d4bbff; color: #38205b; border-color: #d4bbff; }
+QPushButton#guideNext:hover { background: #e7d0ff; }
+QPushButton#guideNext:focus { border-color: #fff1ff; }
 """
 
 
@@ -175,6 +184,7 @@ class Studio(QMainWindow):
         self.skin = self.combo = self.source_scene = None
         self.skin_options = None
         self.preview_pending = False
+        self.demo_resources_requested = False
 
         self.scheduled = QTimer(self)
         self.scheduled.setSingleShot(True)
@@ -184,9 +194,11 @@ class Studio(QMainWindow):
         self.poller.timeout.connect(self.poll)
         self.stage = PreviewStage()
         self.stage.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.settings = QSettings("Respect2Mania", "Respect2Mania")
         self.make_window()
         self.update_controls()
         QTimer.singleShot(0, lambda: self.locate(path))
+        QTimer.singleShot(0, self.show_first_run_guide)
 
     def make_window(self):
         main = QWidget()
@@ -202,10 +214,14 @@ class Studio(QMainWindow):
         heading.addWidget(label("预览本地皮肤，导出 osu!mania", "subtle"))
         top.addLayout(heading)
         top.addStretch()
+        self.guide_button = QPushButton("使用引导")
+        self.guide_button.setObjectName("textButton")
+        self.guide_button.clicked.connect(self.open_guide)
         self.scan = QPushButton("自动定位")
         self.scan.clicked.connect(lambda: self.locate())
         self.browse = QPushButton("选择目录…")
         self.browse.clicked.connect(self.pick_directory)
+        top.addWidget(self.guide_button)
         top.addWidget(self.scan)
         top.addWidget(self.browse)
         layout.addLayout(top)
@@ -226,9 +242,9 @@ class Studio(QMainWindow):
 
         workspace = QHBoxLayout()
         workspace.setSpacing(13)
-        left = self.make_library()
+        self.library_panel = self.make_library()
         right = self.make_export()
-        workspace.addWidget(left)
+        workspace.addWidget(self.library_panel)
         workspace.addWidget(self.make_preview(), 1)
         workspace.addWidget(right)
         layout.addLayout(workspace, 1)
@@ -241,8 +257,9 @@ class Studio(QMainWindow):
         version.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         footer.addWidget(version)
         links = QLabel(
-            f'<a style="color:#9cc2ef" href="{REPOSITORY_URL}">GitHub</a>&nbsp; · &nbsp;'
-            f'<a style="color:#9cc2ef" href="{ISSUES_URL}">反馈问题</a>'
+            f'<a style="color:#d4bbff" href="{REPOSITORY_URL}#readme">说明书</a>&nbsp; · &nbsp;'
+            f'<a style="color:#d4bbff" href="{REPOSITORY_URL}">GitHub</a>&nbsp; · &nbsp;'
+            f'<a style="color:#d4bbff" href="{ISSUES_URL}">反馈问题</a>'
         )
         links.setObjectName("caption")
         links.setTextFormat(Qt.TextFormat.RichText)
@@ -333,12 +350,16 @@ class Studio(QMainWindow):
         self.library.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.library.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.library.currentItemChanged.connect(self.select_item)
+        self.library.verticalScrollBar().valueChanged.connect(self.load_thumbnails)
+        self.library.viewport().installEventFilter(self)
         column.addWidget(self.library, 1)
         self.library_count = label("", "caption")
         column.addWidget(self.library_count)
         return panel
 
     def eventFilter(self, watched, event):
+        if hasattr(self, "library") and watched is self.library.viewport() and event.type() == QEvent.Type.Resize:
+            QTimer.singleShot(0, self.load_thumbnails)
         if (event.type() == QEvent.Type.KeyPress and event.modifiers() == Qt.KeyboardModifier.NoModifier
                 and watched in self.tabs.values()):
             rows = tuple(key for key in self.tabs if key != "coolbomb" or self.unbind_note_effect.isChecked())
@@ -425,15 +446,23 @@ class Studio(QMainWindow):
         modes = QHBoxLayout()
         self.preview_buttons = {}
         self.preview_modes = QButtonGroup(self)
-        for mode in MODES:
+        for mode in SOURCE_MODES:
             button = QPushButton(f"{mode}B")
             button.setObjectName("compact")
             button.setCheckable(True)
             button.toggled.connect(lambda checked, value=mode: self.set_preview_mode(value) if checked else None)
             modes.addWidget(button)
-            self.preview_modes.addButton(button)
+            self.preview_modes.addButton(button, mode)
             self.preview_buttons[mode] = button
         self.preview_buttons[4].setChecked(True)
+        self.osk_mode = QComboBox()
+        self.osk_mode.setAccessibleName("osu!mania 预览键数")
+        for mode in MODES:
+            self.osk_mode.addItem(f"{mode}K", mode)
+        self.osk_mode.setCurrentIndex(self.osk_mode.findData(4))
+        self.osk_mode.currentIndexChanged.connect(lambda _: self.set_preview_mode(self.preview_mode()))
+        self.osk_mode.hide()
+        modes.addWidget(self.osk_mode)
         self.scroll_speed = QDoubleSpinBox()
         self.scroll_speed.setDecimals(1)
         self.scroll_speed.setRange(1.0,9.0)
@@ -689,24 +718,46 @@ class Studio(QMainWindow):
         self.animate_sides.setToolTip("把所选侧饰的循环帧合成到舞台动画，使用 OSK 预览所选的滚动方向。")
         self.animate_sides.toggled.connect(lambda _: self.target_view.isChecked() and self.queue_preview())
         column.addWidget(self.animate_sides)
+        lighting = QHBoxLayout()
+        self.hit_explosions = QCheckBox("击中爆光")
+        self.hit_explosions.setToolTip("在 OSK 中保留短键、长键击中的 Coolbomb 光效。")
+        self.stage_lights = QCheckBox("轨道键光")
+        self.stage_lights.setToolTip("在 OSK 中保留按住按键时亮起的轨道光束。")
+        for check in (self.hit_explosions, self.stage_lights):
+            check.setChecked(True)
+            check.toggled.connect(lambda _: self.target_view.isChecked() and self.queue_preview())
+            lighting.addWidget(check)
+        self.native_health = QCheckBox("Gear 原位血条（lazer）")
+        self.native_health.setToolTip("把实时血量放进 Gear 自带的血槽。给 osu!stable 导出时可关闭。")
+        self.native_health.setChecked(True)
+        self.native_health.toggled.connect(lambda _: self.target_view.isChecked() and self.queue_preview())
+        column.addLayout(lighting)
+        column.addWidget(self.native_health)
         column.addWidget(line())
         column.addWidget(label("皮肤名称", "caption"))
         self.skin_name = QLineEdit(DEFAULT_NAME)
         self.skin_name.setMaxLength(90)
         column.addWidget(self.skin_name)
         column.addWidget(label("导出键数", "caption"))
-        mode_row = QHBoxLayout()
+        self.export_key_choices = QWidget()
+        mode_row = QGridLayout(self.export_key_choices)
+        mode_row.setContentsMargins(0, 0, 0, 0)
         mode_row.setSpacing(5)
         self.export_modes = {}
-        for mode in MODES:
+        for index, mode in enumerate(MODES):
             button = QPushButton(f"{mode}K")
             button.setObjectName("compact")
             button.setCheckable(True)
-            button.setChecked(True)
+            button.setChecked(mode in SOURCE_MODES)
             button.toggled.connect(self.update_controls)
-            mode_row.addWidget(button)
+            mode_row.addWidget(button, index // 5, index % 5)
             self.export_modes[mode] = button
-        column.addLayout(mode_row)
+        column.addWidget(self.export_key_choices)
+        self.djmax_8k_lr = QCheckBox("8K 使用 DJMAX L／R 素材")
+        self.djmax_8k_lr.setToolTip("将 DJMAX 8B 的 L／R 贴图用于 8K 最外两列。八条轨道仍等宽。")
+        self.djmax_8k_lr.toggled.connect(
+            lambda _: self.target_view.isChecked() and self.preview_mode() == 8 and self.queue_preview())
+        column.addWidget(self.djmax_8k_lr)
         column.addWidget(self.make_background_controls())
         column.addStretch()
         self.export = QPushButton("导出 .osk…")
@@ -717,6 +768,31 @@ class Studio(QMainWindow):
         self.save_shortcut = QShortcut(QKeySequence.StandardKey.Save, self)
         self.save_shortcut.activated.connect(lambda: self.save() if self.export.isEnabled() else None)
         return panel
+
+    def show_first_run_guide(self):
+        if not self.settings.value("onboarding/seen", False, type=bool):
+            self.open_guide()
+
+    def open_guide(self):
+        if not hasattr(self, "guide"):
+            steps = (
+                GuideStep("找到 DJMAX", "工作台会从 Steam 自动找到游戏。如果找不到，点「选择目录」指定游戏所在位置。",
+                          (self.scan, self.browse)),
+                GuideStep("选一套皮肤", "点左边的「音符」或「Gear」，再从下方列表选择想用的素材。", (self.library_panel,)),
+                GuideStep("查看 osu!mania 外观", "点这里在 DJMAX 原版和 OSK 预览之间切换。OSK 预览显示导入后的布局。",
+                          (self.target_view,)),
+                GuideStep("选择导出键数", "勾选你要在 osu!mania 里玩的键数。可以一次选多个。", (self.export_key_choices,)),
+                GuideStep("保存皮肤", "点「导出 .osk…」保存文件，再用 osu! 打开这个文件。", (self.export,)),
+            )
+            self.guide = Onboarding(self.centralWidget(), steps)
+            self.guide.finished.connect(self.finish_guide)
+        self.stage.stop_practice()
+        self.guide.start()
+
+    def finish_guide(self):
+        self.settings.setValue("onboarding/seen", True)
+        self.settings.sync()
+        self.guide_button.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def locate(self, path=None):
         if self.job is not None:
@@ -751,8 +827,9 @@ class Studio(QMainWindow):
         self.thumbnails.clear()
         self.clear_sample_index = 0
         self.installation = install
+        self.demo_resources_requested = False
         self.skin = self.combo = self.source_scene = self.skin_options = None
-        self.stage.set_skin(None, 4)
+        self.stage.set_skin(None, self.preview_mode())
         self.stage.placeholder = "正在读取所选皮肤"
         self.source.setText("已通过 Steam 定位" if install.manifest else "已连接本地安装")
         self.source.setProperty("connected", True)
@@ -849,7 +926,8 @@ class Studio(QMainWindow):
     def load_thumbnails(self):
         category = self.category
         reader = self.thumbnail_reader
-        if reader is None or self.thumbnail_job is not None or category not in THUMBNAIL_CATEGORIES:
+        if (reader is None or self.thumbnail_job is not None or category not in THUMBNAIL_CATEGORIES
+                or self.library.signalsBlocked()):
             return
         missing = {entry.name: entry for entry in self.library_catalog[category]
                    if (category, entry.name) not in self.thumbnails}
@@ -858,8 +936,12 @@ class Studio(QMainWindow):
         viewport = self.library.viewport().rect()
         visible = [name for name, item in self.thumbnail_rows.items()
                    if self.library.visualItemRect(item).intersects(viewport)]
-        order = dict.fromkeys((self.selection.get(category), *visible, *self.thumbnail_rows, *missing))
+        # A shape filter needs the whole note category. Ordinary browsing only needs visible tiles.
+        background = missing if self.note_shape_query() else ()
+        order = dict.fromkeys((self.selection.get(category), *visible, *background))
         entries = tuple(missing[name] for name in order if name in missing)[:8]
+        if not entries:
+            return
         self.thumbnail_job = reader, category, entries, self.thumbnail_worker.submit(reader.read_batch, entries)
         self.thumbnail_timer.start()
 
@@ -962,6 +1044,10 @@ class Studio(QMainWindow):
                 self.clear_sample_index += 1
 
     def toggle_demo(self, active):
+        if active and not self.demo_resources_requested:
+            self.demo_resources_requested = True
+            self.queue_preview()
+            return
         self.stage.toggle_demo(active)
         if not active:
             self.sound_player.close()
@@ -975,12 +1061,12 @@ class Studio(QMainWindow):
         self.stage.set_demo_profile(self.demo_profile.currentData())
 
     def set_preview_mode(self, mode):
-        self.stage.stop_practice()
-        self.stage.mode = mode
         if hasattr(self,"trigger_color"):
-            self.trigger_color.setVisible(mode==8)
-        self.stage.update()
+            self.trigger_color.setVisible(mode == 8 and not self.target_view.isChecked())
         self.queue_preview()
+
+    def preview_mode(self):
+        return self.osk_mode.currentData() if self.target_view.isChecked() else self.preview_modes.checkedId()
 
     def change_preview_view(self, export_view):
         self.stage.stop_practice()
@@ -997,20 +1083,20 @@ class Studio(QMainWindow):
         self.osk_speed.setVisible(export_view)
         self.osk_reference.setVisible(export_view)
         self.timing_controls.setVisible(not export_view)
-        for mode,button in self.preview_buttons.items():
-            button.setText(f"{mode}{'K' if export_view else 'B'}")
-        self.queue_preview()
+        for button in self.preview_buttons.values():
+            button.setVisible(not export_view)
+        self.osk_mode.setVisible(export_view)
+        self.set_preview_mode(self.preview_mode())
 
     def change_osk_direction(self):
-        self.stage.osk_upscroll = self.osk_direction.currentData()
-        self.animate_sides.setText("侧饰动画 · 上滚" if self.stage.osk_upscroll else "侧饰动画 · 下落")
-        self.stage.update()
+        self.animate_sides.setText("侧饰动画 · 上滚" if self.osk_direction.currentData() else "侧饰动画 · 下落")
         if self.target_view.isChecked():
             self.queue_preview()
 
     def change_osk_speed(self, speed):
         self.stage.osk_speed = speed
-        self.osk_speed.setToolTip(f"osu!lazer 流速 {speed:.1f} · 基准滚动时间 {int(scroll_time(speed))} ms。")
+        self.osk_speed.setToolTip(f"osu!lazer 流速 {speed:.1f} · 基准滚动时间 {int(scroll_time(speed))} ms。\n"
+                                  "用于工作台试玩。导入 .osk 后在 osu!mania 规则设置中调整。")
         self.stage.update()
 
     def toggle_osk_practice(self):
@@ -1104,20 +1190,27 @@ class Studio(QMainWindow):
     def queue_preview(self):
         if self.converter is None:
             return
-        self.stage.stop_practice()
         self.refresh_selection_labels()
-        current, _ = self.options()
-        self.preview_pending = any(current.values())
+        options = self.preview_options()
+        self.scheduled.stop()
+        if options == self.skin_options:
+            self.preview_pending = False
+            if self.stage.pending or self.stage.skin is not self.skin:
+                self.show_preview()
+            self.update_controls()
+            return
+        self.preview_pending = any(options[0].values())
+        self.stage.pending = self.preview_pending
+        self.stage.stop_practice()
         if self.preview_pending:
-            self.stage.pending = True
-            self.stage.update()
-            self.scheduled.start(150)
+            self.stage.pending_message = "正在更新预览…"
+            self.stage.placeholder = "正在读取所选皮肤"
+            self.scheduled.start(90)
         else:
-            self.scheduled.stop()
-            self.stage.set_skin(None, self.stage.mode)
+            self.stage.set_skin(None, options[1][0])
             self.stage.placeholder = "从皮肤库选择组件"
-            self.stage.pending = False
             self.status.setText("请选择至少一个要导出的组件。")
+        self.stage.update()
         self.update_controls()
 
     def refresh_selection_labels(self):
@@ -1136,12 +1229,9 @@ class Studio(QMainWindow):
             return
         self.preview_pending = False
         preview_options = self.preview_options()
-        if self.skin_options == preview_options:
-            self.show_preview(self.skin)
-            self.update_controls()
-            return
         converter = self.converter
-        selection, modes, animate_sides, upscroll, source_mode = preview_options
+        previous_preview = self.skin
+        selection, modes, export_options, source_mode, demo_resources = preview_options
 
         def load():
             combo = scene = None
@@ -1160,13 +1250,16 @@ class Studio(QMainWindow):
                 judgements = converter.extract("source_judgement", result_name, ()) if result_name else {}
                 effects = converter.extract("source_coolbomb", effect_name, (source_mode,)) if effect_name else {}
                 skin = Skin()
-                scene = SourcePresentation(gear,notes,judgements,effects,converter.fever_hud,converter.timing_hud,
-                                           measure_line,converter.pause_countdown,converter.stage_awards,converter.clear_intro,
-                                           converter.stage_opening,converter.background_sample,decorations,
-                                           failure=converter.stage_failure)
+                demo_assets = {}
+                if demo_resources:
+                    demo_assets = dict(countdown=converter.pause_countdown, awards=converter.stage_awards,
+                                       clear_intro=converter.clear_intro, opening=converter.stage_opening,
+                                       background=converter.background_sample, failure=converter.stage_failure)
+                scene = SourcePresentation(gear, notes, judgements, effects, converter.fever_hud,
+                                           converter.timing_hud, measure_line, decorations=decorations, **demo_assets)
             else:
-                skin = (converter.prepare(selection, modes, self.messages.put, animate_sides=animate_sides,
-                                          upscroll=upscroll)
+                skin = (converter.prepare(selection, modes, preview=True, previous_preview=previous_preview,
+                                          **export_options)
                         if any(selection.values()) else Skin())
             return preview_options, skin, combo, scene
 
@@ -1174,16 +1267,27 @@ class Studio(QMainWindow):
 
     def preview_options(self):
         selection, _ = self.options()
-        source_mode = None if self.target_view.isChecked() else self.stage.mode
-        animate_sides = source_mode is None and self.animate_sides.isChecked()
-        upscroll = source_mode is None and self.stage.osk_upscroll
-        return selection, (self.stage.mode,), animate_sides, upscroll, source_mode
+        selection = {key: value for key, value in selection.items() if key not in SOUND_CATEGORIES}
+        mode = self.preview_mode()
+        source_mode = None if self.target_view.isChecked() else mode
+        if source_mode is None:
+            modes = (mode,)
+            return selection, modes, self.export_options(modes), None, False
+        return selection, (mode,), {}, source_mode, self.demo_resources_requested
 
-    def show_preview(self, skin):
+    def export_options(self, modes):
+        return dict(animate_sides=self.animate_sides.isChecked(), upscroll=self.osk_direction.currentData(),
+                    hit_explosions=self.hit_explosions.isChecked(), stage_lights=self.stage_lights.isChecked(),
+                    djmax_8k_lr=8 in modes and self.djmax_8k_lr.isChecked(),
+                    native_health=self.native_health.isChecked())
+
+    def show_preview(self):
         self.stage.pending = False
         if self.stage.demo_clock.isValid():
             self.sound_player.close()
-        self.stage.set_skin(skin, self.stage.mode, self.combo, self.source_scene)
+        _, (mode,), options, _, _ = self.skin_options
+        self.stage.osk_upscroll = options.get("upscroll", False)
+        self.stage.set_skin(self.skin, mode, self.combo, self.source_scene)
         if self.stage.demo_cues:
             self.stage.toggle_demo(self.demo.isChecked())
         else:
@@ -1193,7 +1297,7 @@ class Studio(QMainWindow):
                        if donor and not any(sprite.decoration_slot==slot for node in donor.nodes for sprite in node.art)]
             self.status.setText(f"源场景就绪 · 所选 Gear 无{'、'.join(missing)}饰件" if missing else "源场景就绪")
         else:
-            self.status.setText(f"预览就绪 · {len(skin.images)} 张素材图")
+            self.status.setText("OSK 预览就绪")
 
     def cycle_fever(self):
         source = self.stage.source
@@ -1220,16 +1324,11 @@ class Studio(QMainWindow):
         )
         if not target:
             return
-        animate_sides = self.animate_sides.isChecked()
-        upscroll = self.stage.osk_upscroll
+        export_options = self.export_options(modes)
         sounds = tuple(preset for category in SOUND_CATEGORIES if (preset := self.selected_sound(category)))
 
         def export():
-            options = selection, modes, animate_sides, upscroll, None
-            skin = self.skin if self.skin_options == options else None
-            if skin is None:
-                skin = self.converter.prepare(selection, modes, self.messages.put, animate_sides=animate_sides,
-                                              upscroll=upscroll)
+            skin = self.converter.prepare(selection, modes, self.messages.put, **export_options)
             self.messages.put("正在写入 .osk")
             return write_skin(skin, target, name, sound_presets=sounds), skin.warnings
 
@@ -1254,9 +1353,14 @@ class Studio(QMainWindow):
         try:
             result = job.result()
         except Exception as error:
-            self.stage.pending = False
-            self.stage.update()
-            self.status.setText(str(error))
+            if kind == "preview":
+                if self.stage.pending and not self.preview_pending:
+                    self.stage.pending_message = "预览加载失败"
+                    self.stage.placeholder = self.stage.pending_message
+                    self.stage.update()
+                    self.status.setText(str(error))
+            else:
+                self.status.setText(str(error))
             if kind == "scan" and self.converter is None:
                 self.source.setText("尚未找到游戏")
                 self.stage.placeholder = "选择 DJMAX RESPECT V 的安装目录"
@@ -1267,16 +1371,17 @@ class Studio(QMainWindow):
             if kind == "scan":
                 self.connected(*result)
             elif kind == "preview":
-                self.skin_options, self.skin, self.combo, self.source_scene = result
-                if self.skin_options == self.preview_options():
+                if result[0] == self.preview_options():
+                    self.skin_options, self.skin, self.combo, self.source_scene = result
                     self.preview_pending = False
-                    self.show_preview(self.skin)
+                    self.scheduled.stop()
+                    self.show_preview()
             else:
                 path, warnings = result
                 self.status.setText("  ".join((f"已导出 {path}", *warnings)))
         self.update_controls()
-        if self.preview_pending:
-            self.scheduled.start(120)
+        if self.preview_pending and not self.scheduled.isActive():
+            self.begin_preview()
 
     def update_controls(self):
         blocked = self.job_kind in ("scan", "export")
@@ -1286,8 +1391,9 @@ class Studio(QMainWindow):
         self.browse.setEnabled(self.job is None)
         self.audition.setEnabled(ready and not blocked and self.selected_sound(self.category) is not None)
         for widget in (*self.tabs.values(), *self.step_buttons, self.search, self.library, *self.preview_buttons.values(), self.target_view,
-                       self.osk_direction, self.skin_name, *self.export_modes.values(), self.unbind_decorations,
-                       self.unbind_note_effect, self.animate_sides,
+                       self.osk_mode, self.osk_direction, self.skin_name, *self.export_modes.values(), self.unbind_decorations,
+                       self.unbind_note_effect, self.animate_sides, self.hit_explosions, self.stage_lights,
+                       self.native_health, self.djmax_8k_lr,
                        *self.decorations.values()):
             widget.setEnabled(ready and not blocked)
         self.export.setText("导出 .osk…" if modes else "请选择导出键数")
@@ -1331,10 +1437,11 @@ class Studio(QMainWindow):
         has_timing = bool(self.stage.source and self.stage.source.timing_hud)
         self.timing_controls.setEnabled(ready and has_timing)
         self.background_controls.setVisible(bool(self.stage.source))
-        self.bga_level.setEnabled(can_demo and bool(self.stage.source.background))
+        self.bga_level.setEnabled(can_demo and (not self.demo_resources_requested or bool(self.stage.source.background)))
         self.gear_opacity.setEnabled(ready and bool(self.stage.source and self.stage.source.gear))
         self.update_hud_controls()
-        self.key_guide.setEnabled(can_demo and bool(self.stage.source.opening and self.stage.source.opening.key_guide))
+        self.key_guide.setEnabled(can_demo and (not self.demo_resources_requested
+                                              or bool(self.stage.source.opening and self.stage.source.opening.key_guide)))
         self.fog.setEnabled(ready and not self.stage.pending and bool(self.stage.source and self.stage.source.gear
                                                                      and self.stage.source.gear.fog))
 

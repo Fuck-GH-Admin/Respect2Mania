@@ -5,6 +5,7 @@ from unittest import TestCase
 from wave import open as wave_open
 from zipfile import ZipFile
 
+from converter import MODES
 from mania_preview import (DEFAULT_SPEED, HIT_WINDOWS, KEY_LABELS, MISS, SAMPLE_RATE, SPEED_RANGE,
                            PracticeState, hit_result, practice_chart, scroll_time, write_practice_chart)
 
@@ -31,13 +32,20 @@ class ManiaPreviewTest(TestCase):
         self.assertEqual(chart.y_at(hold.end, hold.end, 291, DEFAULT_SPEED), 291)
 
     def test_exported_chart_shares_timing_audio_and_lane_mapping(self):
-        for keys in KEY_LABELS:
+        self.assertEqual(tuple(KEY_LABELS), MODES)
+        for keys in MODES:
             with self.subTest(keys=keys):
                 chart = practice_chart(keys)
+                self.assertEqual(len(set(KEY_LABELS[keys])), keys)
+                self.assertEqual({note.lane for note in chart.notes}, set(range(keys)))
+                self.assertTrue(any(note.end is not None for note in chart.notes))
                 end_by_lane = {}
                 for note in chart.notes:
                     self.assertGreater(note.start, end_by_lane.get(note.lane, 0))
                     end_by_lane[note.lane] = note.end or note.start
+                objects = chart.osu().split("[HitObjects]\n", 1)[1].splitlines()
+                for note, row in zip(chart.notes, objects, strict=True):
+                    self.assertEqual(int(row.split(",", 1)[0]) * keys // 512, note.lane)
         chart = practice_chart(5)
         with TemporaryDirectory() as directory:
             path = write_practice_chart(chart, Path(directory)/"check.osz")

@@ -1,13 +1,25 @@
-从本机 Steam 安装读取 DJMAX RESPECT V 皮肤，并导出 osu!mania 的 4K、5K、6K 和 8K OSK。
+## 新功能
 
-- 窗口右下角显示版本号，提供 GitHub 仓库和「反馈问题」入口。
-- Gear、音符、连击和判定可按原素材缩略图选择。音符支持搜索「球」和「砖」。
-- OSK 预览可试玩短键、长键和变速，并保存与试玩一致的 `.osz` 对照谱。osu! 流速沿用 lazer 的 1.0–40.0 刻度，支持上滚和下落。
-- 导出保留原音符帧、击键效果、Gear 血条及连击字形。连击计数与动画由 osu!mania 播放。
-- 可选导出动态侧饰，同一套边框和饰件的编号帧可在不同键数间共用。选中的 Fever 与 Clear 音频可在 OSK 内的 `respect2mania/sounds/` 试听。
+- osu!mania 单舞台导出、预览和试玩补齐 1K、2K、3K、7K、9K、10K。新增布局复用 DJMAX 普通键素材，10K 对照谱可在 osu!lazer 游玩。
+- 8K 默认使用八条普通列，可单独启用 DJMAX L／R 贴图映射。重排时保留 Gear 的按下贴图和轨道键光。
+- osu!lazer 的实时血条默认放在 Gear 原槽里，包含 Bus 的左侧竖条和 Arcaea 的双侧轨。osu!stable 支持导出传统血条。两种导出均为单个 `.osk`。
+- 首次启动显示基础引导，可跳过、返回、前进，也可以从窗口右上角重新打开。README 增加快速上手配图。
+- 导出和 OSK 试玩支持独立关闭击中爆光与轨道键光。图形界面和命令行都能控制这两项。
 
-Windows x64 下载 EXE 后直接双击，应用以当前用户身份运行。Linux x86_64 下载 AppImage，赋予执行权限后打开。系统缺少 FUSE 时，可加参数 `--appimage-extract-and-run`。
+## 改进
 
-下载包包含转换工具及其依赖。运行时从你的 Steam 安装读取所选游戏素材。
+- 界面采用 Material 3 深色样式。缩略图按需读取，舞台缓存有内存上限，演示资源等到开始演示再读取。
+- 音符库可按名称和球／砖类型搜索，选中项显示原素材缩略图。
+- Linux AppImage 移除调试符号并增强 Zstandard 压缩。发行包共用可移植 ASTC 解码器。
 
-遇到问题时，可附上应用版本、操作系统和复现步骤。 [GitHub Issues](https://github.com/Fuck-GH-Admin/Respect2Mania/issues)
+## 修复与兼容
+
+- 关闭光效的皮肤会提供透明贴图，防止 osu!mania 补回默认的短键、长键或轨道光效。
+- 无键帽或键光的 Gear 导出后保留对应的透明状态，避免出现客户端默认素材。
+- 切换皮肤、键数和滚动方向时保留当前画面，等完整的新舞台就绪再交换。重复查看同一套 Gear 时复用已准备好的饰件。
+- 1K 至 3K 保留原比例的 Gear 外框和底饰。上滚时车头一类的外饰部件随底饰移到顶部。
+- 修复 Summer 等圆形长键在 osu!lazer 中头尾露出直角的问题。
+- 修复 Bus 键帽压到挡风玻璃的问题。键帽和底饰共用坐标换算，判定线也能在有重叠边饰时正常显示。
+- 传统血条用一条长度受控的原素材，osu!lazer 的原槽布局保留双侧血轨等形状。
+
+[使用说明](https://github.com/Fuck-GH-Admin/Respect2Mania#readme) · [反馈问题](https://github.com/Fuck-GH-Admin/Respect2Mania/issues)

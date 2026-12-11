@@ -1,5 +1,6 @@
 from io import BytesIO
 from fractions import Fraction
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -7,9 +8,10 @@ from zipfile import ZipFile
 
 from PIL import Image, ImageDraw
 
-from converter import (Effect, Gear, KeyBeam, Lane, Skin, extract_gear, hold_images, note_sequence, populate,
-                       project_stage_light, stage_foreground, stage_frame_count, stage_loop_frames, stage_pixels,
-                       write_archive)
+from converter import (COLUMN_WIDTHS, MODES, OSU_LANES, SIDE_TRACKS, TRACKS, Effect, Gear, GearHealthPlacement, KeyBeam, Lane,
+                       Skin, StageLight, cut_foreground_bands, extract_gear, hold_images, note_sequence, osu_lanes,
+                       populate, project_stage_light, stage_foreground, stage_frame_count, stage_loop_frames,
+                       stage_pixels, write_archive)
 from decorations import decoration_periods, extract_decorations, fit_decoration_cycles
 from source_preview import Clip, Node, Scene, Sprite, Texture, assign_decoration_slots
 from sounds import SoundPreset, SoundSample
@@ -17,6 +19,66 @@ from stage import PreviewStage
 
 
 class NotesTest(unittest.TestCase):
+    def test_all_osu_layouts_use_the_requested_columns_without_side_tracks(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                self.assertEqual(len(OSU_LANES[mode]), mode)
+                widths = COLUMN_WIDTHS[mode]
+                self.assertEqual(len(widths), mode)
+                self.assertEqual(widths, widths[::-1])
+                self.assertTrue(all(width > 0 for width in widths))
+                self.assertTrue(all(TRACKS[source][index] not in (*SIDE_TRACKS, 10, 11)
+                                    for source, index in OSU_LANES[mode]))
+        for mode in (4, 5, 6):
+            self.assertEqual(OSU_LANES[mode], tuple((mode, index) for index in range(mode)))
+        self.assertEqual(osu_lanes(8)[1:-1], osu_lanes(6))
+        self.assertEqual(osu_lanes(8, True), tuple((8, index) for index in range(8)))
+        for mode in (1, 3, 7, 9):
+            self.assertEqual(OSU_LANES[mode][mode//2], (5, 2))
+
+    def test_high_keycounts_scale_caps_and_preserve_press_only_or_silent_states(self):
+        idle = Image.new("RGBA", (72, 72), "white")
+        pressed = Image.new("RGBA", (72, 72), "red")
+        blank = Image.new("RGBA", (16, 16))
+        keys = [(blank, blank), (None, pressed), (idle, None), *((idle, pressed),)*7]
+        skin = Skin(gear=Gear({10: keys}, None, (0, 0, 0)))
+        populate(skin, (10,))
+        row = skin.rows[10]
+        for index, (before, after) in enumerate(((False, False), (False, True), (True, True), (True, True))):
+            self.assertEqual(bool(skin.images[row[f"KeyImage{index}"]+".png"].getbbox()), before)
+            self.assertEqual(bool(skin.images[row[f"KeyImage{index}D"]+".png"].getbbox()), after)
+        self.assertEqual(row["KeyImage2"], row["KeyImage2D"])
+        self.assertEqual(skin.images[row["KeyImage3D"]+".png"].size, (42, 42))
+        self.assertIsNone(skin.images[row["StageLight"]+".png"].getbbox())
+
+    def test_hit_and_lane_lighting_can_be_disabled_independently_in_osk(self):
+        art = Image.new("RGBA", (16, 16), "cyan")
+        lane = Lane(art, art, art, art)
+        gear = Gear({mode: [(art, art)]*mode for mode in MODES}, art, (0, 0, 0),
+                    {mode: StageLight(art, 9, ((255, 255, 255, 255),)*mode) for mode in MODES})
+        for hit_explosions, stage_lights in ((True, True), (False, True), (True, False), (False, False)):
+            with self.subTest(hit_explosions=hit_explosions, stage_lights=stage_lights):
+                skin = Skin(notes={mode: [lane]*mode for mode in MODES}, gear=gear,
+                            coolbomb=Effect([art, art], 60), judgements={"300g": art})
+                populate(skin, MODES, hit_explosions=hit_explosions, stage_lights=stage_lights)
+                output = BytesIO()
+                write_archive(skin, output, "Lighting controls")
+                with ZipFile(output) as archive:
+                    ini = archive.read("skin.ini").decode("utf-8-sig")
+                    self.assertEqual(ini.count("LightingN: lightingN"), len(MODES))
+                    self.assertEqual(ini.count("LightingL: lightingL"), len(MODES))
+                    self.assertEqual(ini.count("StageLight: mania-stage-light"), len(MODES))
+                    self.assertIn("mania-hit300g.png", archive.namelist())
+                    self.assertIn("mania-stage-hint.png", archive.namelist())
+                    for key in ("lightingN", "lightingL"):
+                        path = f"{key}-0.png" if hit_explosions else f"{key}.png"
+                        with Image.open(BytesIO(archive.read(path))) as image:
+                            self.assertEqual(image.getbbox() is not None, hit_explosions)
+                        self.assertEqual(f"{key}-0@2x.png" in archive.namelist(), hit_explosions)
+                    with Image.open(BytesIO(archive.read("mania-stage-light.png"))) as image:
+                        self.assertEqual(image.getbbox() is not None, stage_lights)
+                    self.assertEqual(skin.coolbomb is not None, hit_explosions)
+
     def test_original_sounds_share_an_archive_with_the_skin(self):
         tap = Image.new("RGBA", (16, 16), "red")
         skin = Skin(notes={4: [Lane(tap, tap, tap, tap)]*4})
@@ -60,6 +122,24 @@ class NotesTest(unittest.TestCase):
         self.assertEqual(head.size, (100, 6))
         self.assertEqual(body.getbbox(), (0, 0, 100, 8))
         self.assertEqual(tail.size, (100, 6))
+
+    def test_sliced_caps_join_the_full_width_body_at_the_marker_midpoint(self):
+        image = Image.new("RGBA", (40, 41))
+        ImageDraw.Draw(image).rounded_rectangle((0, 0, 39, 40), 19, fill="blue")
+        sprite = SimpleNamespace(
+            image=image, m_Rect=SimpleNamespace(height=41, width=40),
+            m_Border=SimpleNamespace(w=20, y=20, x=0, z=0),
+        )
+        head, body, tail = hold_images(sprite, image)
+        self.assertEqual(body.size, (40, 1))
+        self.assertEqual(body.getbbox(), (0, 0, 40, 1))
+        for cap, expected in ((head, image.crop((0, 21, 40, 41))),
+                              (tail, image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).crop((0, 21, 40, 41)))):
+            seam = cap.height // 2
+            self.assertEqual(seam, 20)
+            self.assertIsNone(cap.crop((0, 0, 40, seam)).getbbox())
+            self.assertEqual(cap.crop((0, seam, 40, cap.height)).tobytes(), expected.tobytes())
+            self.assertEqual(cap.crop((0, seam, 40, seam+1)).tobytes(), body.tobytes())
 
     def test_osk_preview_places_body_at_marker_midpoints(self):
         head = Image.new("RGBA", (80, 16))
@@ -145,6 +225,159 @@ class NotesTest(unittest.TestCase):
         self.assertEqual(skin.images["mania-stage-bottom.png"].size, (72, 29))
         self.assertEqual(skin.rows[5]["HitPosition"], "405")
 
+    def test_narrow_fields_keep_authored_gear_proportions_and_side_spacing(self):
+        cap = Image.new("RGBA", (70, 14), "blue")
+        bottom = Image.new("RGBA", (576, 200), "red")
+        rail = Image.new("RGBA", (40, 1080), "white")
+        decorations = {
+            "left": Effect([rail], 60, pixel_ratio=2, source_bounds=(-280, -540, -240, 540)),
+            "right": Effect([rail], 60, pixel_ratio=2, source_bounds=(240, -540, 280, 540)),
+            "bottom": Effect([bottom], 60, pixel_ratio=2, source_bounds=(-288, -540, 288, -340)),
+        }
+        gear = Gear({1: [(cap, cap)], 9: [(cap, cap)]*9}, None, (0, 0, 0))
+        export = Skin(gear=gear, decorations=decorations)
+        preview = Skin(gear=gear, decorations=decorations)
+        populate(export, (1, 9))
+        populate(preview, (1, 9), preview=True)
+        self.assertIs(export.stage_foregrounds[1], export.stage_foregrounds[9])
+        self.assertEqual(export.stage_foregrounds[1].frames[0].size, (512, 178))
+        self.assertEqual(export.rows, preview.rows)
+        self.assertEqual(export.stage_foregrounds[1].frames[0].tobytes(),
+                         preview.stage_foregrounds[1].frames[0].tobytes())
+        for slot in ("Left", "Right"):
+            name = export.rows[1]["Stage" + slot]
+            narrow = export.images[f"{name}@2x.png"]
+            wide = export.images[f"mania-stage-{slot.lower()}@2x.png"]
+            self.assertEqual(narrow.width - wide.width, 275)
+            self.assertEqual(narrow.crop(narrow.getbbox()).tobytes(), wide.tobytes())
+        self.assertIn("mania-stage-bottom.png", export.images)
+        self.assertNotIn("mania-stage-bottom.png", preview.images)
+        changed_preview = Skin(gear=gear, decorations=decorations)
+        populate(changed_preview, (9,), preview=True, previous_preview=preview)
+        self.assertIs(changed_preview.stage_foregrounds[9], preview.stage_foregrounds[9])
+
+    def test_upscroll_moves_authored_lower_rail_with_the_footer(self):
+        rail = Image.new("RGBA", (32, 480), "red")
+        rail.paste("yellow", (0, 440, 32, 480))
+        footer = Effect([Image.new("RGBA", (100, 40), "blue")], 60)
+        sides = {"left": Effect([rail], 60, source_bounds=(-280, -540, -240, 540))}
+        effect = stage_foreground(216, footer, sides, upscroll=True, move_footer_band=True)
+        frame, = effect.frames
+        self.assertEqual(frame.getpixel((1, 10)), (255, 255, 0, 255))
+        self.assertEqual(frame.getpixel((1, 479)), (255, 0, 0, 255))
+
+    def test_authored_keycaps_keep_position_and_aspect_when_the_footer_overlaps(self):
+        cap = Image.new("RGBA", (90, 90), "red")
+        rail_art = Image.new("RGBA", (480, 343), "blue")
+        footer = Effect([rail_art], 60, pixel_ratio=2, source_bounds=(-240, -557, 240, -214))
+        gear = Gear({3: [(cap, cap)]*3, 10: [(cap, cap)]*10}, None, (0, 0, 0),
+                    key_layout={3: [((90, 90, -297, 0),)*2]*3,
+                                10: [((90, 90, -297-i%2*18, 0),)*2 for i in range(10)]})
+        skin = Skin(gear=gear, decorations={"bottom": footer})
+        populate(skin, (3, 10), preview=True)
+        self.assertEqual([row["HitPosition"] for row in skin.rows.values()], ["335", "335"])
+        def red_pixels(name):
+            image = skin.images[f"{name}.png"]
+            return image.getchannel("R").getbbox()
+
+        low = red_pixels("gear-3k-key0")
+        wide = red_pixels("gear-10k-key0")
+        alternate = red_pixels("gear-10k-key1")
+        self.assertEqual(low[2]-low[0], low[3]-low[1])
+        self.assertGreater(low[2]-low[0], wide[2]-wide[0])
+        self.assertGreater(alternate[1], wide[1])
+
+    def test_keycap_and_footer_use_the_same_source_coordinates(self):
+        cap = Image.new("RGBA", (64, 22), "red")
+        footer = Image.new("RGBA", (600, 351), "blue")
+        gear = Gear({5: [(cap, cap)]*5}, None, (0, 0, 0),
+                    key_layout={5: [((64, 22, -280, x),)*2 for x in (-142, -72, 0, 72, 142)]})
+        decoration = Effect([footer], 60, source_bounds=(-300, -581, 300, -230))
+        previews = []
+        for preview in (False, True):
+            skin = Skin(gear=gear, decorations={"bottom": decoration})
+            populate(skin, (5,), preview=preview)
+            first = skin.images["gear-5k-key0.png"]
+            center = first.getchannel("R").getbbox()
+            y = 480 - (first.height - (center[1] + center[3])/2)/1.6
+            self.assertAlmostEqual(y, (540 + 280)*480/(540 + 581), delta=1)
+            self.assertEqual(center[2], first.width)
+            self.assertEqual(skin.rows[5]["HitPosition"], "335")
+            previews.append(first.tobytes())
+        self.assertEqual(*previews)
+
+    def test_composited_gear_cannot_cover_the_judgement_line(self):
+        rail = Effect([Image.new("RGBA", (256, 480), "blue")], 60)
+        for upscroll, y in ((False, 335), (True, 145)):
+            with self.subTest(upscroll=upscroll):
+                result, _ = cut_foreground_bands(rail, None, (216, 333, 337), upscroll)
+                frame = result.frames[0]
+                self.assertEqual(frame.getpixel((128, y))[3], 0)
+                self.assertEqual(frame.getpixel((128, y+2))[3], 255)
+                self.assertEqual(frame.getpixel((19, y))[3], 255)
+
+    def test_two_rails_make_a_single_short_legacy_health_strip(self):
+        fill = Image.new("RGBA", (600, 350))
+        fill.paste("cyan", (0, 0, 600, 8))
+        fill.paste("violet", (0, 340, 600, 350))
+        skin = Skin(gear=Gear({4: [(None, None)]*4}, None, (0, 0, 0), health=fill))
+        populate(skin, (4,))
+        bar = skin.images["scorebar-colour.png"]
+        self.assertEqual(bar.size, (156, 4))
+        self.assertEqual(bar.getcolors(), [(156*4, (0, 255, 255, 255))])
+
+    def test_native_health_hud_keeps_both_original_rails_in_preview_and_archive(self):
+        fill = Image.new("RGBA", (400, 600))
+        fill.paste("cyan", (0, 0, 400, 20))
+        fill.paste("violet", (0, 580, 400, 600))
+        source = GearHealthPlacement(-300, -320, 400, 600, 1, ("left", "right"))
+        gear = Gear({1: [(None, None)], 10: [(None, None)]*10}, None, (0, 0, 0), health=fill,
+                    health_placement=source)
+        rail = Image.new("RGBA", (36, 1080), "gray")
+        decorations = {
+            "left": Effect([rail], 60, source_bounds=(-280, -540, -240, 540)),
+            "right": Effect([rail], 60, source_bounds=(240, -540, 280, 540)),
+        }
+        exported = Skin(gear=gear, decorations=decorations)
+        preview = Skin(gear=gear, decorations=decorations)
+        populate(exported, (1, 10))
+        populate(preview, (10,), preview=True)
+        self.assertEqual(exported.health_hud, preview.health_hud)
+        self.assertEqual(exported.images["scorebar-colour@2x.png"].tobytes(),
+                         preview.images["scorebar-colour@2x.png"].tobytes())
+        converted = exported.images["scorebar-colour.png"]
+        self.assertEqual(converted.size, (178, 270))
+        self.assertEqual(converted.getpixel((90, 2)), (0, 255, 255, 255))
+        self.assertEqual(converted.getpixel((90, 100))[3], 0)
+        self.assertEqual(converted.getpixel((90, 267)), (238, 130, 238, 255))
+        stream = BytesIO()
+        write_archive(exported, stream, "Test skin")
+        with ZipFile(stream) as archive:
+            layout = json.loads(archive.read("MainHUDComponents.json"))
+            health = layout["DrawableInfo"]["global"][-1]
+            self.assertEqual(health["Rotation"], -90)
+            self.assertEqual(health["Anchor"], "TopCentre")
+            self.assertAlmostEqual(health["Position"]["x"], (-135-16)*1.6)
+            self.assertEqual(health["Type"], "osu.Game.Skinning.LegacyHealthDisplay, osu.Game")
+
+        legacy = Skin(gear=gear, decorations=decorations)
+        populate(legacy, (1,), native_health=False)
+        self.assertIsNone(legacy.health_hud)
+        self.assertEqual(legacy.images["scorebar-colour.png"].size, (156, 8))
+
+    def test_upscroll_wraps_the_health_drawable_with_its_original_side(self):
+        fill = Image.new("RGBA", (360, 20), "cyan")
+        source = GearHealthPlacement(-280, -310, 360, 20, 1, ("left",))
+        gear = Gear({1: [(None, None)]}, None, (0, 0, 0), health=fill, health_placement=source)
+        decorations = {
+            "left": Effect([fill], 60, source_bounds=(-310, -540, -240, 540)),
+            "bottom": Effect([fill], 60, source_bounds=(-310, -540, 310, -240)),
+        }
+        skin = Skin(gear=gear, decorations=decorations)
+        populate(skin, (1,), upscroll=True, preview=True)
+        self.assertEqual(len(skin.health_hud.rows), 2)
+        self.assertAlmostEqual(skin.health_hud.rows[1]-skin.health_hud.rows[0], 480)
+
     def test_gear_health_and_hit_line_have_normal_and_high_resolution_textures(self):
         source = Image.new("RGBA", (360, 10), (30, 210, 185, 255))
         line = Image.new("RGBA", (502, 36), "white")
@@ -181,16 +414,17 @@ class NotesTest(unittest.TestCase):
         with patch("converter.walk", return_value=[(("Gear",), ())]), \
              patch("converter.scripts", return_value=[("SteamGearButtonsController", controller)]), \
              patch("converter.read_key_beam", return_value=beam):
-            gear = extract_gear(root, (4, 8))
+            gear = extract_gear(root, (4, 8), djmax_8k_lr=True)
         idle, pressed = gear.keys[8][0]
         self.assertIsNone(idle.getbbox())
         self.assertIs(idle, pressed)
-        self.assertEqual(gear.keys[8][-1], (None, None))
+        self.assertTrue(all(image is not None and image.getbbox() is None for image in gear.keys[8][-1]))
+        self.assertEqual(gear.keys[8][1], (None, None))
         self.assertEqual(gear.stage_lights[8].colours[0], (255, 255, 255, 255))
         self.assertEqual(gear.stage_lights[8].colours[-1], (0, 0, 0, 1))
         self.assertIsNone(gear.keys[4][0][0].getbbox())
         skin = Skin(gear=gear)
-        populate(skin, (4, 8))
+        populate(skin, (4, 8), djmax_8k_lr=True)
         self.assertIn(f'{skin.rows[4]["KeyImage0"]}.png', skin.images)
 
     def test_stage_light_keeps_original_gradient_and_column_tints(self):

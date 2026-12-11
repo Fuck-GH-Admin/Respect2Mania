@@ -781,16 +781,16 @@ def select_object_variant(objects, chosen, enabled):
     enabled.update((ref["m_PathID"],index==chosen) for index,ref in enumerate(objects) if ref["m_PathID"])
 
 
-def select_gear_objects(controller, enabled):
+def select_gear_objects(controller, enabled, choose=randrange):
     data = controller.deref_parse_as_dict()
     if data["m_Enabled"]:
         for field in ("m_leftObjects","m_rightObjects"):
             objects = data[field]
             if objects:
-                select_object_variant(objects,randrange(len(objects)),enabled)
+                select_object_variant(objects,choose(len(objects)),enabled)
 
 
-def select_frontline_objects(controller, enabled):
+def select_frontline_objects(controller, enabled, choose=randrange):
     data = controller.deref_parse_as_dict()
     if not data["m_Enabled"]:
         return
@@ -798,10 +798,10 @@ def select_frontline_objects(controller, enabled):
     damaged_left,damaged_right = data["m_damagedLeftObjects"],data["m_damagedRightObjects"]
     damaged = False
     if damaged_left and damaged_right:
-        damaged = randrange(10_000)>5000
-        chosen = randrange(len(damaged_left))
+        damaged = choose(10_000)>5000
+        chosen = choose(len(damaged_left))
     else:
-        chosen = randrange(min(len(left),len(right)))
+        chosen = choose(min(len(left),len(right)))
     select_object_variant(data["m_badgeObjects"],chosen,enabled)
     for group in (left,right):
         select_object_variant(group,chosen if not damaged else None,enabled)
@@ -809,14 +809,14 @@ def select_frontline_objects(controller, enabled):
         select_object_variant(group,chosen if damaged else None,enabled)
 
 
-def song_sprite_overrides(controller, song_id):
+def song_sprite_overrides(controller, song_id, choose=randrange):
     data = controller.deref_parse_as_dict()
     rows = data["m_spriteInfos"]
     if not data["m_Enabled"] or not rows:
         return {}
     row = next((row for row in rows if row["m_songID"]==song_id),None)
     if row is None:
-        row = rows[randrange(len(rows))]
+        row = rows[choose(len(rows))]
     file = controller.deref().assets_file
     return {target["m_PathID"]:dereference(file,ref) for target,ref in zip(data["m_targetRenderers"],row["m_sprites"])
             if target["m_PathID"]}
@@ -895,6 +895,7 @@ def extract_source_gear(root,modes,*,song_id=None,portrait_choice=None):
     from gear_text import extract_gear_text
 
     mode, = modes
+    choose = randrange if portrait_choice is None else Random(portrait_choice).randrange
     root_path, components = next(walk(root))
     controllers = {name:ptr for name,ptr in scripts(components)}
     controller = controllers["SteamGearButtonsController"].deref_parse_as_dict()
@@ -1008,11 +1009,11 @@ def extract_source_gear(root,modes,*,song_id=None,portrait_choice=None):
         attached_scripts = tuple(scripts(components))
         for name,ptr in attached_scripts:
             if name == "ys":
-                select_gear_objects(ptr,selected_objects)
+                select_gear_objects(ptr,selected_objects,choose)
             elif name == "SteamGirlsFrontierFxFunction":
-                select_frontline_objects(ptr,selected_objects)
+                select_frontline_objects(ptr,selected_objects,choose)
             elif name == "SteamGearSongDetectSpriteRenderer":
-                sprite_overrides.update(song_sprite_overrides(ptr,song_id))
+                sprite_overrides.update(song_sprite_overrides(ptr,song_id,choose))
         if path[1:3] != ("FgPanel","AnalogGuide") or len(path) < 4 or path[3] not in guide_names:
             continue
         trigger = ("side_warning",guide_names[path[3]])

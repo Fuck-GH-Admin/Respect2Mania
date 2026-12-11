@@ -129,8 +129,11 @@ class Archive:
         return tuple(entry for entry in bundle.files.values() if isinstance(entry, SerializedFile))
 
     def close(self):
-        self._read_block.cache_clear()
+        self.release_blocks()
         self.stream.close()
+
+    def release_blocks(self):
+        self._read_block.cache_clear()
 
 
 class ArchiveSlice(RawIOBase):

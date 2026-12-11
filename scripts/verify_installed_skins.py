@@ -30,7 +30,12 @@ def verify_archive(skin, category, name):
         names = set(archive.namelist())
         ini = archive.read("skin.ini").decode("utf-8-sig")
         modes = tuple(map(int, re.findall(r"^Keys: (\d+)\r?$", ini, re.M)))
-        if modes != MODES or names != {"skin.ini", *skin.images}:
+        expected = {"skin.ini", *skin.images}
+        if skin.health_hud:
+            expected.add("MainHUDComponents.json")
+            if json.loads(archive.read("MainHUDComponents.json")) != skin.health_hud.layout():
+                raise ValueError("The exported health HUD does not match its preview layout")
+        if modes != MODES or names != expected:
             raise ValueError("Archive has missing assets or key modes")
         if category == "combo":
             fonts = ini.partition("\r\n[Fonts]\r\n")[2].partition("\r\n\r\n")[0].splitlines()

@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from io import BytesIO
 from struct import error as StructError
 
-import av
 from lz4.block import LZ4BlockError
 from UnityPy import Environment
 from UnityPy.helpers.ResourceReader import get_resource_data
@@ -66,7 +65,13 @@ def read_background_clip(ref):
 
 class BackgroundVideo:
     def __init__(self, data):
-        self.container = av.open(BytesIO(data))
+        import av
+
+        self.decoder_error = av.FFmpegError
+        try:
+            self.container = av.open(BytesIO(data))
+        except self.decoder_error as error:
+            raise ValueError(str(error)) from error
         try:
             self.stream = self.container.streams.video[0]
             if self.stream.time_base is None:
@@ -78,6 +83,9 @@ class BackgroundVideo:
             if self.duration <= 0:
                 raise ValueError("预览视频没有有效的时长。")
             self.frames = self.container.decode(self.stream)
+        except self.decoder_error as error:
+            self.container.close()
+            raise ValueError(str(error)) from error
         except Exception:
             self.container.close()
             raise
@@ -86,6 +94,12 @@ class BackgroundVideo:
         self.position = 0
 
     def frame(self, time):
+        try:
+            return self._frame(time)
+        except self.decoder_error as error:
+            raise ValueError(str(error)) from error
+
+    def _frame(self, time):
         position = max(0,time) % self.duration
         if position < self.position or position-self.position > .75:
             self.container.seek(self.first+int(position/self.time_base),stream=self.stream)

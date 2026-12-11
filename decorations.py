@@ -7,7 +7,7 @@ import re
 
 from PIL import Image, ImageChops
 
-from converter import (COLUMN_WIDTHS, LEGACY_SCALE, LEGACY_STAGE_FPS, Effect, PackedStageFrame,
+from converter import (COLUMN_WIDTHS, LEGACY_SCALE, LEGACY_STAGE_FPS, Effect, PackedStageFrame, PreviewStageFrame,
                        stage_loop_frames, stage_pixels, stage_sample_count, store_stage_frame)
 
 # A four-beat measure lasts two seconds at the 120 BPM export reference.
@@ -134,13 +134,15 @@ def layer_bounds(layer):
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def bake_slot(scene, slot, period, textures):
+def bake_slot(scene, slot, period, textures, *, preview_sides=None):
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QImage, QPainter
 
     from source_render import paint_source_layer
 
     count = stage_sample_count(period)
+    preview = preview_sides is not None
+    still = preview_sides is False and slot in ("left", "right")
     scene = fit_decoration_cycles(scene, period)
     times = (float(index * period / (count * LEGACY_STAGE_FPS)) for index in range(count))
     samples = [scene.layers(time, measure=time/MEASURE_SECONDS, decoration_slots=(slot,), settled=True)
@@ -194,7 +196,13 @@ def bake_slot(scene, slot, period, textures):
         finally:
             painter.end()
         rgba = target.convertToFormat(QImage.Format.Format_RGBA8888)
-        frames.append(store_stage_frame(Image.frombytes("RGBA", (width, height), rgba.bits()), count))
+        image = Image.frombytes("RGBA", (width, height), rgba.bits())
+        if still:
+            if image.getbbox():
+                frames.append(image)
+                break
+        else:
+            frames.append(store_stage_frame(image, count, preview=preview))
     boxes = [box for frame in frames if (box := frame.getbbox())]
     if not boxes:
         return None
@@ -213,9 +221,12 @@ def bake_slot(scene, slot, period, textures):
         overlap = round(overlap * scale)
         size = max(1, outer_width+overlap), height
         frames = [store_stage_frame(stage_pixels(frame).crop((x0, 0, x1, height))
-                                   .resize(size, Image.Resampling.LANCZOS), count) for frame in frames]
+                                   .resize(size, Image.Resampling.LANCZOS), len(frames), preview=preview)
+                  for frame in frames]
     first = frames[0]
-    if isinstance(first, PackedStageFrame):
+    if isinstance(first, PreviewStageFrame):
+        identical = all(first.pixels == frame.pixels for frame in frames[1:])
+    elif isinstance(first, PackedStageFrame):
         identical = all(first.png == frame.png for frame in frames[1:])
     else:
         identical = all(ImageChops.difference(first, frame).getbbox(alpha_only=False) is None for frame in frames[1:])
@@ -225,7 +236,7 @@ def bake_slot(scene, slot, period, textures):
                   source_bounds=(left, bottom, right, top))
 
 
-def extract_decorations(root, _modes):
+def extract_decorations(root, _modes, *, preview_sides=None):
     from source_preview import extract_source_gear
 
     # Key roots are excluded from the decoration slots. Use a consistent
@@ -233,4 +244,4 @@ def extract_decorations(root, _modes):
     scene = extract_source_gear(root, (4,), portrait_choice=0)
     textures = {}
     return {slot: effect for slot, period in decoration_periods(scene).items()
-            if (effect := bake_slot(scene, slot, period, textures)) is not None}
+            if (effect := bake_slot(scene, slot, period, textures, preview_sides=preview_sides)) is not None}

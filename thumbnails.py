@@ -138,9 +138,7 @@ class ThumbnailReader:
         try:
             return [(entry.name, self.read(entry)) for entry in entries]
         finally:
-            for files in self.converter.files.values():
-                for file in files:
-                    file._cache.clear()
+            self.converter.release_read_cache()
 
     def read(self, entry):
         try:

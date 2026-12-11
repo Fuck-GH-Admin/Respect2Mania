@@ -71,7 +71,7 @@ jobs:
       - name: Build Linux AppImage
         if: matrix.platform == 'linux'
         run: |
-          python -m PyInstaller --noconfirm --clean --noupx --onedir --name Respect2Mania --additional-hooks-dir "$PWD/packaging/hooks" --collect-data UnityPy --hidden-import UnityPy.resources --exclude-module fmod_toolkit --exclude-module pyfmodex --add-data "$PWD/build/notices:licenses" --specpath build app.py
+          python -m PyInstaller --noconfirm --clean --noupx --strip --onedir --name Respect2Mania --additional-hooks-dir "$PWD/packaging/hooks" --collect-data UnityPy --hidden-import UnityPy.resources --exclude-module fmod_toolkit --exclude-module pyfmodex --add-data "$PWD/build/notices:licenses" --specpath build app.py
           bash packaging/linux-appimage.sh
       - name: Test Windows release binary
         if: matrix.platform == 'windows'

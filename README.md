@@ -1,6 +1,6 @@
 # Respect2Mania
 
-浏览本机 DJMAX RESPECT V 的 Gear、音符、连击、判定、Fever 音效和 Clear 音效。将 Gear、音符、连击字形、判定及击键素材导出为 osu!mania 的 OSK 皮肤，支持 4K、5K、6K 和 8K。所选 Fever 和 Clear 原音也可随包保存。
+浏览本机 DJMAX RESPECT V 的 Gear、音符、连击、判定、Fever 音效和 Clear 音效。将 Gear、音符、连击字形、判定及击键素材导出为 osu!mania 的单舞台 OSK 皮肤，支持 1K 到 10K。所选 Fever 和 Clear 原音也可随包保存。
 
 谱面时钟、长键与 Gear 动画怎样影响 OSK 导出，见[谱面播放与皮肤导出](docs/谱面播放与皮肤导出.md)。
 
@@ -15,11 +15,27 @@
 
 窗口右下角可查看和复制版本号，也可打开仓库或反馈问题。提交问题时可附上版本号、操作系统和复现步骤。 [GitHub Issues](https://github.com/Fuck-GH-Admin/Respect2Mania/issues)
 
+## 快速上手
+
+首次打开会出现使用引导。高亮框指向当前步骤用到的控件，可以点击里面的按钮。用「上一步」「下一步」浏览，也可以点「跳过」。以后点窗口右上角的「使用引导」可以从头查看，右下角的「说明书」回到本页。
+
+![使用引导高亮左侧皮肤库，弹出卡片显示进度、跳过、上一步和下一步](docs/images/quickstart-guide.webp)
+
+1. 等 Steam 自动定位，或点「选择目录」指定 DJMAX 的安装位置。
+2. 从左侧选择音符、Gear 等组件。点「OSK 预览」检查它们在 osu!mania 里的布局。
+3. 勾选要用的键数，点「导出 .osk…」。保存后，用 osu! 打开 `.osk` 文件。
+
+![OSK 预览与右侧导出设置，包含光效、键数和导出按钮](docs/images/quickstart-export.webp)
+
 ## 选择和导出
 
 1. 左侧同一屏选择音符、Gear、判定、连击和两种音效。点击某一行会在下方显示该类素材。聚焦当前款式后，↑↓ 选择类别，←→ 切换选项。Coolbomb 默认跟随音符，开启「分开选择击键效果」可单选。音效行支持按钮或 Tab 试听，Clear 的两段可交替试听。
 2. 左侧、右侧和底部饰件默认跟随 Gear 一起切换。在右侧开启「取消绑定饰件」，可以留在 DJMAX 预览里分别替换三处饰件。混搭沿用各饰件在原预制体里的尺寸和位置，分数、键光与 SIDE TRACK 继续来自所选 Gear。
 3. 勾选要导出的键数，给皮肤命名并导出 OSK。osu! 会按目标客户端的判定规则游玩。
+
+导出默认勾选 4K、5K、6K、8K，可以另外勾选 1K、2K、3K、7K、9K 和 10K。新增键数从 DJMAX 普通按键的贴图重排，奇数键布局会使用 5B 的中键素材。DJMAX 的 SIDE TRACK 只在原版预览出现，Gear 左右饰件仍可以随包导出。osu!stable 的常规单舞台键数为 1K–9K，10K 单舞台使用 osu!lazer。 [stable 键数选项](https://osu.ppy.sh/wiki/en/Gameplay/Game_modifier/xK) · [lazer 单舞台定义](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/ManiaRuleset.cs)
+
+8K 默认用 6B 普通键素材排成八条等宽轨道。勾选「8K 使用 DJMAX L／R 素材」可将 8B 的两侧大键贴图用在最外两列，osu!mania 的列宽和输入规则照常。命令行用 `--djmax-8k-lr` 打开此选项。无键帽的 Gear 会使用透明键帽；带按下贴图的 Gear 会保留对应反馈，并按重排后的列宽缩放。 [lazer 普通列与特殊列](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Beatmaps/StageDefinition.cs)
 
 音符、Gear、判定和连击的列表会逐步显示原素材缩略图。音符名称旁的「球」「砖」按普通轨道短键的可见轮廓区分。「球」也包含星形、猫脸等紧凑图案，「砖」包含横向造型。搜索可以输入「球」「砖」，也可以组合名称，例如 `TAPSONIC 球`。
 
@@ -55,13 +71,19 @@
 
 OSK 预览的「下落」和「上滚」也决定导出的舞台布置。上滚时底饰正向移到顶部，osu!stable 会读取包里的上滚设置。在 osu!lazer 中，到 osu!mania 规则设置选择与样包相同的滚动方向。默认导出使用静态侧饰，开启「侧饰动画」后也会播放选中侧饰的循环帧。角色等跨过轨道外沿的侧饰会完整合成到舞台前景。命令行用 `--animate-sides` 开启动态侧饰，用 `--upscroll` 导出上滚布局。 [osu!mania 皮肤格式](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage) · [osu!stable 方向字段](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania)
 
+右侧「导出设置」可单独关闭「击中爆光」和「轨道键光」。前者控制短键、长键击中的 Coolbomb，后者控制按住键时亮起的光束。默认两项都开启，可先在「OSK 预览」里点「试玩」比较效果，再导出。关闭时包内会写入透明贴图，防止 osu! 补回默认光效。命令行分别用 `--no-hit-explosions` 和 `--no-stage-lights`。 [osu!mania 光效素材](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#lighting)
+
 各键数共用同宽的外框和统一的纵向投影。导出按场景中饰件的实际范围取样，带普通和 `@2x` 贴图，同布局的键数共用一组帧。超长循环若因双分辨率贴图需要使用 ZIP64，导出会以普通分辨率保留全部帧。Gear 的光柱沿用原精灵和逐列颜色，原版只靠光柱反馈的轨道使用透明键帽。节拍饰件以 120 BPM 为导出参考。混搭时会对齐各子动画的循环接缝，长周期动态侧饰需要较多编号帧。 [饰件播放与取样](docs/谱面播放与皮肤导出.md#用原版控制器决定导出取样)
 
-「OSK 预览」按 osu!lazer 的舞台图层、贴图尺寸和 `HitPosition` 绘制。下落的音符以前缘到达判定线为击键提示。血条外观跟随当前 Gear，血量和摆放由客户端处理，lazer 和 stable 的摆放规则有所不同。 [osu!mania 舞台贴图](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage) · [osu! 血条规范](https://osu.ppy.sh/wiki/en/Skinning/Interface#scorebar)
+「OSK 预览」按 osu!lazer 的舞台图层、贴图尺寸和 `HitPosition` 绘制。下落的音符以前缘到达判定线为击键提示。选用 Gear 时，判定高度按 DJMAX 可见画面投影，底饰和键数不会改变它。窄轨道居中。键帽保留原始形状和高低错落，只有宽度超过轨道的素材才等比缩小。切换键数、方向或皮肤时，旧画面会保留到新素材就绪。
 
-在「OSK 预览」里点「试玩」，用舞台下方显示的 osu!mania 默认键位打完一段有短键、长键和变速的测试谱。可切换 4K、5K、6K、8K，设置滚动方向和速度，按 Esc 结束。末尾显示上一次有效击键或松手的早晚偏差。「保存对照谱」将同一谱面和音频写成 `.osz`，可与导出的 `.osk` 一起放进独立 osu!lazer。对照时选择同样的键数、方向、速度和键位，并把规则设为无模组。工作台采用该谱的 OD 5 判定窗，音频输出的延迟还取决于本机设备。 [独立 osu!lazer](#独立-osulazer-测试客户端)
+「Gear 原位血条（lazer）」默认开启。OSK 预览和 osu!lazer 都把实时填充放进所选 Gear 的原血槽，Bus 保留左侧竖条，Arcaea 保留双侧轨。拆开饰件后如果换掉了血槽所在饰件，导出会用所选 Gear 的原填充图显示传统血条。给 osu!stable 导出时关闭此选项，命令行用 `--legacy-health`。血量增减继续由 osu!mania 计算。 [lazer 血条实现](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game/Skinning/LegacyHealthDisplay.cs) · [osu! 血条规范](https://osu.ppy.sh/wiki/en/Skinning/Interface#scorebar)
 
-「osu! 流速」使用 lazer 的 1.0–40.0 刻度，可按 0.1 调整，默认 8.0。鼠标悬停可查看基准滚动时间。流速是游玩设置，导入皮肤后可在 osu!mania 规则设置中填入同样的值。 [osu!lazer 的滚动设置](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Configuration/ManiaRulesetConfigManager.cs)
+在「OSK 预览」里用键数下拉菜单选 1K–10K。点「试玩」，用舞台下方显示的 osu!lazer 默认键位打一段有短键、长键和变速的测试谱。可以设置滚动方向和速度，按 Esc 结束。末尾显示上一次有效击键或松手的早晚偏差。「保存对照谱」将同一谱面和音频写成 `.osz`，可与导出的 `.osk` 一起放进独立 osu!lazer。对照时选择同样的键数、方向、速度和键位，并把规则设为无模组。工作台采用该谱的 OD 5 判定窗，音频输出的延迟还取决于本机设备。 [独立 osu!lazer](#独立-osulazer-测试客户端)
+
+「osu! 流速」使用 lazer 的 1.0–40.0 刻度，可按 0.1 调整，默认 8.0。鼠标悬停可查看基准滚动时间。流速是游玩设置，导入皮肤后可在 osu!mania 规则设置中填入同样的值。Bus 车身上的 `SPEED` 是 DJMAX 的游戏内读数，在原版预览中随「DJMAX 速度」更新。 [osu!lazer 的滚动设置](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Configuration/ManiaRulesetConfigManager.cs)
+
+导入 OSK 后，判定窗口、长键判定、计分和输入由 osu!mania 控制。音符尺寸、轨道宽度、判定线高度和光效会改变视觉对齐与读谱感受。对照两个皮肤时，可以用同一张谱和相同的流速、键位及模组。 [osu!lazer 判定窗口](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Scoring/ManiaHitWindows.cs) · [osu!mania 皮肤配置](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania)
 
 预览只生成当前查看的键数。勾选右侧的导出键数后，预览可以继续播放，保存时会生成所有勾选的配置。
 
@@ -93,10 +115,12 @@ python -m scripts.verify_source_preview --report test-results/source-preview.jso
 python -m scripts.verify_installed_skins --report test-results/installed-skins.jsonl
 ```
 
-本机全量验证会重新打包每个可导出皮肤，检查 4K、5K、6K 和 8K 的引用、PNG 与 ZIP，逐字节验证随包音效，并读取目录中的其他皮肤素材。源预览验证也会解码两类音效，可通过 --category sound 单独运行。JSONL 报告保存在给定位置。需要指定安装位置时可加 --game。测试用皮肤和游戏资产从本机读取。
+本机全量验证会重新打包每个可导出皮肤，检查 1K–10K 的引用、PNG 与 ZIP，逐字节验证随包音效，并读取目录中的其他皮肤素材。源预览验证继续按 DJMAX 的 4B、5B、6B、8B 读取，也会解码两类音效，可通过 `--category sound` 单独运行。JSONL 报告保存在给定位置。需要指定安装位置时可加 `--game`。测试用皮肤和游戏资产从本机读取。
 
 ## 构建
 
-[GitHub Actions 工作流](.github/workflows/release.yml) 在各自的平台上构建及验证单文件发行包。Windows 步骤会检查 PE 清单中的 asInvoker 和 uiAccess=false。v 开头的版本标签会在两个平台均通过后生成发布草稿。用打包后的程序读过实际安装并核对下载文件后，再发布草稿。
+[GitHub Actions 工作流](.github/workflows/release.yml) 在各自的平台上构建及验证单文件发行包。Windows 步骤会检查 PE 清单中的 asInvoker 和 uiAccess=false。v 开头的版本标签会在两个平台均通过后生成发布草稿。打标签前在 [发行说明](packaging/release-notes.md) 写明本次新增、改进和修复，安装与使用说明维护在本 README。用打包后的程序读过实际安装并核对下载文件后，再发布草稿。
+
+发版前用 `python -m scripts.capture_onboarding` 刷新快速上手配图，并核对本页中的按钮名称和步骤。Steam 无法自动定位时可加 `--game '/路径/DJMAX RESPECT V'`。两张图生成到 `docs/images/`，截图里会用通用路径替换本机安装位置。
 
 本地复现构建可安装 packaging/requirements.txt，然后运行工作流中的同平台命令。发行包内含 [第三方声明](packaging/THIRD_PARTY.md) 和依赖提供的许可证。

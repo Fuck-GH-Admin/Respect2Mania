@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from converter import DECORATION_SLOTS, Converter, MODES, SIDE_TRACKS, TRACKS
+from converter import DECORATION_SLOTS, SOURCE_MODES, Converter, SIDE_TRACKS, TRACKS
 from background import BackgroundVideo
 from gear_health import HP_DAMAGE, HP_FULL, HP_RECOVER
 from preview_demo import (
@@ -405,7 +405,7 @@ def verify_gear(converter, name, mode):
 def verify_mixed_decorations(converter):
     slots = dict(zip(DECORATION_SLOTS,("GearD2","GearS19","GearBus"),strict=True))
     counts = {}
-    for mode in MODES:
+    for mode in SOURCE_MODES:
         base_gear = converter.extract("source_gear","GearVex2",(mode,))
         donors = {slot:converter.extract("source_gear",name,(mode,)) for slot,name in slots.items()}
         preview = SourcePresentation(base_gear,(),{},{},decorations=donors)
@@ -871,7 +871,7 @@ def verify_game_over(converter):
 
 def verify_key_guide(converter):
     guide = converter.stage_opening.key_guide
-    if guide is None or set(guide.scenes)!=set(MODES):
+    if guide is None or set(guide.scenes)!=set(SOURCE_MODES):
         raise ValueError("Missing an installed button-mode key guide")
     counts = {4:6,5:8,6:8,8:10}
     for mode,count in counts.items():
@@ -971,7 +971,7 @@ def main():
                     verify_sounds(installation,record,counts,failures)
                     continue
                 for asset in converter.catalog[category]:
-                    for mode in MODES if category not in ("combo", "judgement") else (None,):
+                    for mode in SOURCE_MODES if category not in ("combo", "judgement") else (None,):
                         row = {"category": category, "asset": asset.name, "mode": mode}
                         counts[category] += 1
                         try:

@@ -12,8 +12,13 @@ from wave import open as wave_open
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-KEY_LABELS = {4: ("D", "F", "J", "K"), 5: ("D", "F", "Space", "J", "K"),
-              6: ("S", "D", "F", "J", "K", "L"), 8: ("A", "S", "D", "F", "J", "K", "L", ";")}
+KEY_LABELS = {
+    1: ("Space",), 2: ("F", "J"), 3: ("F", "Space", "J"),
+    4: ("D", "F", "J", "K"), 5: ("D", "F", "Space", "J", "K"),
+    6: ("S", "D", "F", "J", "K", "L"), 7: ("S", "D", "F", "Space", "J", "K", "L"),
+    8: ("A", "S", "D", "F", "J", "K", "L", ";"), 9: ("A", "S", "D", "F", "Space", "J", "K", "L", ";"),
+    10: ("A", "S", "D", "F", "V", "N", "J", "K", "L", ";"),
+}
 DEFAULT_SPEED = 8.0
 SPEED_RANGE = (1.0, 40.0)
 SPEED_STEP = 0.1
@@ -88,16 +93,23 @@ class PracticeChart:
 
 def practice_chart(keys):
     centre = (keys-1)//2
-    inner_left = 2 if keys == 4 else 1
+    inner_left = 2 if keys == 4 else min(1, keys-1)
     notes = [ManiaNote(0, 2000), ManiaNote(keys-1, 2500), ManiaNote(centre, 3000, 5750),
              ManiaNote(0, 3500), ManiaNote(keys-1, 3500), ManiaNote(inner_left, 4000),
-             ManiaNote(keys-2, 4500), ManiaNote(0, 5000), ManiaNote(keys-1, 5500)]
+             ManiaNote(max(0, keys-2), 4500), ManiaNote(0, 5000), ManiaNote(keys-1, 5500)]
     notes.extend(ManiaNote(lane, 6250+250*lane) for lane in range(keys))
     notes.extend((ManiaNote(centre, 8500, 10750), ManiaNote(keys-1, 9000, 10250),
                   ManiaNote(0, 9500), ManiaNote(0, 10500), ManiaNote(keys-1, 11250),
                   ManiaNote(0, 11250), ManiaNote(centre, 12000)))
     notes.sort(key=lambda note: (note.start, note.lane))
-    return PracticeChart(keys, tuple(notes), ((0, 1), (4000, .5), (5000, 1.5), (6500, 1),
+    # With fewer columns, a chord or an extra short note can land on an occupied lane.
+    available = [0]*keys
+    playable = []
+    for note in notes:
+        if note.start > available[note.lane]:
+            playable.append(note)
+            available[note.lane] = note.end or note.start
+    return PracticeChart(keys, tuple(playable), ((0, 1), (4000, .5), (5000, 1.5), (6500, 1),
                                                (9000, .75), (11000, 1)), 13250)
 
 

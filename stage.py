@@ -4,8 +4,8 @@ from bisect import bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from itertools import accumulate
+from weakref import ref
 
-from av import FFmpegError
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
@@ -32,7 +32,7 @@ INK = QColor("#93a1bb")
 ACCENT = QColor("#7eedcc")
 OPENING_FADE_SECONDS = .65
 KEY_GUIDE_OVERLAP_SECONDS = .3
-TINT_CACHE_BYTES = 64*1024*1024
+IMAGE_CACHE_BYTES = 32*1024*1024
 OSU_COMBO_PULSE_MS = 300
 OSU_COMBO_ROLL_MS = 20
 OSU_LIGHT_RELEASE_MS = 250
@@ -74,10 +74,10 @@ class PreviewStage(QWidget):
         self.practice_timer.timeout.connect(self.advance_practice)
         self.frame = -1
         self.pending = False
+        self.pending_message = "正在更新预览…"
         self.placeholder = "正在寻找 DJMAX 安装"
-        self.images = {}
-        self.tinted_images = OrderedDict()
-        self.tinted_bytes = 0
+        self.images = OrderedDict()
+        self.image_bytes = 0
         self.source = None
         self.timing_style = "both"
         self.timing_setting = "NORMAL"
@@ -193,8 +193,7 @@ class PreviewStage(QWidget):
         self.images.clear()
         self.last_packed_picture = None
         self.osk_animations = {}
-        self.tinted_images.clear()
-        self.tinted_bytes = 0
+        self.image_bytes = 0
         animated_notes = skin and any(lane.animations for lane in skin.notes.get(mode, ()))
         foreground = skin.stage_foregrounds.get(mode) if skin else None
         self.animate_stage = bool(source or animated_notes or (foreground and len(foreground.frames) > 1))
@@ -461,7 +460,7 @@ class PreviewStage(QWidget):
             try:
                 self.failure_video = BackgroundVideo(media.video)
                 self.failure_video.frame(0)
-            except (FFmpegError,ValueError,IndexError):
+            except (ValueError,IndexError):
                 self.close_failure_video()
         self.failure_start = self.demo_time()
         self.failure_triggered.emit()
@@ -506,7 +505,7 @@ class PreviewStage(QWidget):
             if self.background_video is None:
                 self.background_video = BackgroundVideo(self.source.background.video)
             return self.background_video.frame(time)
-        except (FFmpegError,ValueError,IndexError) as error:
+        except (ValueError,IndexError) as error:
             self.close_background_video()
             self.background_failed_once = True
             self.background_failed.emit(str(error))
@@ -655,24 +654,27 @@ class PreviewStage(QWidget):
                 picture = QImage(rgba.tobytes(), rgba.width, rgba.height, rgba.width*4, QImage.Format.Format_RGBA8888)
                 self.last_packed_picture = image, picture.copy()
             return self.last_packed_picture[1]
-        tinted = tint != WHITE
-        cache = self.tinted_images if tinted else self.images
-        key = (id(image),tint) if tinted else id(image)
-        if key not in cache:
-            rgba = image if image.mode == "RGBA" else image.convert("RGBA")
-            if tinted:
-                rgba = ImageChops.multiply(rgba,Image.new("RGBA",rgba.size,(*tint,255)))
-            packed = QImage(rgba.tobytes(),rgba.width,rgba.height,rgba.width*4,QImage.Format.Format_RGBA8888)
-            picture = packed.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied) if tinted else packed.copy()
-            cache[key] = picture
-            if tinted:
-                self.tinted_bytes += picture.sizeInBytes()
-                while len(cache)>1 and self.tinted_bytes>TINT_CACHE_BYTES:
-                    _,stale = cache.popitem(last=False)
-                    self.tinted_bytes -= stale.sizeInBytes()
-        elif tinted:
-            cache.move_to_end(key)
-        return cache[key]
+        key = id(image), tint
+        if key in self.images:
+            original, picture = self.images[key]
+            if original() is image:
+                self.images.move_to_end(key)
+                return picture
+            self.image_bytes -= picture.sizeInBytes()
+            del self.images[key]
+        rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+        if tint != WHITE:
+            rgba = ImageChops.multiply(rgba, Image.new("RGBA", rgba.size, (*tint, 255)))
+        packed = QImage(rgba.tobytes(), rgba.width, rgba.height, rgba.width*4, QImage.Format.Format_RGBA8888)
+        picture = packed.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        size = picture.sizeInBytes()
+        if size <= IMAGE_CACHE_BYTES:
+            while self.image_bytes + size > IMAGE_CACHE_BYTES:
+                _, (_, stale) = self.images.popitem(last=False)
+                self.image_bytes -= stale.sizeInBytes()
+            self.images[key] = ref(image), picture
+            self.image_bytes += size
+        return picture
 
     def sprite(self, painter, image, rect, stretch=False, tint=WHITE):
         if image is None:
@@ -721,9 +723,14 @@ class PreviewStage(QWidget):
         else:
             self.paint_playfield(painter, outer)
         if self.pending:
+            message = self.pending_message
+            width = painter.fontMetrics().horizontalAdvance(message) + 28
+            badge = QRectF(outer.center().x()-width/2, outer.top()+12, width, 28)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(10, 15, 23, 120))
-            painter.drawRoundedRect(outer, 14, 14)
+            painter.setBrush(QColor("#26222c"))
+            painter.drawRoundedRect(badge, 10, 10)
+            painter.setPen(INK)
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, message)
 
     def source_field(self, outer):
         scale = min((outer.width()-20)/STAGE_WIDTH, (outer.height()-32)/STAGE_HEIGHT)
@@ -881,7 +888,7 @@ class PreviewStage(QWidget):
                 if frame := self.failure_video.frame(time):
                     self.paint_background(painter,field,frame,1)
                     return
-            except (FFmpegError,ValueError,IndexError):
+            except (ValueError,IndexError):
                 self.close_failure_video()
         painter.fillRect(field,QColor("#0c101a"))
         painter.setPen(INK)
@@ -1229,13 +1236,24 @@ class PreviewStage(QWidget):
         fill, fill_density = self.osk_texture("scorebar-colour")
         if bg is None or fill is None:
             return
+        health = self.practice.health if self.practice else self.manual_health[-1][1] if self.manual_health else 1
+        if hud := self.skin.health_hud:
+            width, height = fill.width*scale/fill_density, fill.height*scale/fill_density
+            x = screen.center().x()+hud.x*scale
+            for row in hud.rows:
+                painter.save()
+                painter.translate(x, screen.top()+row*scale)
+                painter.rotate(-90*hud.direction)
+                painter.setClipRect(QRectF(0, 0, width*health, height), Qt.ClipOperation.IntersectClip)
+                self.sprite(painter, fill, QRectF(0, 0, width, height), stretch=True)
+                painter.restore()
+            return
         x, y = screen.left(), screen.top()
         texture_scale = scale / LEGACY_SCALE
         self.sprite(painter, bg, QRectF(x, y, bg.width*texture_scale/density, bg.height*texture_scale/density),
                     stretch=True)
         rect = QRectF(x+3*scale, y+10*scale, fill.width*texture_scale/fill_density,
                       fill.height*texture_scale/fill_density)
-        health = self.practice.health if self.practice else self.manual_health[-1][1] if self.manual_health else 1
         painter.save()
         painter.setClipRect(rect.adjusted(0, 0, -rect.width()*(1-health), 0))
         self.sprite(painter, fill, rect, stretch=True)

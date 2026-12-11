@@ -19,5 +19,6 @@ install -m 644 packaging/respect2mania.desktop packaging/respect2mania.png build
 install -m 644 LICENSE build/AppDir/
 ln -sfn respect2mania.png build/AppDir/.DirIcon
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 build/tools/appimagetool \
-  --no-appstream --runtime-file build/tools/runtime build/AppDir dist/Respect2Mania-linux-x86_64.AppImage
+  --no-appstream --comp zstd --mksquashfs-opt=-Xcompression-level --mksquashfs-opt=19 \
+  --runtime-file build/tools/runtime build/AppDir dist/Respect2Mania-linux-x86_64.AppImage
 chmod +x dist/Respect2Mania-linux-x86_64.AppImage
