@@ -5,3 +5,6 @@ pub mod bundle;
 pub mod layout;
 pub mod note_design;
 pub mod osk;
+pub mod chart_clock;
+pub mod unity_curves;
+pub mod practice;

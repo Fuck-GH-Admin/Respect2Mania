@@ -1,0 +1,77 @@
+use respect2mania::{chart_clock::ChartClock,practice::*,unity_curves::{sample,Keyframe,VisualTween}};
+use std::collections::{BTreeMap,BTreeSet};
+use std::io::{Cursor,Read};
+fn close(a:f64,b:f64){assert!((a-b).abs()<1e-8,"{a} != {b}");}
+#[test]
+fn clock_and_hold_count(){
+    let clock=ChartClock::new(&[(0.0,120.0),(4.0,180.0),(20.0/3.0,120.0)],192).unwrap();
+    close(clock.initial_rate(),96.0);close(clock.tick_at(4.0),384.0);close(clock.tick_at(20.0/3.0),768.0);
+    for time in [-1.0,0.0,3.0,4.0,5.0,20.0/3.0,9.0]{close(clock.time_at(clock.tick_at(time)),time);}
+    let ticks=clock.sustain_times(0.0,1.0,0.3,Some(1.0)).unwrap();
+    assert_eq!(ticks.len(),9);close(ticks[0],10.0/96.0);close(ticks[1],20.0/96.0);
+    for time in &ticks[2..]{close(*time,97.0/96.0);}
+    assert!(clock.sustain_times(0.0,0.01,0.01,None).unwrap().is_empty());
+    assert!(ChartClock::new(&[(1.0,120.0)],192).is_err());
+    assert!(ChartClock::new(&[(0.0,120.0),(0.0,180.0)],192).is_err());
+}
+#[test]
+fn curves_and_tween(){
+    let keys=[Keyframe::unweighted(0.0,0.0,1.0,1.0),Keyframe::unweighted(1.0,1.0,1.0,1.0)];
+    close(sample(&keys,0.25,false).unwrap(),0.25);close(sample(&keys,0.25,true).unwrap(),0.0);
+    let mut weighted=keys;weighted[0].weighted_mode=2;weighted[0].out_weight=0.6;
+    assert!((sample(&weighted,0.4,false).unwrap()-0.4).abs()<1e-6);
+    weighted[0].out_slope=f64::INFINITY;close(sample(&weighted,0.5,false).unwrap(),0.0);
+    let tween=VisualTween{position:[0.0,0.0],scale:[1.0,1.0],alpha:1.0,rgb:[1.0,0.5,0.0],speed:2.0,duration:1.0,
+        curves:BTreeMap::from([("m_positionX".to_owned(),keys.to_vec())])};
+    close(tween.pose(0.25)[0],0.5);close(tween.pose(2.0)[0],1.0);assert_eq!(tween.tint(0.0),[255,128,0]);
+}
+#[test]
+fn speed_sv_and_lanes(){
+    close(scroll_time(1.0),11485.0);assert_eq!(scroll_time(DEFAULT_SPEED) as i32,1435);
+    let chart=practice_chart(5).unwrap();
+    close(chart.distance_at(4500.0)-chart.distance_at(3500.0),750.0);
+    close(chart.distance_at(5500.0)-chart.distance_at(4500.0),1000.0);
+    close(chart.y_at(3000.0,3000.0,291.0,DEFAULT_SPEED),291.0);
+    for keys in 1..=10{
+        let chart=practice_chart(keys).unwrap();
+        assert_eq!(key_labels(keys).unwrap().iter().collect::<BTreeSet<_>>().len(),keys);
+        assert_eq!(chart.notes.iter().map(|n|n.lane).collect::<BTreeSet<_>>(),(0..keys).collect());
+        let mut available=vec![0;keys];
+        for note in &chart.notes{assert!(note.start>available[note.lane]);available[note.lane]=note.end.unwrap_or(note.start);}
+        let osu=chart.osu();
+        for (note,row) in chart.notes.iter().zip(osu.split("[HitObjects]\n").nth(1).unwrap().lines()){
+            assert_eq!(row.split(',').next().unwrap().parse::<usize>().unwrap()*keys/512,note.lane);
+        }
+    }
+}
+#[test]
+fn practice_zip_and_pcm(){
+    let chart=practice_chart(5).unwrap();
+    let bytes=write_practice_archive(&chart,Cursor::new(Vec::new())).unwrap().into_inner();
+    let mut zip=zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert_eq!(zip.len(),3);
+    let mut osu=String::new();zip.by_name("Respect2Mania Skin Check [5K].osu").unwrap().read_to_string(&mut osu).unwrap();
+    assert_eq!(osu,chart.osu());assert!(osu.contains("256,192,3000,128,0,5750:"));
+    let mut wav=vec![];zip.by_name("check.wav").unwrap().read_to_end(&mut wav).unwrap();
+    assert_eq!(&wav[..4],b"RIFF");assert_eq!(&wav[8..12],b"WAVE");
+    assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()),SAMPLE_RATE as u32);
+    assert_eq!(wav.len(),44+chart.duration as usize*SAMPLE_RATE/1000*2);
+    assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize,wav.len()-44);
+}
+#[test]
+fn input_chords_hold_release_and_regrab(){
+    assert_eq!(hit_result(19.5),Some(0));assert_eq!(hit_result(-19.51),Some(1));
+    assert_eq!(hit_result(HIT_WINDOWS[MISS]),Some(MISS));assert!(hit_result(HIT_WINDOWS[MISS]+0.01).is_none());
+    let mut state=PracticeState::new(practice_chart(5).unwrap());
+    assert!(state.press(0,2000.0));assert!(!state.press(0,2010.0));state.release(0,2020.0);
+    state.press(4,2500.0);state.release(4,2520.0);state.press(2,3000.0);
+    assert!(state.press(0,3500.0));assert!(state.press(4,3500.0));assert_eq!(state.pressed,BTreeSet::from([0,2,4]));assert_eq!(state.combo,5);
+    let mut state=PracticeState::new(practice_chart(5).unwrap());
+    state.press(2,2986.0);assert!(state.notes.iter().find(|n|n.note.end.is_some()).unwrap().pinned());
+    assert!(state.release(2,5778.0));let hit=state.last_hit.unwrap();assert_eq!(hit.result,0);assert_eq!(hit.offset,Some(28.0));
+    assert_eq!(state.hold_lights[&2],(2986.0,Some(5778.0)));
+    let mut state=PracticeState::new(practice_chart(5).unwrap());
+    state.press(2,3000.0);assert!(!state.release(2,4300.0));
+    let hold=state.notes.iter().find(|n|n.note.end.is_some()).unwrap();assert!(!hold.pinned());assert_eq!(hold.missed_at,Some(4300.0));
+    state.press(2,4500.0);assert!(state.release(2,5750.0));assert_eq!(state.last_hit.unwrap().result,MISS-1);
+}

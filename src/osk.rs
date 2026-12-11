@@ -130,6 +130,12 @@ pub fn write_archive<W:Write+Seek>(skin:&Skin,stream:W,name:&str,author:&str)->i
 }
 pub fn write_skin(skin:&Skin,path:&Path,name:&str,author:&str)->io::Result<PathBuf>{
     let destination=if path.is_dir(){path.join(skin_filename(name))}else if path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("osk")){path.to_owned()}else{path.with_extension("osk")};
+    publish_new(&destination, |file| write_archive(skin,file,name,author))?;
+    Ok(destination)
+}
+/// Shared no-clobber publisher for generated skins and practice maps.
+pub(crate) fn publish_new<F>(destination:&Path,write:F)->io::Result<()>
+where F:FnOnce(std::fs::File)->io::Result<std::fs::File> {
     // Stage in a same-directory, exclusively created temporary file; never replace a skin.
     // A hard link publishes atomically on filesystems that support it. On other filesystems
     // report the error rather than silently overwriting the destination.
@@ -144,10 +150,10 @@ pub fn write_skin(skin:&Skin,path:&Path,name:&str,author:&str)->io::Result<PathB
         }
     }
     let (temp,file)=staged.ok_or_else(||io::Error::new(io::ErrorKind::AlreadyExists,"No free staging file"))?;
-    let result=(||{let file=write_archive(skin,file,name,author)?;file.sync_all()?;drop(file);fs::hard_link(&temp,&destination)})();
+    let result=(||{let file=write(file)?;file.sync_all()?;drop(file);fs::hard_link(&temp,destination)})();
     let removed=fs::remove_file(&temp);
     result?;removed?;
-    Ok(destination)
+    Ok(())
 }
 pub fn archive_bytes(skin:&Skin,name:&str,author:&str)->io::Result<Vec<u8>>{
     write_archive(skin,Cursor::new(Vec::new()),name,author).map(Cursor::into_inner)

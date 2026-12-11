@@ -30,7 +30,7 @@ jobs:
           rustc --version
           cargo --version
       - name: Source tests
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
       - name: Release-mode development binary
         run: cargo build --release --locked
       - name: Smoke test and size audit (partial implementation, not final release)
@@ -48,6 +48,8 @@ jobs:
           fi
           "$binary" --version
           "$binary" --help
+          "$binary" --custom-demo build/rust-audit/custom-demo.osk --note-scale 70
+          "$binary" --practice-demo 5 build/rust-audit/practice-demo.osz
           wc -c "$binary" | tee build/rust-audit/binary-size.txt
           echo 'This is the partial Rust development binary, NOT a complete app or AppImage.' >> build/rust-audit/binary-size.txt
       - name: Upload verification reports

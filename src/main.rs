@@ -1,3 +1,4 @@
+use respect2mania::practice::{practice_chart, write_practice_chart};
 use respect2mania::note_design::NoteDesign;
 use respect2mania::osk::{custom_skin, write_skin};
 use respect2mania::bundle::Archive;
@@ -24,6 +25,13 @@ fn run() -> Result<(), String> {
             let path = args.next();
             if args.next().is_some() { return Err("用法: respect2mania --locate [目录]".into()); }
             println!("{}", installation(path)?.aa.display());
+        }
+        Some("--practice-demo") => {
+            let keys = args.next().and_then(|s|s.to_str().and_then(|s|s.parse::<usize>().ok())).ok_or("需要 1–10 的键数。")?;
+            let path = args.next().ok_or("需要输出路径。")?;
+            if args.next().is_some() { return Err("用法: respect2mania --practice-demo <键数> <路径>".into()); }
+            let chart = practice_chart(keys).map_err(|e|e.to_string())?;
+            println!("{}", write_practice_chart(&chart, Path::new(&path)).map_err(|e|e.to_string())?.display());
         }
         Some("--custom-demo") => {
             let path = args.next().ok_or("--custom-demo 需要输出路径。")?;
@@ -67,7 +75,7 @@ fn run() -> Result<(), String> {
             eprintln!("Rust 开发版本：音效、预览与 OSK 导出尚未迁移。");
         }
         None | Some("--help") => {
-            println!("Respect2Mania Rust 开发版本\n--version\n--locate [游戏、aa 或 Steam 目录]\n--list [--game <目录>]\n--bundle-info <文件>\n--custom-demo <输出路径> [--note-scale 50–100]\n当前提供资源定位、皮肤目录枚举、UnityFS 目录读取和自定义音符 OSK 样包；完整游戏素材导出、音效和预览尚未迁移。");
+            println!("Respect2Mania Rust 开发版本\n--version\n--locate [游戏、aa 或 Steam 目录]\n--list [--game <目录>]\n--bundle-info <文件>\n--custom-demo <输出路径> [--note-scale 50–100]\n--practice-demo <键数> <输出路径>\n当前提供资源定位、皮肤目录枚举、UnityFS 目录读取和自定义音符 OSK 样包；完整游戏素材导出、音效和预览尚未迁移。");
         }
         _ => return Err("未知或无效参数；请使用 --help。".into()),
     }

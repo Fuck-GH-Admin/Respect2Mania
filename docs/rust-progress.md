@@ -64,6 +64,21 @@
 - 依赖：image 0.25.6 关闭默认，仅 png；zip 2.4.2 关闭默认，使用 Stored，不启用 Deflate/BZip2/Zstd/加密等。暂保持现有 Rust 1.85.1。所有传递版本将根据本次 CI 实际生成的新锁文件更新，之后使用 --locked。
 - 验证：R05 新增测试及实际生成样包尚待 CI。真实资源接入、GUI、音频、媒体生产后端和实机客户端仍未完成。
 
+## R05 实测回执
+
+- CI 48847704750 Linux 14 项合成测试全部通过，开发 ELF 764,400 B；Windows 的测试、构建、启动检查均已通过。真实游戏资源及客户端仍待验收。
+- 本次提交采用该 CI 实际生成的完整 Cargo.lock；后续测试使用 --locked。
+- 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48847704750
+
+## R06 — 谱面时钟、Unity 曲线、osu! 试玩核心
+
+- 迁移 DJMAX 多段 BPM 时钟、tick/time 双向换算与长键计数；Unity 标量/逐分量曲线采样（Hermite/加权 Bezier、阶跃、无限斜率和速度/时长限制）。
+- 迁移 osu!mania 1K–10K 试玩谱面、SV 距离计算、键位标签、判定窗口、按键/长键释放、断连与重抓限制、连击、血量；生成合成节拍音、WAV、OSZ 对照谱。
+- 新增 --practice-demo <键数> <路径>；共享 OSK 的不覆盖发布逻辑。对照谱使用 Stored ZIP，未引入额外压缩算法；客户端实际兼容性仍待实机验收。
+- 不新增 crate。CI 增加实际运行 Rust EXE/ELF 生成自定义 OSK 和练习 OSZ 的 smoke，全部合成，不含游戏素材。
+- 本机待测：长键/变速/键位实机行为、曲线与原版 prefab 对照、osu! 实机导入。真实 Unity 对象解析及 GUI/音频设备/生产视频仍未完成。
+- R06 CI 待回执。
+
 ## 验收状态
 
-当前为 Rust 开发骨架、Steam 发现及 Addressables 目录枚举功能，未实现 Unity 资源提取、OSK 导出、完整 GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。
+当前为 Rust 开发骨架、Steam/Addressables/UnityFS 读取、独立音符 OSK 写入和试玩逻辑；尚未完成 Unity 对象/纹理提取、完整游戏皮肤导出、GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。
