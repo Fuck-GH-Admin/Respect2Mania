@@ -4,7 +4,14 @@ version = "0.1.11"
 edition = "2021"
 publish = false
 
+[features]
+default = ["audio"]
+audio = ["dep:respect2mania-audio"]
+# Test-only, never in the normal build.
+audio-null-probe = ["audio", "respect2mania-audio/null-probe"]
+
 [dependencies]
+respect2mania-audio = { path = "../rust-audio", optional = true, default-features = false }
 respect2mania = { path = ".." }
 # Reuse the verified bounded asset adapter; no new parser or renderer.
 respect2mania-unity-probe = { path = "../experiments/unity-probe" }

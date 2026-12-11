@@ -48,8 +48,13 @@ struct Workbench {
     textures: Vec<LaneTextures>,
     speed: f64,
     practice: Option<(Instant, PracticeState)>,
+    sound_enabled: bool,
+    #[cfg(feature="audio")]
+    audio: Option<respect2mania_audio::Playback>,
     smoke: Option<PathBuf>,
     smoke_original: bool,
+    #[cfg(feature="audio-null-probe")]
+    smoke_audio: Option<(Instant,respect2mania_audio::Playback)>,
     smoke_frames: usize,
 }
 impl Workbench {
@@ -83,7 +88,8 @@ impl Workbench {
             name: "Respect2Mania Custom".into(), output: String::new(),
             status: "Rust development build — original and custom note export; other components pending.".into(),
             preview_key: None, textures: Vec::new(), speed: practice::DEFAULT_SPEED,
-            practice: None, smoke, smoke_original, smoke_frames: 0,
+            practice: None, sound_enabled:cfg!(feature="audio"), #[cfg(feature="audio")] audio:None,
+            smoke, smoke_original, #[cfg(feature="audio-null-probe")] smoke_audio:None, smoke_frames: 0,
         }
     }
     fn start_load(&mut self, automatic: bool) {
@@ -123,8 +129,27 @@ impl Workbench {
             Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
         }
     }
+    fn stop_practice(&mut self){
+        self.practice=None;
+        #[cfg(feature="audio")]
+        {self.audio=None;}
+    }
+    fn start_practice(&mut self){
+        self.stop_practice();
+        let chart=match practice::practice_chart(self.keys){Ok(chart)=>chart,Err(error)=>{self.status=error.to_string();return;}};
+        if self.sound_enabled{
+            #[cfg(feature="audio")]
+            match respect2mania_audio::Playback::practice(&chart){
+                Ok(audio)=>self.audio=Some(audio),
+                Err(error)=>{self.status=format!("Audio unavailable: {error}. Disable sound for silent practice.");return;}
+            }
+            #[cfg(not(feature="audio"))]
+            {self.status="This build has no audio backend; use silent practice.".into();return;}
+        }
+        self.practice=Some((Instant::now(),PracticeState::new(chart)));
+    }
     fn use_custom(&mut self){
-        self.original=None;self.preview_key=None;self.textures.clear();self.practice=None;
+        self.original=None;self.preview_key=None;self.textures.clear();self.stop_practice();
         self.name="Respect2Mania Custom".into();
     }
     fn start_original(&mut self){
@@ -136,7 +161,7 @@ impl Workbench {
         };
         let tpk=self.tpk.trim().to_owned();let lr=self.load_lr;
         let (send,recv)=mpsc::channel();self.original_loading=Some(recv);
-        self.status=format!("Loading original note {}…",asset.name);self.practice=None;
+        self.status=format!("Loading original note {}…",asset.name);self.stop_practice();
         std::thread::spawn(move||{
             let result=(||{
                 let mut store=AssetStore::new();
@@ -180,7 +205,7 @@ impl Workbench {
         let original_lanes=match &self.original{
             Some(original)=>match prepare_original_notes(&original.source,&[self.keys],&self.design,original.lr){
                 Ok(mut lanes)=>lanes.remove(&self.keys),
-                Err(error)=>{self.status=format!("Preview failed: {error}");self.textures.clear();self.practice=None;self.preview_key=Some((self.keys,self.design.clone()));return;}
+                Err(error)=>{self.status=format!("Preview failed: {error}");self.textures.clear();self.stop_practice();self.preview_key=Some((self.keys,self.design.clone()));return;}
             },
             None=>None,
         };
@@ -190,7 +215,7 @@ impl Workbench {
             let colour = track.note_colour.unwrap_or_else(||self.design.colour(shape));
             let lane = if let Some(lanes)=&original_lanes{lanes[index].clone()}
             else{match note_design::custom_note_parts(shape,colour,self.design.scale) {
-                Ok(lane) => Arc::new(lane), Err(e) => { self.status = e.to_string(); self.textures.clear();self.practice=None;return; }
+                Ok(lane) => Arc::new(lane), Err(e) => { self.status = e.to_string(); self.textures.clear();self.stop_practice();return; }
             }};
             let parts = std::array::from_fn(|i| {
                 let img = &lane.parts[i];
@@ -281,7 +306,7 @@ impl Workbench {
         ui.label("Preview / practice keys");
         let old=self.keys;
         ui.add(egui::Slider::new(&mut self.keys,1..=10));
-        if old!=self.keys{self.practice=None;}
+        if old!=self.keys{self.stop_practice();}
         let mut tracks=self.design.for_mode(self.keys).expect("valid mode");
         let original=tracks.clone();
         egui::CollapsingHeader::new("Per-lane palette").show(ui,|ui|{
@@ -333,33 +358,48 @@ impl Workbench {
         ui.small("Original/custom note-only export. Gear, effects and game media are pending.");
     }
     fn input(&mut self,ctx:&egui::Context) {
-        let Some((start,state))=&mut self.practice else{return};
-        if ctx.wants_keyboard_input()||!ctx.input(|i|i.focused){self.practice=None;return;}
-        let time=start.elapsed().as_secs_f64()*1000.0;
+        if self.practice.is_none(){return;}
+        if ctx.wants_keyboard_input()||!ctx.input(|i|i.focused){self.stop_practice();return;}
+        let elapsed=self.practice.as_ref().expect("active practice").0.elapsed().as_secs_f64()*1000.0;
+        #[cfg(feature="audio")]
+        let time=if let Some(audio)=&mut self.audio{
+            match audio.time_ms(){Ok(time)=>time,Err(error)=>{self.status=error;self.stop_practice();return;}}
+        }else{elapsed};
+        #[cfg(not(feature="audio"))]
+        let time=elapsed;
+        let (_,state)=self.practice.as_mut().expect("active practice");
         let labels=practice::key_labels(self.keys).expect("valid key mode");
         for event in ctx.input(|i|i.events.clone()){
             if let egui::Event::Key{key,pressed,repeat,..}=event{
                 if repeat{continue;}
                 if let Some(lane)=labels.iter().position(|label|label_key(label)==Some(key)){
-                    if pressed{state.press(lane,time);}else{state.release(lane,time);}
+                    if pressed{
+                        let hit=state.press(lane,time);
+                        #[cfg(feature="audio")]
+                        if hit{if let Some(audio)=&self.audio{audio.queue_hit();}}
+                        #[cfg(not(feature="audio"))]
+                        let _=hit;
+                    }else{state.release(lane,time);}
                 }
             }
         }
         state.advance(time);
-        if time>f64::from(state.chart.duration)+500.0{self.practice=None;}
+        if time>f64::from(state.chart.duration)+500.0{self.stop_practice();}
         else{ctx.request_repaint_after(Duration::from_millis(8));}
     }
     fn preview(&mut self,ui:&mut egui::Ui) {
         ui.horizontal(|ui|{
             ui.heading(if self.original.is_some(){"Original note preview"}else{"Custom note preview"});
             if self.practice.is_some(){
-                if ui.button("Stop").clicked(){self.practice=None;}
+                if ui.button("Stop").clicked(){self.stop_practice();}
             }else if ui.add_enabled(self.textures.len()==self.keys&&self.original_loading.is_none(),egui::Button::new("Practice")).clicked(){
-                self.practice=Some((Instant::now(),PracticeState::new(practice::practice_chart(self.keys).expect("valid keys"))));
+                self.start_practice();
             }
         });
         ui.add(egui::Slider::new(&mut self.speed,1.0..=40.0).text("Scroll speed").step_by(0.1));
-        ui.small("Silent practice (audio output pending). Use the listed keys.");
+        let sound_changed=ui.add_enabled(cfg!(feature="audio"),egui::Checkbox::new(&mut self.sound_enabled,"Practice audio")).changed();
+        if sound_changed{self.stop_practice();}
+        ui.small(if self.sound_enabled{"Audio callback clock; device latency calibration pending. Use the listed keys."}else{"Silent practice; monotonic system clock. Use the listed keys."});
         let labels=practice::key_labels(self.keys).unwrap();
         let widths=column_widths(self.keys).unwrap();
         let width_sum=widths.iter().sum::<u32>() as f32;
@@ -420,6 +460,18 @@ impl Workbench {
     }
     fn finish_smoke(&mut self,ctx:&egui::Context) {
         if self.smoke.is_none(){return;}
+        #[cfg(feature="audio-null-probe")]
+        {
+            if self.smoke_audio.is_none(){
+                let chart=practice::practice_chart(4).expect("synthetic chart");
+                let playback=respect2mania_audio::Playback::test_null(&chart).unwrap_or_else(|error|{eprintln!("GUI null audio start failed: {error}");std::process::exit(1);});
+                self.smoke_audio=Some((Instant::now(),playback));
+            }
+            let (start,playback)=self.smoke_audio.as_mut().unwrap();
+            if start.elapsed()<Duration::from_millis(500){ctx.request_repaint_after(Duration::from_millis(20));return;}
+            let time=playback.time_ms().unwrap_or_else(|error|{eprintln!("GUI null audio clock failed: {error}");std::process::exit(1);});
+            if time<100.0||playback.callbacks()<2{eprintln!("GUI null audio callback did not advance");std::process::exit(1);}
+        }
         self.smoke_frames+=1;
         if self.smoke_frames<3{ctx.request_repaint();return;}
         let report=self.smoke.take().unwrap();
@@ -435,7 +487,9 @@ impl Workbench {
                 let skin=original_note_skin(&original.source,&(1..=10).collect::<Vec<_>>(),&self.design,false,original.lr)?;
                 write_skin(&skin,&parent.join("gui-original.osk"),"Original GUI fixture","Respect2Mania")?;
             }
-            std::fs::write(&report,if self.smoke_original{"pass: original prefab, native GUI preview textures, original OSK and synthetic practice OSZ\n"}else{"pass: native window, three update frames, preview textures, custom OSK and practice OSZ\n"})?;
+            let mut message=if self.smoke_original{"pass: original prefab, native GUI preview textures, original OSK and synthetic practice OSZ\n".to_owned()}else{"pass: native window, three update frames, preview textures, custom OSK and practice OSZ\n".to_owned()};
+            if cfg!(feature="audio-null-probe"){message.push_str("pass: explicitly compiled null-audio test, callback clock advanced (not real playback)\n");}
+            std::fs::write(&report,message)?;
             Ok(())
         })();
         if let Err(e)=result{eprintln!("GUI smoke failed: {e}");std::process::exit(1);}

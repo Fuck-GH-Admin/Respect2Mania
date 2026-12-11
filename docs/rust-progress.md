@@ -213,3 +213,10 @@
 - Rust callback 实现有界 PCM 混音与按键声队列、原子回调时钟快照、音频状态错误上报、C 设备停止后回收 Rust state；CI 验证实际 callback/帧计数，不访问真实用户音频设备。
 - 双平台分别构建并测量实际设备候选及 null 测试产物。尚未集成 GUI，真实硬件输出/延迟校准、OGG 试听及 FFmpeg 播放仍需后续实现和实测。
 - R15 Windows/Linux 全部通过（48861753592）；R16 GUI 验证中。R17 CI 尚待回执。
+
+## R18 — 原生 GUI 试玩音频接入
+
+- R16 集成原版音符的 GUI 在 Windows/Linux 成功构建：Windows 6,125,568 B，Linux 8,351,320 B。Linux 真实窗口创建、原版合成 Prefab 纹理及 OSK/OSZ 输出通过（48862263004）。R17 Linux 播放候选 480,528 B，显式 null 测试 52 个回调，时钟 1010.1 ms（48862626795）；Windows 结果仍待核对。
+- 默认 GUI 启用最小 miniaudio playback 后端。试玩时由回调时钟驱动谱面和判定，击中排队音效；选择静音模式时用 monotonic 时钟。设备失败停止并明确报错，用户可自行启用静音；不暗中使用 null 设备。
+- 切换素材、键数、关闭试玩或窗口失焦均释放音频；切换音频选项时停止当前试玩。生产 GUI 不编入 null-probe。Linux CI 单独构建显式 audio-null-probe 测试变体，检查窗口内回调实际推进；不把 null 当作声卡验证。
+- 本地构建 GUI 前准备并设置 MINIAUDIO_DIR；可选 --no-default-features 构建无声开发版。没有新增通用解码器。R18 CI 待回执，真实音频设备、延迟、音效及视频仍需实际接入/验收。

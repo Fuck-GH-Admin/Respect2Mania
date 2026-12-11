@@ -4,6 +4,8 @@ on:
     branches: [dev]
     paths:
       - 'rust-gui/**'
+      - 'rust-audio/**'
+      - 'packaging/rust/prepare-miniaudio.sh'
       - 'experiments/unity-probe/**'
       - 'src/**'
       - 'Cargo.toml'
@@ -32,6 +34,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri xvfb xauth
+      - name: Prepare pinned playback-only miniaudio
+        run: |
+          bash packaging/rust/prepare-miniaudio.sh
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            echo "MINIAUDIO_DIR=$(cygpath -w "$PWD/build/miniaudio-source")" >> "$GITHUB_ENV"
+          else
+            echo "MINIAUDIO_DIR=$PWD/build/miniaudio-source" >> "$GITHUB_ENV"
+          fi
       - name: Build glow-only workbench and audit
         run: |
           rustup toolchain install 1.99.0 --profile minimal
@@ -58,6 +68,14 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 timeout 60s xvfb-run -a build/gui-target/release/respect2mania-gui --smoke-original build/gui-audit/original/gui-smoke.txt build/gui-fixtures/note-prefab.bundle
           cat build/gui-audit/original/gui-smoke.txt
           test -s build/gui-audit/original/gui-original.osk
+      - name: Explicit GUI null-audio smoke (Linux test variant only)
+        if: runner.os == 'Linux'
+        run: |
+          cargo +1.99.0 build --manifest-path rust-gui/Cargo.toml --locked --release --features audio-null-probe --target-dir build/gui-target
+          mkdir -p build/gui-audit/null-audio
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 60s xvfb-run -a build/gui-target/release/respect2mania-gui --smoke build/gui-audit/null-audio/gui-smoke.txt
+          cat build/gui-audit/null-audio/gui-smoke.txt
+          grep -F "callback clock advanced" build/gui-audit/null-audio/gui-smoke.txt
       - name: Preserve audit
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

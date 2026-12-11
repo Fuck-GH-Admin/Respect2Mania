@@ -30,3 +30,7 @@ R10 GUI：`cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`（�
 ### R17 声音设备（待双平台 CI 确认）
 
 先运行 `bash packaging/rust/prepare-miniaudio.sh`，按其输出设置 MINIAUDIO_DIR，再运行 `cargo +1.99.0 run --release --manifest-path rust-audio/Cargo.toml -- --probe`。正常模式会实际向当前默认播放设备输出短暂合成节拍/击键声并检查 callback。Linux 无需主动访问音频输入；Windows 使用 WASAPI，Linux PulseAudio/ALSA。null 测试不证明真实声卡、延迟或可听输出。仅合成音频，不上传游戏声音。
+
+### R18 GUI 默认包含实际音频设备
+
+正常开发 GUI 构建需先执行 `bash packaging/rust/prepare-miniaudio.sh`，设置输出的 MINIAUDIO_DIR，再运行 `cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`。不准备 miniaudio 时可用 `--no-default-features` 运行静音开发版。验证音频开启/关闭、无设备报错、窗口失焦停止、实际键盘与节拍延迟；Linux null CI 仅为合成调度测试。

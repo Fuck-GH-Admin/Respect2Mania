@@ -1,7 +1,7 @@
 //! Read-only DJMAX prefab and original note adapter. No game assets are written or redistributed.
 use crate::{AssetStore,ObjectId,get_int};
 use respect2mania::{catalog::Asset,layout::source_lanes,note_design::Lane,original_notes::{self,SourceLanes},sprite::{self,BottomRect,SpriteImage,UnpackTransform}};
-use image::{RgbaImage,imageops};
+use image::RgbaImage;
 use std::{collections::{BTreeSet,HashMap,HashSet},path::Path,sync::Arc};
 use unity_asset_binary::object::UnityObject;
 use unity_asset_core::UnityValue;
