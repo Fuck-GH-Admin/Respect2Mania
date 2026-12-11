@@ -6,8 +6,8 @@ rust-version = "1.99"
 publish = false
 
 [dependencies]
-# Object reader plus texture decoder only; no scene/audio/mesh/glTF/batch/encoder feature.
-unityrs = { version = "=1.0.0", default-features = false, features = ["texture"] }
+# Parser-only fallback; decoders are evaluated separately.
+unity-asset-binary = { version = "=0.2.0", default-features = false }
 
 [profile.release]
 opt-level = "s"

@@ -93,6 +93,22 @@
 - UnityRS 版本/API/工具链与构建仍待 CI 回执；若不可用，重新评估成熟备选而不是默认自行实现全量解析器。
 - 本机游戏资源不需要上传；CI synthetic fixture 与真实游戏验证严格区分。
 
+## R06 实测回执（双平台补齐）
+
+- CI 48848693306 两个平台各 19 项测试全部成功，实际运行开发 EXE/ELF 生成自定义 OSK 和练习 OSZ。Windows 620,544 B、Linux 817,648 B。合成样本，无实际游戏素材。
+- 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48848693306
+
+## R07 实测回执
+
+- CI 48849149679 两个平台均在依赖解析阶段失败：Cargo 报 no matching package named `unityrs` found。虽然 docs.rs 有 unityrs 1.0.0 文档，但实际 CI 无法解析该版本，不能宣称可用。Rust 1.99.0 安装本身成功。根工程不受影响。
+- 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48849149679
+
+## R08 — 替代解析库与独立纹理格式验证
+
+- 对象解析实验改为 `unity-asset-binary = 0.2.0`，关闭默认 features，使用其公开 SerializedFileParser / BundleParser API 重跑相同非游戏 fixture；不将它加入生产依赖。该候选提供 TypeTree/对象元数据等 API；剥离 TypeTree、外部引用、实际 Unity 版本和功能裁剪仍需确认。
+- 并行独立 texture-probe：固定 texture2ddecoder 0.1.2，关闭默认 alloc/Crunch；只调用 BC1、BC3、BC7、ASTC LDR 方块，校验 RGBA 通道顺序、裁边、透明度、尺寸和截断错误。以精确构造的纯合成块验证，不使用游戏素材。无运行时 Python、无图形/音频/图像导出库。
+- 这些实验的独立二进制体积不能直接加总推算最终发行包。仅验证已调用的格式；第三方许可与真实格式覆盖仍需审计。两组 CI 尚待回执。根项目保持 R06 锁定依赖，不假定任一新候选已经可用。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam/Addressables/UnityFS 读取、独立音符 OSK 写入和试玩逻辑；尚未完成 Unity 对象/纹理提取、完整游戏皮肤导出、GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。
