@@ -1,6 +1,7 @@
 """Cross-platform skin library, live preview, and export window."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from queue import Empty, SimpleQueue
 
@@ -8,36 +9,32 @@ from miniaudio import MiniaudioError
 from PySide6.QtCore import QEvent, QRectF, QSettings, QSignalBlocker, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
-    QGridLayout, QHBoxLayout, QLabel,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox,
+    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSizePolicy,
     QSpinBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
 )
 
-from app import DEFAULT_NAME
-from catalog import CATEGORIES
+from catalog import Asset, CATEGORIES, CUSTOM_NOTE, automatic_skin_name, component_name, skin_filename
 from combo import COMBO_POSITION_RANGE
 from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, SOURCE_MODES, Converter, Skin, write_skin
 from fever import FEVER_POSITION_RANGE
 from mania_preview import SPEED_RANGE, SPEED_STEP, TITLE as PRACTICE_TITLE, practice_chart, scroll_time, write_practice_chart
+from note_design import NOTE_SCALE_RANGE, NoteDesign
 from onboarding import GuideStep, Onboarding
+from palette_editor import PaletteEditor
 from project import ISSUES_URL, REPOSITORY_URL, VERSION
 from sounds import SOUND_CATEGORIES, SoundPlayer, load_sounds
 from source_preview import JUDGEMENT_POSITION_RANGE, SIDE_NOTE_GREEN, WHITE, SourcePresentation
 from stage import HudPlacement, PreviewStage
 from steam import manual_installation, steam_installation
-from thumbnails import THUMBNAIL_CATEGORIES, THUMBNAIL_SIZE, Thumbnail, ThumbnailReader
+from thumbnails import THUMBNAIL_CATEGORIES, THUMBNAIL_SIZE, Thumbnail, ThumbnailReader, custom_note_thumbnail
 from timing import TIMING_POSITION_RANGE
 
 NONE = "未选择"
 MUTE = "静音"
 STUDIO_CATEGORIES = {**CATEGORIES, **SOUND_CATEGORIES}
 SOUND_EVENTS = {"fever_start": "Fever 启动", "maxcombo": "MAX COMBO", "perfect": "PERFECT PLAY"}
-NAME_PREFIXES = {"note": "Note", "gear": "Gear", "judgement": "Judgement", "coolbomb": "Coolbomb",
-                 "combo": "Combo"}
-DISPLAY_NAMES = {"GearVex2": "EXTENSION 2", "NoteTaptop": "TAPSONIC TOP", "NoteTapsonic": "TAPSONIC",
-                 "CoolbombTaptop": "TAPSONIC TOP", "CoolbombTapsonic": "TAPSONIC",
-                 "ComboDefault": "RESPECT", "JudgementDefault": "RESPECT"}
 NOTE_SHAPE_ROLE = Qt.ItemDataRole.UserRole + 1
 SKIN_NAME_ROLE = Qt.ItemDataRole.UserRole + 2
 HUD_CONTROLS = {
@@ -127,7 +124,7 @@ def display_name(category, name):
         return "默认" if name == "default" else name
     if name is None:
         return NONE
-    return DISPLAY_NAMES.get(name) or name.removeprefix(NAME_PREFIXES[category]) or name
+    return component_name(category, name)
 
 
 class SkinListDelegate(QStyledItemDelegate):
@@ -195,6 +192,7 @@ class Studio(QMainWindow):
         self.stage = PreviewStage()
         self.stage.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.settings = QSettings("Respect2Mania", "Respect2Mania")
+        self.note_design = NoteDesign.from_settings(self.settings.value("noteDesign", ""))
         self.make_window()
         self.update_controls()
         QTimer.singleShot(0, lambda: self.locate(path))
@@ -734,9 +732,28 @@ class Studio(QMainWindow):
         column.addLayout(lighting)
         column.addWidget(self.native_health)
         column.addWidget(line())
-        column.addWidget(label("皮肤名称", "caption"))
-        self.skin_name = QLineEdit(DEFAULT_NAME)
+        notes = QHBoxLayout()
+        notes.addWidget(label("音符尺寸", "caption"))
+        self.note_scale = QSpinBox()
+        self.note_scale.setRange(*NOTE_SCALE_RANGE)
+        self.note_scale.setSingleStep(5)
+        self.note_scale.setSuffix("%")
+        self.note_scale.setValue(self.note_design.scale)
+        self.note_scale.setAccessibleName("音符尺寸")
+        self.note_scale.setToolTip("调整短键和长键的贴图尺寸。100% 使用原始大小。")
+        self.note_scale.valueChanged.connect(self.change_note_scale)
+        notes.addWidget(self.note_scale)
+        self.note_palette = QPushButton("配色…")
+        self.note_palette.setObjectName("compact")
+        self.note_palette.setToolTip("编辑音符形状、颜色和随键数保存的逐列底色。")
+        self.note_palette.clicked.connect(self.open_palette)
+        notes.addWidget(self.note_palette)
+        column.addLayout(notes)
+        column.addWidget(label("皮肤名称 · 留空自动命名", "caption"))
+        self.skin_name = QLineEdit()
+        self.skin_name.setClearButtonEnabled(True)
         self.skin_name.setMaxLength(90)
+        self.skin_name.setPlaceholderText(automatic_skin_name(self.selection))
         column.addWidget(self.skin_name)
         column.addWidget(label("导出键数", "caption"))
         self.export_key_choices = QWidget()
@@ -821,10 +838,13 @@ class Studio(QMainWindow):
         self.sound_player.close()
         self.converter = converter
         self.library_catalog = {**converter.catalog, **sounds}
+        custom = Asset("note", CUSTOM_NOTE, "内置 · 可编辑", "", (), "")
+        self.library_catalog["note"] = (custom, *converter.catalog["note"])
         if self.thumbnail_reader is not None:
             self.thumbnail_worker.submit(self.thumbnail_reader.close)
         self.thumbnail_reader = ThumbnailReader(install.aa)
         self.thumbnails.clear()
+        self.update_custom_thumbnail()
         self.clear_sample_index = 0
         self.installation = install
         self.demo_resources_requested = False
@@ -998,6 +1018,41 @@ class Studio(QMainWindow):
                 self.clear_sample_index = 0
             self.refresh_selection_labels()
             self.update_controls()
+        elif category == "note" and name == CUSTOM_NOTE and not self.target_view.isChecked():
+            self.osk_mode.setCurrentIndex(self.osk_mode.findData(self.preview_mode()))
+            self.target_view.setChecked(True)
+        else:
+            self.queue_preview()
+
+    def update_custom_thumbnail(self):
+        thumbnail = custom_note_thumbnail(self.note_design)
+        pixmap = QPixmap()
+        pixmap.loadFromData(thumbnail.png)
+        self.thumbnails["note", CUSTOM_NOTE] = thumbnail.shape, QIcon(pixmap)
+
+    def change_note_scale(self, value):
+        self.note_design = replace(self.note_design, scale=value)
+        self.settings.setValue("noteDesign", self.note_design.dumps())
+        if not self.target_view.isChecked():
+            self.osk_mode.setCurrentIndex(self.osk_mode.findData(self.preview_mode()))
+            self.target_view.setChecked(True)
+        else:
+            self.queue_preview()
+
+    def open_palette(self):
+        editor = PaletteEditor(self.note_design, self.preview_mode(), self.selection.get("note") == CUSTOM_NOTE, self)
+        if editor.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.note_design = editor.design
+        self.settings.setValue("noteDesign", self.note_design.dumps())
+        self.update_custom_thumbnail()
+        if editor.use_custom:
+            self.selection["note"] = CUSTOM_NOTE
+        if self.category == "note":
+            self.refresh_list()
+        self.osk_mode.setCurrentIndex(self.osk_mode.findData(editor.mode))
+        if not self.target_view.isChecked():
+            self.target_view.setChecked(True)
         else:
             self.queue_preview()
 
@@ -1214,6 +1269,9 @@ class Studio(QMainWindow):
         self.update_controls()
 
     def refresh_selection_labels(self):
+        name = automatic_skin_name(self.selection)
+        self.skin_name.setPlaceholderText(name)
+        self.skin_name.setToolTip(name)
         for key, value in self.selection.items():
             summary = self.tabs[key]
             title = self.library_title(key, value)
@@ -1279,7 +1337,7 @@ class Studio(QMainWindow):
         return dict(animate_sides=self.animate_sides.isChecked(), upscroll=self.osk_direction.currentData(),
                     hit_explosions=self.hit_explosions.isChecked(), stage_lights=self.stage_lights.isChecked(),
                     djmax_8k_lr=8 in modes and self.djmax_8k_lr.isChecked(),
-                    native_health=self.native_health.isChecked())
+                    native_health=self.native_health.isChecked(), note_design=self.note_design)
 
     def show_preview(self):
         self.stage.pending = False
@@ -1314,12 +1372,11 @@ class Studio(QMainWindow):
         selection, modes = self.options()
         if not any(selection.values()) or not modes or self.converter is None or self.job is not None:
             return
-        name = self.skin_name.text().strip() or DEFAULT_NAME
-        file_name = "".join("_" if char in '/\\:*?"<>|' else char for char in name).rstrip(". ") or DEFAULT_NAME
+        name = self.skin_name.text().strip() or automatic_skin_name(selection)
         downloads = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
         folder = Path(downloads) if downloads and Path(downloads).is_dir() else Path.home()
         target, _ = QFileDialog.getSaveFileName(
-            self, "导出 osu!mania 皮肤", str(folder / (file_name + ".osk")), "osu! 皮肤包 (*.osk)",
+            self, "导出 osu!mania 皮肤", str(folder / skin_filename(name)), "osu! 皮肤包 (*.osk)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not target:
@@ -1393,9 +1450,15 @@ class Studio(QMainWindow):
         for widget in (*self.tabs.values(), *self.step_buttons, self.search, self.library, *self.preview_buttons.values(), self.target_view,
                        self.osk_mode, self.osk_direction, self.skin_name, *self.export_modes.values(), self.unbind_decorations,
                        self.unbind_note_effect, self.animate_sides, self.hit_explosions, self.stage_lights,
-                       self.native_health, self.djmax_8k_lr,
+                       self.native_health, self.djmax_8k_lr, self.note_palette,
                        *self.decorations.values()):
             widget.setEnabled(ready and not blocked)
+        self.note_scale.setEnabled(ready and not blocked and bool(selection.get("note")))
+        if selection.get("note") == CUSTOM_NOTE:
+            self.target_view.setEnabled(False)
+            self.target_view.setToolTip("自定义音符在 OSK 预览中显示。")
+        else:
+            self.target_view.setToolTip("")
         self.export.setText("导出 .osk…" if modes else "请选择导出键数")
         self.export.setEnabled(ready and self.job is None and bool(any(selection.values()) and modes))
         can_demo = ready and not self.stage.pending and bool(self.stage.demo_cues)

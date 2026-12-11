@@ -9,6 +9,7 @@ from PIL import Image, ImageChops, ImageOps
 from catalog import read_skin_sources
 from converter import (NOTE_FIELDS, TRACKS, Converter, dereference, extract_judgements, note_sprite, scripts,
                        sprite_image, walk)
+from note_design import custom_note_parts
 
 
 THUMBNAIL_CATEGORIES = ("note", "gear", "judgement", "combo")
@@ -40,6 +41,16 @@ def place(canvas, image, box):
     x, y, width, height = box
     art = ImageOps.contain(image, (width, height), Image.Resampling.LANCZOS)
     canvas.alpha_composite(art, (x+(width-art.width)//2, y+(height-art.height)//2))
+
+
+def custom_note_thumbnail(design):
+    canvas = Image.new("RGBA", PREVIEW_SIZE)
+    for shape, box in (("ball", (18, 24, 75, 108)), ("brick", (100, 24, 76, 108))):
+        tap, *_ = custom_note_parts(shape, design.default_colour(shape))
+        place(canvas, visible_art(tap), box)
+    output = BytesIO()
+    canvas.save(output, "PNG")
+    return Thumbnail(output.getvalue(), "球／砖")
 
 
 def note_thumbnail(root):

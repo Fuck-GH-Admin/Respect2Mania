@@ -4,11 +4,21 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from functools import cache
+from ntpath import isreserved
 from pathlib import Path, PureWindowsPath
 from struct import calcsize, iter_unpack, unpack_from
 
 NULL = 0xFFFFFFFF
 CATEGORIES = {"note": "音符", "gear": "Gear", "judgement": "判定", "coolbomb": "Coolbomb", "combo": "连击"}
+CUSTOM_NOTE = "NoteCustom"
+DEFAULT_NAME = "DJMAX Mania"
+NAME_PREFIXES = {"note": "Note", "gear": "Gear", "judgement": "Judgement", "coolbomb": "Coolbomb",
+                 "combo": "Combo"}
+DISPLAY_NAMES = {
+    "GearVex2": "EXTENSION 2", "NoteTaptop": "TAPSONIC TOP", "NoteTapsonic": "TAPSONIC",
+    "CoolbombTaptop": "TAPSONIC TOP", "CoolbombTapsonic": "TAPSONIC",
+    "ComboDefault": "RESPECT", "JudgementDefault": "RESPECT", CUSTOM_NOTE: "自定义音符",
+}
 SOURCE_PREFIXES = {
     "note": "Skins/Notes/",
     "gear": "Gears/Prefabs/",
@@ -31,6 +41,24 @@ class Asset:
     internal_id: str
     bundles: tuple[str, ...]
     resource_type: str
+
+
+def component_name(category, name):
+    return DISPLAY_NAMES.get(name) or name.removeprefix(NAME_PREFIXES[category]) or name
+
+
+def automatic_skin_name(selection):
+    return " + ".join(component_name(category, name) for category in ("gear", "note", "judgement", "combo")
+                      if (name := selection.get(category))) or DEFAULT_NAME
+
+
+def skin_filename(name):
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(". ")
+    if not safe_name:
+        safe_name = DEFAULT_NAME
+    if isreserved(safe_name):
+        safe_name = "_" + safe_name
+    return safe_name + ".osk"
 
 
 def read_skin_sources(aa):

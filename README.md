@@ -31,13 +31,19 @@
 
 1. 左侧同一屏选择音符、Gear、判定、连击和两种音效。点击某一行会在下方显示该类素材。聚焦当前款式后，↑↓ 选择类别，←→ 切换选项。Coolbomb 默认跟随音符，开启「分开选择击键效果」可单选。音效行支持按钮或 Tab 试听，Clear 的两段可交替试听。
 2. 左侧、右侧和底部饰件默认跟随 Gear 一起切换。在右侧开启「取消绑定饰件」，可以留在 DJMAX 预览里分别替换三处饰件。混搭沿用各饰件在原预制体里的尺寸和位置，分数、键光与 SIDE TRACK 继续来自所选 Gear。
-3. 勾选要导出的键数，给皮肤命名并导出 OSK。osu! 会按目标客户端的判定规则游玩。
+3. 勾选要导出的键数并导出 OSK。皮肤和文件默认按「Gear + 音符 + 判定 + 连击」命名，名称栏和保存对话框都可以修改。osu! 会按目标客户端的判定规则游玩。
 
 导出默认勾选 4K、5K、6K、8K，可以另外勾选 1K、2K、3K、7K、9K 和 10K。新增键数从 DJMAX 普通按键的贴图重排，奇数键布局会使用 5B 的中键素材。DJMAX 的 SIDE TRACK 只在原版预览出现，Gear 左右饰件仍可以随包导出。osu!stable 的常规单舞台键数为 1K–9K，10K 单舞台使用 osu!lazer。 [stable 键数选项](https://osu.ppy.sh/wiki/en/Gameplay/Game_modifier/xK) · [lazer 单舞台定义](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/ManiaRuleset.cs)
 
 8K 默认用 6B 普通键素材排成八条等宽轨道。勾选「8K 使用 DJMAX L／R 素材」可将 8B 的两侧大键贴图用在最外两列，osu!mania 的列宽和输入规则照常。命令行用 `--djmax-8k-lr` 打开此选项。无键帽的 Gear 会使用透明键帽；带按下贴图的 Gear 会保留对应反馈，并按重排后的列宽缩放。 [lazer 普通列与特殊列](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Beatmaps/StageDefinition.cs)
 
 音符、Gear、判定和连击的列表会逐步显示原素材缩略图。音符名称旁的「球」「砖」按普通轨道短键的可见轮廓区分。「球」也包含星形、猫脸等紧凑图案，「砖」包含横向造型。搜索可以输入「球」「砖」，也可以组合名称，例如 `TAPSONIC 球`。
+
+右侧「音符尺寸」可从 50% 调到 100%，同时调整短键和长键。100% 使用原始大小。轨道宽度和判定线位置由现有布局决定。「配色…」可按键数分别调整每列的轨道底色和音符色。
+
+音符库内置「自定义音符」。可分别设置球和砖的默认颜色，每列也能单独选择球或砖并覆盖颜色。套用后可在 OSK 预览里试玩。编辑逐列颜色时，在色块上点右键可恢复默认。
+
+解开导出的 `.osk` 后，可在 `skin.ini` 的注释里找到 Respect2Mania 的项目地址。
 
 所选连击款式从 DJMAX 原图集提取 0 至 9，写入 osu! 的连击字体配置。导入后由 osu!mania 的计分系统和 HUD 负责连击、断连和动画。切到「OSK 预览」可用「试击」观察数字，右键试断连。命令行可用 `--combo ComboPixelArt` 选择款式，或用 `--combo none` 沿用客户端的默认字形。 [osu! 皮肤配置](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#fonts) · [osu!mania 连击计数器](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyManiaComboCounter.cs)
 

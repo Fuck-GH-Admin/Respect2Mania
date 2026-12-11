@@ -4,14 +4,12 @@ import argparse
 from pathlib import Path
 import sys
 
-from catalog import CATEGORIES, load_catalog
+from catalog import CATEGORIES, CUSTOM_NOTE, automatic_skin_name, load_catalog
 from converter import DECORATION_SLOTS, DEFAULTS, FOLLOW_GEAR, MODES, SOURCE_MODES, Converter, write_skin
+from note_design import NOTE_SCALE_RANGE, NoteDesign
 from project import VERSION
 from sounds import SOUND_CATEGORIES, load_sounds
 from steam import manual_installation, steam_installation
-
-DEFAULT_NAME = "DJMAX Mania"
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -19,12 +17,15 @@ def main():
     parser.add_argument("--game", type=Path, help="DJMAX game, aa resource, or Steam installation directory")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--list", action="store_true", help="List available skin components")
-    actions.add_argument("--output", type=Path, help="Export directly to an .osk file")
+    actions.add_argument("--output", type=Path, help="Export to an .osk file or an existing directory")
     actions.add_argument("--self-test", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--name", default=DEFAULT_NAME, help="Displayed name of the exported skin")
+    parser.add_argument("--name", help="Displayed skin name, defaulting to the selected components")
+    parser.add_argument("--note-scale", type=int, choices=range(NOTE_SCALE_RANGE[0], NOTE_SCALE_RANGE[1]+1),
+                        metavar="50–100", default=100, help="Note size percentage (default: 100)")
     parser.add_argument("--modes", nargs="+", type=int, choices=MODES, default=SOURCE_MODES)
     for category, default in DEFAULTS.items():
-        parser.add_argument(f"--{category}", default=default, help=f"Component name or 'none' (default: {default})")
+        values = "Component name, 'custom', or 'none'" if category == "note" else "Component name or 'none'"
+        parser.add_argument(f"--{category}", default=default, help=f"{values} (default: {default})")
     for category, label in SOUND_CATEGORIES.items():
         parser.add_argument(f"--{category.replace('_', '-')}", default="none", help=f"{label}款式名称，默认不随包保存")
     for slot in DECORATION_SLOTS:
@@ -51,7 +52,9 @@ def main():
         if args.list:
             print(f"DJMAX · {install.game_directory}")
             for category, assets in load_catalog(install.aa).items():
-                print(f"{CATEGORIES[category]} ({len(assets)})")
+                print(f"{CATEGORIES[category]} ({len(assets) + (category == 'note')})")
+                if category == "note":
+                    print(f"  {CUSTOM_NOTE} (custom)")
                 for asset in assets:
                     print(f"  {asset.name}")
             for category, presets in load_sounds(install.aa.parent / "Packs").items():
@@ -63,6 +66,8 @@ def main():
         try:
             selection = {name: getattr(args, name) for name in CATEGORIES
                          if getattr(args, name).casefold() != "none"}
+            if args.note.casefold() in ("custom", CUSTOM_NOTE.casefold()):
+                selection["note"] = CUSTOM_NOTE
             for slot in DECORATION_SLOTS:
                 value = getattr(args, slot)
                 selection[slot] = None if value.casefold() == "none" else value
@@ -79,8 +84,10 @@ def main():
             skin = converter.prepare(selection, args.modes, lambda message: print(message, file=sys.stderr),
                                      animate_sides=args.animate_sides, upscroll=args.upscroll,
                                      hit_explosions=not args.no_hit_explosions, stage_lights=not args.no_stage_lights,
-                                     djmax_8k_lr=args.djmax_8k_lr, native_health=not args.legacy_health)
-            print(write_skin(skin, args.output, args.name, sound_presets=presets))
+                                     djmax_8k_lr=args.djmax_8k_lr, native_health=not args.legacy_health,
+                                     note_design=NoteDesign(scale=args.note_scale))
+            print(write_skin(skin, args.output, (args.name or "").strip() or automatic_skin_name(selection),
+                             sound_presets=presets))
             for warning in skin.warnings:
                 print(warning, file=sys.stderr)
         finally:

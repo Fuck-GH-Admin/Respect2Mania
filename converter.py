@@ -19,7 +19,9 @@ from UnityPy import Environment
 from UnityPy.classes import PPtr
 
 from bundle import Archive
-from catalog import CATEGORIES, load_catalog, read_skin_sources
+from catalog import CATEGORIES, CUSTOM_NOTE, DEFAULT_NAME, load_catalog, read_skin_sources, skin_filename
+from note_design import NOTE_SCALE_RANGE, NoteDesign, custom_note_parts, recolour, scale_note
+from project import REPOSITORY_URL
 
 SOURCE_MODES = (4, 5, 6, 8)
 MODES = tuple(range(1, 11))
@@ -203,6 +205,42 @@ class Lane:
         return frames[index % len(frames)] if frames else getattr(self, part)
 
 
+def prepare_note_art(notes, modes, design, *, custom):
+    lanes = {}
+    images = {}
+
+    def render(image, colour):
+        key = (id(image), colour)
+        if key not in images:
+            images[key] = scale_note(recolour(image, colour) if colour else image, design.scale)
+        return images[key]
+
+    prepared = {}
+    for mode in modes:
+        prepared[mode] = result = []
+        for index, track in enumerate(design.for_mode(mode)):
+            if custom:
+                shape = track.shape or design.shape
+                colour = track.note_colour or design.default_colour(shape)
+                key = (shape, colour)
+                if key not in lanes:
+                    lanes[key] = Lane(*(scale_note(image, design.scale) for image in custom_note_parts(shape, colour)))
+            else:
+                source = notes[mode][index]
+                colour = track.note_colour
+                if colour is None and design.scale == 100:
+                    result.append(source)
+                    continue
+                key = (id(source), colour)
+                if key not in lanes:
+                    parts = (render(getattr(source, part), colour) for part in ("tap", "head", "body", "tail"))
+                    frames = {part: tuple(render(image, colour) for image in sequence)
+                              for part, sequence in source.animations.items()}
+                    lanes[key] = Lane(*parts, animations=frames)
+            result.append(lanes[key])
+    return prepared
+
+
 class PackedStageFrame:
     """Hold a high-resolution frame as PNG until the preview needs its pixels."""
 
@@ -332,10 +370,11 @@ class Skin:
 
         lines = [
             "[General]",
-            f"Name: {single_line(name) or 'DJMAX Mania'}",
+            f"Name: {single_line(name) or DEFAULT_NAME}",
             f"Author: {single_line(author) or 'DJMAX RESPECT V'}",
             "Version: 2.7",
             f"AnimationFramerate: {LEGACY_STAGE_FPS}",
+            f"// Exported with Respect2Mania: {REPOSITORY_URL}",
         ]
         if self.combo_digits:
             lines += ["", "[Fonts]", f"ComboPrefix: {OSU_COMBO_PREFIX}", f"ComboOverlap: {self.combo_overlap}"]
@@ -502,18 +541,23 @@ class Converter:
         raise ValueError("在本地资源包中找不到预制体。")
 
     def prepare(self, selection, modes, progress=lambda _: None, *, animate_sides=False, upscroll=False,
-                hit_explosions=True, stage_lights=True, djmax_8k_lr=False, native_health=True,
+                hit_explosions=True, stage_lights=True, djmax_8k_lr=False, native_health=True, note_design=None,
                 preview=False, previous_preview=None):
         modes = tuple(sorted(set(modes)))
         if not modes or set(modes) - set(MODES):
             raise ValueError("请选择 1K 到 10K。")
         if not any(selection.values()):
             raise ValueError("请至少选择一种皮肤。")
+        note_design = note_design or NoteDesign()
+        if not NOTE_SCALE_RANGE[0] <= note_design.scale <= NOTE_SCALE_RANGE[1]:
+            raise ValueError("音符尺寸必须在 50% 到 100% 之间。")
         skin = Skin()
         for category, label in CATEGORIES.items():
             name = selection.get(category)
             if name and (category != "coolbomb" or hit_explosions):
                 progress(f"读取{label} · {name}")
+                if category == "note" and name == CUSTOM_NOTE:
+                    continue
                 if category in ("note", "gear"):
                     result = self.extract(category, name, modes, djmax_8k_lr=djmax_8k_lr and 8 in modes)
                 else:
@@ -527,6 +571,9 @@ class Converter:
 
                     source = self.extract("source_judgement", name, ())
                     skin.judgement_animations = bake_judgements(source)
+        custom = selection.get("note") == CUSTOM_NOTE
+        if custom or skin.notes:
+            skin.notes = prepare_note_art(skin.notes, modes, note_design, custom=custom)
         matching_slots = set()
         for slot, label in DECORATION_SLOTS.items():
             name = selection.get(slot, FOLLOW_GEAR)
@@ -546,7 +593,8 @@ class Converter:
             native_health = native_health and matching_slots.issuperset(skin.gear.health_placement.slots)
         populate(skin, modes, animate_sides=animate_sides, upscroll=upscroll,
                  hit_explosions=hit_explosions, stage_lights=stage_lights, djmax_8k_lr=djmax_8k_lr,
-                 native_health=native_health, preview=preview, previous_preview=previous_preview)
+                 native_health=native_health, note_design=note_design, preview=preview,
+                 previous_preview=previous_preview)
         return skin
 
 
@@ -1194,7 +1242,7 @@ def stage_foreground(width, footer, sides, *, upscroll=False, move_footer_band=F
 
 
 def populate(skin, modes, *, animate_sides=False, upscroll=False, hit_explosions=True, stage_lights=True,
-             djmax_8k_lr=False, native_health=True, preview=False, previous_preview=None):
+             djmax_8k_lr=False, native_health=True, note_design=None, preview=False, previous_preview=None):
     hint = None
     if skin.gear and skin.gear.line is not None and skin.gear.line.getbbox():
         hint = "mania-stage-hint"
@@ -1480,6 +1528,10 @@ def populate(skin, modes, *, animate_sides=False, upscroll=False, hit_explosions
                     put_stage_frames(skin, prefix, effect, preview=preview)
                     side_names[prefix] = True
                 row[f"Stage{slot.title()}"] = prefix
+        if note_design:
+            for index, track in enumerate(note_design.for_mode(mode), 1):
+                if track.track_colour is not None:
+                    row[f"Colour{index}"] = ",".join(map(str, (*track.track_colour, 255)))
         skin.rows[mode] = row
 
     if not skin.images:
@@ -1516,7 +1568,9 @@ def write_archive(skin, stream, name, author="DJMAX RESPECT V", *, sound_presets
 
 def write_skin(skin, path, name, author="DJMAX RESPECT V", *, sound_presets=()):
     destination = Path(path).expanduser()
-    if destination.suffix.lower() != ".osk":
+    if destination.is_dir():
+        destination /= skin_filename(name)
+    elif destination.suffix.lower() != ".osk":
         destination = destination.with_suffix(".osk")
     temporary = None
     try:
