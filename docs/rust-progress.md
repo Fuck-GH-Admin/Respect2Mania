@@ -20,6 +20,22 @@
 - 验证：对照 Python 源码和 winreg 公共 API；R01 CI 已启动，R02 提交前尚无本地 Rust 编译结果。真实 catalog.bin 与 Python 枚举结果仍待实机差分验证。Unicode 排序使用 Rust 小写比较，尚未验证非 ASCII 特殊 casefold 差异。
 - 后续：真实资源对照、Unity Bundle/SerializedFile + TPK + texture 最小功能验证、精简媒体依赖，以及 OSK 导出核心迁移。
 
+## R02 实测回执（CI 48844404877）
+
+- Windows x64 与 Ubuntu 22.04 x64 两个任务均成功；每个平台 8 项测试全部通过（Steam 3、catalog 5）。
+- Windows 开发 EXE：288,256 字节；Linux 开发 ELF：481,776 字节；均成功执行 --version / --help。
+- R01 首次 CI 的 Windows 编译失败为 HKEY 类型未导入，已在 R02 修复并由 Windows CI 确认。R01 Linux 3 项测试通过，开发 ELF 399,856 字节。
+- 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48844404877
+- 以上均为 CI 合成样本和部分实现二进制的实测数据，不是实际游戏资源验收，也不包含最终 GUI、Unity 解码、视频、音频、AppImage 封装和许可材料。
+
+## R03 — 最小 FFmpeg 构建探针与实机目录差分入口
+
+- 已添加独立 Linux 构建实验（不更改现有 Python Release，不将 FFmpeg 或 C 探针加入 Rust 运行时）：固定 FFmpeg n8.1.4 上游 commit，从 disable-all/autodetect-disabled 起步，只启用 avutil/avcodec/avformat/swscale、本地 file 协议、MOV/Matroska demuxer、H.264/VP8 decoder/parser。关闭 CLI、编码器、网络、设备、滤镜、无关第三方编解码和 GPL/nonfree 模式。
+- 使用 CI 中独立的系统 FFmpeg 生成两段合成视频；使用新构建的共享库直接进行解封装、视频帧解码、RGBA 转换与回跳 seek 测试；系统 FFmpeg 仅是生成测试样本的开发工具，不进入候选发行内容。审计真实启用编解码器、配置、运行链接路径、strip 后各动态库大小及压缩总量；只上传审计日志，不上传第三方库。
+- 新增 scripts/verify_rust_catalog.py：对指定实际 DJMAX 安装，将 Rust --list 的五类资源清单与原 Python catalog 逐项比较；不需要上传或修改游戏资源。未实际运行真实游戏验证。
+- Rust CI 额外保存并打印实际生成的 Cargo.lock，供后续提交锁文件；本次尚未取得锁文件，未冒充已锁定全部传递版本。
+- R03 验证状态：FFmpeg 探针、差分工具尚未在实际 CI/本机游戏中运行，需按回执补记；当前不是生产媒体实现。Windows FFmpeg 构建及 LGPL 正式分发/重新链接安排尚待验证，完整包目标仍未验收。
+
 ## 验收状态
 
 当前为 Rust 开发骨架、Steam 发现及 Addressables 目录枚举功能，未实现 Unity 资源提取、OSK 导出、完整 GUI 或媒体播放；不得视为完整重写完成，亦不得将当前小体积开发二进制视为 10 MB 发行目标达标。

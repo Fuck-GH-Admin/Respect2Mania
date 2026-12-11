@@ -36,6 +36,8 @@ jobs:
       - name: Smoke test and size audit (partial implementation, not final release)
         run: |
           mkdir -p build/rust-audit
+          cp Cargo.lock build/rust-audit/Cargo.lock
+          cat Cargo.lock
           cargo tree --locked -e features > build/rust-audit/dependencies.txt
           cargo metadata --locked --format-version 1 > build/rust-audit/metadata.json
           if [[ "$RUNNER_OS" == Windows ]]; then
