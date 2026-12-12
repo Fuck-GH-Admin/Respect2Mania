@@ -1,5 +1,5 @@
 //! Idle stage decoration timing and packed artwork. No runtime scene/3D library.
-use crate::{gear::{HIT_Y,LEGACY_SCALE},scene_render::{self,Bounds,Draw,Layer,Slice,Viewport}};
+use crate::{gear::{HIT_Y,LEGACY_SCALE},scene_render::{self,Bounds,Draw,Layer,Mask,Slice,Viewport}};
 use image::{RgbaImage,ImageEncoder,codecs::png::PngEncoder,imageops::{self,FilterType}};
 use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
 const LEGACY_FPS:f64=60.0;
@@ -175,7 +175,31 @@ fn viewport_for(slot:Slot,bounds:Bounds)->Bounds{
     }
     view
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum MaskMode{None,Inside,Outside}
+#[derive(Clone,Debug)]
+pub struct StaticMask{
+    pub layer:Layer,
+    /// Unity's custom sorting order interval: back < order <= front.
+    pub sorting_range:Option<(i32,i32)>,
+}
+impl StaticMask{
+    fn accepts(&self,order:i32)->bool{self.sorting_range.is_none_or(|(back,front)|back<order&&order<=front)}
+}
+pub fn threshold_mask(image:&RgbaImage,cutoff:f64)->io::Result<RgbaImage>{
+    if !cutoff.is_finite()||!(0.0..=1.0).contains(&cutoff)||image.width()==0||image.height()==0{
+        return Err(invalid("Invalid SpriteMask threshold"));
+    }
+    Ok(RgbaImage::from_fn(image.width(),image.height(),|x,y|{
+        let alpha=if f64::from(image.get_pixel(x,y)[3])>cutoff*255.0{255}else{0};
+        image::Rgba([255,255,255,alpha])
+    }))
+}
 pub fn bake_slot(slot:Slot,layers:&[AnimatedLayer],still:bool)->io::Result<Option<BakedSlot>>{
+    bake_slot_masked(slot,layers,&vec![MaskMode::None;layers.len()],&[],still)
+}
+pub fn bake_slot_masked(slot:Slot,layers:&[AnimatedLayer],modes:&[MaskMode],masks:&[StaticMask],still:bool)->io::Result<Option<BakedSlot>>{
+    if layers.len()!=modes.len()||masks.len()>1000{return Err(invalid("Invalid decoration mask binding count"));}
     if layers.is_empty(){return Ok(None);}
     let mut bounds=None::<Bounds>;let mut periods=Vec::new();
     for layer in layers{
@@ -191,13 +215,30 @@ pub fn bake_slot(slot:Slot,layers:&[AnimatedLayer],still:bool)->io::Result<Optio
     let w=bounds.width();let h=bounds.height();
     if !bounds.valid()||w>8192.0||h>8192.0||w*h>16_777_216.0{return Err(invalid("Decoration viewport exceeds budget"));}
     let view=Viewport{bounds,width:w.round_ties_even().max(1.0)as u32,height:h.round_ties_even().max(1.0)as u32};
+    // Masks are static world-space layers for this bake. Reuse identical sorting
+    // selections and bound their viewport buffers; do not copy them per frame.
+    let mut mask_cache=HashMap::<Vec<usize>,Arc<RgbaImage>>::new();
+    let mut bound_masks=Vec::<(bool,Option<Mask>)>::with_capacity(layers.len());
+    let mut mask_bytes=0u64;
+    for (layer,mode) in layers.iter().zip(modes){
+        if *mode==MaskMode::None{bound_masks.push((true,None));continue;}
+        let ids=masks.iter().enumerate().filter_map(|(i,m)|m.accepts(layer.base.order).then_some(i)).collect::<Vec<_>>();
+        if ids.is_empty(){bound_masks.push((*mode==MaskMode::Outside,None));continue;}
+        let mask=if let Some(mask)=mask_cache.get(&ids){mask.clone()}else{
+            mask_bytes=mask_bytes.checked_add(u64::from(view.width)*u64::from(view.height)*4).filter(|&n|n<=128*1024*1024).ok_or_else(||invalid("Decoration mask memory budget exceeded"))?;
+            let parts=ids.iter().map(|&i|Draw{layer:masks[i].layer.clone(),mask:None}).collect::<Vec<_>>();
+            let mask=Arc::new(scene_render::render(view,&parts)?);
+            mask_cache.insert(ids,mask.clone());mask
+        };
+        bound_masks.push((true,Some(Mask{image:mask,inverse:*mode==MaskMode::Outside})));
+    }
     let period=loop_period(&periods)?;let count=sample_count(period)?;
     let mut cached=HashMap::<Vec<(usize,u8)>,Arc<PackedFrame>>::new();
     let mut stored=0usize;let mut frames=Vec::new();
     for index in 0..count{
         let states=layers.iter().map(|l|l.sampled(index,count,period)).collect::<Vec<_>>();
         let packed=if let Some(frame)=cached.get(&states){frame.clone()}else{
-            let draw=layers.iter().zip(&states).map(|(l,&s)|Draw{layer:l.sample(s),mask:None}).collect::<Vec<_>>();
+            let draw=layers.iter().zip(&states).zip(&bound_masks).filter_map(|((l,&s),(visible,mask))|visible.then(||Draw{layer:l.sample(s),mask:mask.clone()})).collect::<Vec<_>>();
             let frame=Arc::new(PackedFrame::encode(&scene_render::render(view,&draw)?)?);
             stored=stored.checked_add(frame.png.len()).filter(|&n|n<=MAX_PNG_BYTES).ok_or_else(||invalid("Packed decoration memory budget exceeded"))?;
             cached.insert(states,frame.clone());frame

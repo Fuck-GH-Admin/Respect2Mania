@@ -1,6 +1,6 @@
 //! Idle Gear decoration extraction; event clips and material variants remain explicit limitations.
 use super::*;
-use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,Slot,Timing},
+use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,Slot,Timing,MaskMode,StaticMask},
     scene_render::{Blend,Bounds,Layer,Slice}};
 use std::collections::{BTreeMap,BTreeSet};
 
@@ -112,10 +112,29 @@ impl AssetStore{
         }
         Ok(b)
     }
+    fn read_static_mask(&mut self,id:ObjectId)->Result<Option<StaticMask>,String>{
+        let obj=self.read(id)?;
+        if !optional_bool(&obj,"m_Enabled",true)?{return Ok(None);}
+        let Some(sprite_id)=self.resolve_value(id.cab,property(&obj,"m_Sprite")?)?else{return Ok(None)};
+        let sprite=self.decode_sprite(sprite_id,false,false)?;
+        let cutoff=number(property(&obj,"m_MaskAlphaCutoff")?)?;
+        let pixels=decoration::threshold_mask(&sprite.image,cutoff).map_err(|e|e.to_string())?;
+        let w=f64::from(pixels.width())/sprite.pixels_per_unit;
+        let h=f64::from(pixels.height())/sprite.pixels_per_unit;
+        let transform=self.transform_of(id)?;let matrix=self.world_matrix(transform)?;
+        let sorting_range=if optional_bool(&obj,"m_IsCustomRangeActive",false)?{
+            let back=i32::try_from(optional_integer(&obj,"m_BackSortingOrder",0)?).map_err(|_|"Invalid mask back order")?;
+            let front=i32::try_from(optional_integer(&obj,"m_FrontSortingOrder",0)?).map_err(|_|"Invalid mask front order")?;
+            Some((back,front))
+        }else{None};
+        let rect=Bounds{left:-sprite.pivot[0]*w,bottom:-sprite.pivot[1]*h,right:(1.0-sprite.pivot[0])*w,top:(1.0-sprite.pivot[1])*h};
+        Ok(Some(StaticMask{layer:Layer{image:Arc::new(pixels),matrix,rect,order:0,colour:[255;4],blend:Blend::Over,slice:None,clip_bottom:None},sorting_range}))
+    }
     pub fn extract_idle_decorations(&mut self,root:ObjectId)->Result<(Decorations,Vec<String>),String>{
         let nodes=self.walk_gameobjects(root)?;
         let mut b=self.idle_bindings(nodes.first().ok_or("Empty Gear decoration prefab")?)?;
         let mut layers=BTreeMap::<Slot,Vec<AnimatedLayer>>::new();
+        let mut modes=BTreeMap::<Slot,Vec<MaskMode>>::new();let mut masks=Vec::<StaticMask>::new();
         let mut legacy_clip_owners=HashSet::new();
         let mut sprite_cache=HashMap::<(ObjectId,bool,bool),FrameArt>::new();
         for node in nodes{
@@ -127,6 +146,14 @@ impl AssetStore{
                 if self.class_id(id)?==111{
                     let clip=self.read(id)?;
                     if optional_bool(&clip,"m_Enabled",true)?&&(optional_bool(&clip,"m_PlayAutomatically",false)?||b.clip_rates.contains(&id)){legacy_clip_owners.insert(node.id);}
+                }
+            }
+            for &id in &node.components{
+                if self.class_id(id)?==331{
+                    if let Some(mask)=self.read_static_mask(id)?{
+                        if legacy_clip_owners.contains(&node.id){b.warnings.insert("Animated SpriteMask uses its authored idle pose; motion not yet baked".into());}
+                        masks.push(mask);
+                    }
                 }
             }
             if node.path.len()<3||!matches!(node.path[1].as_str(),"GearPanel"|"FgPanel"){continue;}
@@ -160,9 +187,10 @@ impl AssetStore{
                 let rect=Bounds{left:-sprite.pivot[0]*size[0],bottom:-sprite.pivot[1]*size[1],right:(1.0-sprite.pivot[0])*size[0],top:(1.0-sprite.pivot[1])*size[1]};
                 let Some(slot)=decoration::classify(&node.path,rect.transformed(matrix))else{continue};
                 if legacy_clip_owners.contains(&node.id){b.warnings.insert("Automatic legacy AnimationClip motion not baked; authored idle pose used".into());}
-                if optional_integer(&object,"m_MaskInteraction",0)?!=0{
-                    return Err(format!("Decoration {} uses SpriteMask; masked Sprite binding is not yet supported",node.path.join("/")));
-                }
+                let mask_mode=match optional_integer(&object,"m_MaskInteraction",0)?{
+                    0=>MaskMode::None,1=>MaskMode::Inside,2=>MaskMode::Outside,
+                    _=>return Err(format!("Unknown SpriteMask interaction at {}",node.path.join("/"))),
+                };
                 let draw_mode=optional_integer(&object,"m_DrawMode",0)?;
                 let slice=(draw_mode==1).then_some(Slice{border:sprite.border,units:sprite.pixels_per_unit});
                 let order=i32::try_from(optional_integer(&object,"m_SortingOrder",0)?).map_err(|_|"Invalid decoration sorting order")?;
@@ -185,11 +213,12 @@ impl AssetStore{
                 }
                 let layer=Layer{image:base_frame.image,matrix,rect,order,colour,blend,slice,clip_bottom:None};
                 layers.entry(slot).or_default().push(AnimatedLayer{base:layer,frames,timing,opacity:alpha.take()});
+                modes.entry(slot).or_default().push(mask_mode);
             }
         }
         let mut result=Decorations::new();
         for (slot,source) in layers{
-            if let Some(baked)=decoration::bake_slot(slot,&source,false).map_err(|e|format!("{} decoration: {e}",slot.name()))?{result.insert(slot,baked);}
+            if let Some(baked)=decoration::bake_slot_masked(slot,&source,&modes[&slot],&masks,false).map_err(|e|format!("{} decoration: {e}",slot.name()))?{result.insert(slot,baked);}
         }
         Ok((result,b.warnings.into_iter().collect()))
     }

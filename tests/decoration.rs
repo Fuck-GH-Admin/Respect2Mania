@@ -41,3 +41,22 @@ fn beat_opacity_and_empty_slot(){
     assert!(effect.frames[0].alpha.is_none());assert!(effect.frames[1..].iter().any(|f|f.alpha.is_some()));
     assert!(bake_slot(Slot::Right,&[],false).unwrap().is_none());
 }
+
+
+#[test]
+fn static_mask_range_inside_outside_and_cutoff(){
+    let raw=RgbaImage::from_fn(2,1,|x,_|Rgba([0,0,0,if x==0{127}else{128}]));
+    let threshold=threshold_mask(&raw,0.5).unwrap();
+    assert_eq!(threshold.get_pixel(0,0)[3],0);assert_eq!(threshold.get_pixel(1,0)[3],255);
+    let base=Layer{image:art([255;4]),matrix:Affine([1.,0.,0.,1.,0.,-400.]),rect:b(-10.,-10.,10.,10.),order:5,colour:[255;4],blend:Blend::Over,slice:None,clip_bottom:None};
+    let source=AnimatedLayer{base:base.clone(),frames:vec![],timing:Timing::Static,opacity:None};
+    let mask=StaticMask{layer:Layer{rect:b(-10.,-10.,0.,10.),..base.clone()},sorting_range:Some((4,5))};
+    let inside=bake_slot_masked(Slot::Bottom,&[source.clone()],&[MaskMode::Inside],&[mask.clone()],false).unwrap().unwrap();
+    let p=inside.frames[0].decode().unwrap();
+    let bound=alpha_bounds(&p).unwrap();assert_eq!(bound[2]-bound[0],10);
+    assert!(p.get_pixel(255,55)[3]>0);assert_eq!(p.get_pixel(265,55)[3],0);
+    let outside=bake_slot_masked(Slot::Bottom,&[source.clone()],&[MaskMode::Outside],&[mask.clone()],false).unwrap().unwrap();
+    let p=outside.frames[0].decode().unwrap();assert_eq!(p.get_pixel(255,55)[3],0);assert!(p.get_pixel(265,55)[3]>0);
+    let unmatched=StaticMask{sorting_range:Some((5,10)),..mask};
+    assert!(bake_slot_masked(Slot::Bottom,&[source],&[MaskMode::Inside],&[unmatched],false).unwrap().is_none());
+}
