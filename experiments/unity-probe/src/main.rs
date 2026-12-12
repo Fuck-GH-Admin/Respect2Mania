@@ -146,8 +146,9 @@ fn run()->Result<(),String>{
         if !(45..=55).contains(&masked_width){return Err(format!("Expected masked side width near 50 pixels; got {masked_width}"));}
         let mut skin=respect2mania::osk::custom_skin(&modes,&Default::default(),false).map_err(|e|e.to_string())?;
         respect2mania::stage_layout::apply(&mut skin,&gear,&decos,false,true,true,false).map_err(|e|e.to_string())?;
+        if !skin.extra.contains_key("MainHUDComponents.json"){return Err("Native health HUD fixture did not emit authored placement".into());}
         respect2mania::osk::write_skin(&skin,Path::new(&args[2]),"Synthetic decoration fixture","Respect2Mania").map_err(|e|e.to_string())?;
-        println!("PASS authored Gear slots, SpriteAnimator loop, SpriteMask range, side overlap, footer, stage layout and OSK");return Ok(());
+        println!("PASS authored Gear slots, SpriteAnimator loop, SpriteMask, native health HUD, stage layout and OSK");return Ok(());
     }
     if args.first().is_some_and(|a|a=="--expect-gear"){
         if args.len()!=3{return Err("Usage: --expect-gear <synthetic bundle> <output.osk>".into());}

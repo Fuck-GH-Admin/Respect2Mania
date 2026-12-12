@@ -5,7 +5,7 @@ use respect2mania::{
     original_notes::{prepare_original_notes, SourceLanes},
     osk::{custom_skin, original_note_skin, write_skin}, practice::{self, PracticeState}, steam,
 };
-use respect2mania_unity_probe::{AssetStore,selection::Components};
+use respect2mania_unity_probe::{AssetStore,selection::{Components,DecorationChoice}};
 use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant}};
 
 type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
@@ -392,11 +392,26 @@ impl Workbench {
         }
         ui.checkbox(&mut self.components.hit_explosions,"Hit explosions");
         ui.checkbox(&mut self.components.stage_lights,"Stage lights");
-        ui.add_enabled_ui(self.components.gear.is_some(),|ui|{
-            ui.checkbox(&mut self.components.decorations,"Include idle decorations (development)");
-            ui.add_enabled(self.components.decorations,egui::Checkbox::new(&mut self.components.animate_sides,"Animate side decorations"));
+        ui.checkbox(&mut self.components.decorations,"Include idle decorations (development)");
+        ui.add_enabled_ui(self.components.decorations,|ui|{
+            for (index,label) in ["Left","Right","Bottom"].into_iter().enumerate(){
+                let choice=&mut self.components.decoration_choices[index];
+                egui::ComboBox::from_id_salt(("decoration",index))
+                    .selected_text(format!("{label}: {}",choice.label()))
+                    .show_ui(ui,|ui|{
+                        ui.selectable_value(choice,DecorationChoice::Follow,"Follow Gear");
+                        ui.selectable_value(choice,DecorationChoice::Off,"None");
+                        if let Some(catalog)=&self.catalog{
+                            for asset in &catalog["gear"]{
+                                ui.selectable_value(choice,DecorationChoice::Gear(asset.name.clone()),respect2mania::layout::component_name("gear",&asset.name));
+                            }
+                        }
+                    });
+            }
+            ui.checkbox(&mut self.components.animate_sides,"Animate side decorations");
+            ui.checkbox(&mut self.components.native_health,"Use authored health HUD (lazer)");
+            ui.small("Native health needs matching Gear decoration sources; otherwise uses compact health.");
         });
-        if self.components.gear.is_none(){self.components.decorations=false;self.components.animate_sides=false;}
         ui.small("Additional components are extracted during export; not drawn in this preview yet.");
         ui.separator();
         ui.label("Export modes");
@@ -411,7 +426,7 @@ impl Workbench {
         if ui.add_enabled(ready,egui::Button::new("Export selected skin .osk")).clicked(){self.export(false);}
         if ui.add_enabled(ready,egui::Button::new("Export practice .osz")).clicked(){self.export(true);}
         if self.export_loading.is_some(){ui.spinner();}
-        ui.small("Notes, Gear and effects export; idle decorations are optional. Legacy clip/mask, full preview and game media pending.");
+        ui.small("Notes, Gear and effects export; idle decorations are optional. Legacy clips, animated mask transforms, full preview and game media pending.");
     }
     fn input(&mut self,ctx:&egui::Context) {
         if self.practice.is_none(){return;}

@@ -244,7 +244,7 @@ names=["container","root","root-tr","buttons","buttons-script","gear-controller"
        "health","health-tr","health-renderer","hp","progress","sprite","texture"]
 cab_names={name:"CAB-gear-"+name for name in names}
 entries=[]
-def gear_transform(owner,game_object,children,position=(0,0),father=None,scale=(1,1,1)):
+def gear_transform(owner,game_object,children,position=(0,0),father=None,scale=(1,1,1),rotation=(0,0,0,1)):
     nodes=[(0,"Transform","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject")
     nodes+=vector_nodes(1,"m_Children",ptr_nodes(3,"Transform","data"))+ptr_nodes(1,"Transform","m_Father")
     nodes+=vec_fields(1,"Vector3f","m_LocalPosition",["x","y","z"])
@@ -252,7 +252,7 @@ def gear_transform(owner,game_object,children,position=(0,0),father=None,scale=(
     nodes+=vec_fields(1,"Quaternionf","m_LocalRotation",["x","y","z","w"])
     body=ptr(owner,game_object)+pack("<i",len(children))+b"".join(ptr(owner,c) for c in children)
     body+=ptr(owner,father) if father else pack("<iq",0,0)
-    body+=pack("<10f",*position,0,*scale,0,0,0,1)
+    body+=pack("<10f",*position,0,*scale,*rotation)
     return obj(owner,4,nodes,body)
 def gear_renderer(owner,go_name,size,colour=(1,1,1,1),mask_mode=0,order=0):
     nodes=[(0,"SpriteRenderer","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject")+ptr_nodes(1,"Sprite","m_Sprite")
@@ -339,7 +339,8 @@ print("Synthetic tight Sprite: position/UV streams and triangle index buffer")
 names=gear_names+["panel","panel-tr","left","left-tr","left-renderer","left-animator","anim-script",
                   "bottom","bottom-tr","bottom-renderer","sprite-green","texture-green","mask-go","mask-tr","mask"]
 cab_names={name:"CAB-gear-"+name for name in names}
-entries=[entry for entry in gear_entries if entry[0] not in (cab_names["container"],cab_names["root-tr"])]
+entries=[entry for entry in gear_entries if entry[0] not in (cab_names["container"],cab_names["root-tr"],cab_names["health-tr"])]
+entries.append(gear_transform("health-tr","health",[],(-245,-200),"root-tr",scale=(60,3,1),rotation=(0,0,2**-0.5,2**-0.5)))
 entries.append(obj("container",142,container_nodes,pack("<i",1)+string_bytes("Assets/Fixture/DecorationGear.prefab")+ptr("container","root")))
 entries.append(gear_transform("root-tr","root",["idle-tr","active-tr","beam-tr","line-tr","health-tr","panel-tr"]))
 entries.append(go("panel","GearPanel",["panel-tr"]))

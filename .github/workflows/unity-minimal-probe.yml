@@ -72,7 +72,7 @@ jobs:
           python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/gear-fixture.osk'); assert z.testzip() is None; assert all(n in z.namelist() for n in ['gear-8k-key7.png','gear-4k-key0d.png','mania-stage-hint@2x.png','scorebar-colour@2x.png','mania-stage-light-4k.png']); assert b'HitPosition: 335' in z.read('skin.ini')"
           "$binary" --expect-tight-sprite build/unity-probe-fixtures/tight-sprite.bundle build/unity-probe-audit/tight-sprite.png | tee build/unity-probe-audit/tight-test.txt
           "$binary" --expect-decorations build/unity-probe-fixtures/decoration-gear.bundle build/unity-probe-audit/decoration-fixture.osk | tee build/unity-probe-audit/decoration-test.txt
-          python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/decoration-fixture.osk'); assert z.testzip() is None; assert 'mania-stage-bottom-0@2x.png' in z.namelist(); assert 'respect2mania/left/000.png' in z.namelist(); assert b'StageBottom: mania-stage-bottom' in z.read('skin.ini')"
+          python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/decoration-fixture.osk'); assert z.testzip() is None; assert 'mania-stage-bottom-0@2x.png' in z.namelist(); assert 'respect2mania/left/000.png' in z.namelist(); assert b'StageBottom: mania-stage-bottom' in z.read('skin.ini'); import json; hud=json.loads(z.read('MainHUDComponents.json')); assert any(c['Type']=='osu.Game.Skinning.LegacyHealthDisplay, osu.Game' and c['Rotation']==-90 for c in hud['DrawableInfo']['global'])"
           wc -c "$binary" | tee build/unity-probe-audit/object-binary-size.txt
           echo 'Object/texture bridge development only; not a complete app measurement.' >> build/unity-probe-audit/object-binary-size.txt
       - name: Preserve audit evidence
