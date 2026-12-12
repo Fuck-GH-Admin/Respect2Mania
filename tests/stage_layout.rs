@@ -36,3 +36,25 @@ fn narrow_static_sides_and_upscroll_footer(){
     assert!(skin.encoded_images.contains_key("mania-stage-bottom@2x.png"));
     assert!(skin.rows[0].1.iter().any(|(k,v)|k=="UpsideDown"&&v=="1"));
 }
+
+
+#[test]
+fn native_health_geometry_and_hud_fallback(){
+    use respect2mania::gear::{self,Affine,HealthPlacement};
+    let fill=image(120,4,[255,30,20,255]);
+    let placement=HealthPlacement::from_sprite(&fill,[0.5,0.5],4.,Affine([0.,-1.,1.,0.,-260.,-200.])).unwrap().unwrap();
+    assert_eq!(placement.slots,vec![Slot::Left]);assert_eq!(placement.direction,1);assert_eq!(placement.length,120.);
+    let mut gear=gear();gear.health=Some(fill);gear.health_placement=Some(placement);
+    let mut skin=custom_skin(&[4],&Default::default(),false).unwrap();
+    let empty=Decorations::new();
+    assert!(!gear::add_native_health(&mut skin,&gear,&empty,480./1080.,-540.,false).unwrap());
+    let decos=Decorations::from([(Slot::Left,seq(Slot::Left,16,40,0,false))]);
+    stage_layout::apply(&mut skin,&gear,&decos,false,true,false,false).unwrap();
+    let hud=std::str::from_utf8(&skin.extra["MainHUDComponents.json"]).unwrap();
+    assert!(hud.contains("LegacyHealthDisplay"));assert!(hud.contains("\"Rotation\":-90"));
+    assert!(hud.contains("LegacyScoreCounter"));assert_eq!(skin.images["scorebar-colour@2x.png"].dimensions(),(106,4));
+    let mut compact=custom_skin(&[4],&Default::default(),false).unwrap();
+    stage_layout::apply_with_health(&mut compact,&gear,&decos,false,true,false,false,false).unwrap();
+    assert!(!compact.extra.contains_key("MainHUDComponents.json"));
+    assert_eq!(compact.images["scorebar-colour@2x.png"].width(),176);
+}

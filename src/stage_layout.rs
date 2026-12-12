@@ -184,8 +184,11 @@ fn compose(layout:Layout,footer:Option<&BakedSlot>,sides:&BTreeMap<Slot,BakedSlo
     Ok(Foreground{frames,fps:count as f64*60.0/period,backdrop})
 }
 /// Apply authored decoration art and align the same Gear keycaps against its foreground.
-/// Returns warnings from the Gear base conversion. No native health placement is implied.
+/// Returns warnings from the Gear base conversion; native health uses authored slots.
 pub fn apply(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,stage_lights:bool,animate_sides:bool,upscroll:bool)->io::Result<Vec<String>>{
+    apply_with_health(skin,gear,decos,lr,stage_lights,animate_sides,upscroll,true)
+}
+pub fn apply_with_health(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,stage_lights:bool,animate_sides:bool,upscroll:bool,native_health:bool)->io::Result<Vec<String>>{
     if decos.is_empty(){return gear::apply_gear(skin,gear,lr,stage_lights);}
     for (&slot,seq) in decos{
         if seq.slot!=slot||seq.frames.is_empty()||!seq.fps.is_finite()||seq.fps<=0.0||seq.pixel_ratio!=2||!seq.bounds.valid(){
@@ -260,5 +263,7 @@ pub fn apply(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,stage_lights:b
             row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,key,&prefix);
         }
     }
-    gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)
+    let warnings=gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)?;
+    if native_health{gear::add_native_health(skin,gear,decos,source_scale,source_bottom,upscroll)?;}
+    Ok(warnings)
 }

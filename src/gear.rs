@@ -1,6 +1,6 @@
 //! Gear artwork conversion, independent of serialized Unity objects.
 //! The native health-placement HUD and animated decoration layers are separate stages.
-use crate::{layout::{column_widths,source_lanes},osk::Skin};
+use crate::{decoration::{Decorations,Slot},layout::{column_widths,source_lanes},osk::Skin};
 use image::{Rgba,RgbaImage,imageops::{self,FilterType}};
 use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
 
@@ -54,15 +54,42 @@ pub struct KeyBeam{pub image:Arc<RgbaImage>,pub offset:i32,pub colour:[u8;4]}
 #[derive(Clone,Debug)]
 pub struct StageLight{pub image:Arc<RgbaImage>,pub offset:i32,pub colours:Vec<[u8;4]>}
 #[derive(Clone,Debug)]
+pub struct HealthPlacement{
+    pub x:f64,pub y:f64,pub length:f64,pub thickness:f64,
+    pub direction:i32,pub slots:Vec<Slot>,pub flip_y:bool,
+}
+impl HealthPlacement{
+    pub fn from_sprite(image:&RgbaImage,pivot:[f64;2],height:f64,matrix:Affine)->io::Result<Option<Self>>{
+        if matrix.0.iter().chain(&pivot).any(|v|!v.is_finite())||!height.is_finite()||height<=0.0{
+            return Err(invalid("Invalid health renderer geometry"));
+        }
+        let [a,b,c,d,mut x,mut y]=matrix.0;
+        if a.abs()>1e-4||d.abs()>1e-4||b==0.0||c==0.0||bbox(image).is_none(){return Ok(None);}
+        let direction=if c>0.0{1}else{-1};
+        y-=c*pivot[0]*f64::from(image.width());
+        let top=(1.0-pivot[1])*height;
+        let across=-b*height;let length=c.abs()*f64::from(image.width());
+        x+=b*top;
+        let flip_y=across*f64::from(direction)<0.0;
+        if flip_y{x+=across;}
+        let center=x+f64::from(direction)*across.abs()/2.0;
+        let slots=if center.abs()>=200.0{vec![if center<0.0{Slot::Left}else{Slot::Right}]}
+            else if y.max(y+f64::from(direction)*length)<=HIT_Y{vec![Slot::Bottom]}
+            else{vec![Slot::Left,Slot::Right]};
+        Ok(Some(Self{x,y,length,thickness:across.abs(),direction,slots,flip_y}))
+    }
+}
+#[derive(Clone,Debug)]
 pub struct Gear{
     /// Source modes 4B/5B/6B/8B; vectors retain missing tracks explicitly.
     pub keys:BTreeMap<usize,Vec<KeyPair>>,
     pub line:Option<Arc<RgbaImage>>,
     pub colour:[u8;3],
     pub health:Option<Arc<RgbaImage>>,
+    pub health_placement:Option<HealthPlacement>,
 }
 impl Default for Gear{
-    fn default()->Self{Self{keys:BTreeMap::new(),line:None,colour:[15,19,27],health:None}}
+    fn default()->Self{Self{keys:BTreeMap::new(),line:None,colour:[15,19,27],health:None,health_placement:None}}
 }
 fn dim(n:f64)->io::Result<u32>{
     if !n.is_finite()||n<0.0||n>8192.0{return Err(invalid("Gear image dimension outside budget"));}
@@ -304,4 +331,71 @@ pub fn disable_stage_lights(skin:&mut Skin){
         set(row,"StageLight","mania-stage-light-clear");set(row,"LightPosition",hit);
         for index in 1..=*mode{set(row,&format!("ColourLight{index}"),"255,255,255,0");}
     }
+}
+
+
+/// Lazer's legacy health display has a known native inset; preserve the Python
+/// baseline's fixed anchor, scale and rotation. All JSON keys/types are constants;
+/// only validated finite numeric geometry is interpolated.
+fn hud_layout(x:f64,rows:&[f64],direction:i32)->io::Result<Vec<u8>>{
+    if !x.is_finite()||x.abs()>10000.0||rows.is_empty()||rows.len()>2||
+       rows.iter().any(|v|!v.is_finite()||v.abs()>10000.0)||!matches!(direction,-1|1){
+        return Err(invalid("Invalid native health HUD placement"));
+    }
+    fn component(kind:&str,x:f64,y:f64,anchor:&str,origin:&str,rotation:i32,scale:f64)->String{
+        format!(r#"{{"Type":"osu.Game.{kind}, osu.Game","Position":{{"x":{x:.4},"y":{y:.4}}},"Rotation":{rotation},"Scale":{{"x":{scale},"y":{scale}}},"Anchor":"{anchor}","Origin":"{origin}","UsesFixedAnchor":true}}"#)
+    }
+    let mut components=vec![
+        component("Skinning.LegacyScoreCounter",0.,0.,"TopRight","TopRight",0,1.),
+        component("Skinning.LegacyAccuracyCounter",0.,48.,"TopRight","TopRight",0,1.),
+        component("Skinning.LegacySongProgress",-100.,64.,"TopRight","CentreRight",0,1.),
+        component("Screens.Play.HUD.HitErrorMeters.BarHitErrorMeter",0.,0.,"BottomCentre","CentreLeft",-90,1.),
+    ];
+    for &y in rows{
+        components.push(component("Skinning.LegacyHealthDisplay",(x-16.0*f64::from(direction))*LEGACY_SCALE,
+            (y+4.8*f64::from(direction))*LEGACY_SCALE,"TopCentre","TopLeft",-90*direction,LEGACY_SCALE));
+    }
+    Ok(format!(r#"{{"Version":1,"DrawableInfo":{{"global":[{}]}}}}"#,components.join(",")).into_bytes())
+}
+/// Apply native source-position health only when its authored decoration slots are
+/// present. Otherwise leave the compact fallback health bar intact.
+pub fn add_native_health(skin:&mut Skin,gear:&Gear,decos:&Decorations,source_scale:f64,source_bottom:f64,upscroll:bool)->io::Result<bool>{
+    let (Some(source),Some(image))=(&gear.health_placement,&gear.health)else{return Ok(false);};
+    if source.slots.is_empty()||source.slots.iter().any(|slot|!decos.contains_key(slot)){return Ok(false);}
+    if !source_scale.is_finite()||source_scale<=0.0||!source_bottom.is_finite()||
+        [source.x,source.y,source.length,source.thickness].iter().any(|v|!v.is_finite())||
+        source.length<=0.0||source.thickness<=0.0||!matches!(source.direction,-1|1){
+        return Err(invalid("Invalid native health geometry"));
+    }
+    let bottom_slot=source.slots.as_slice()==[Slot::Bottom];
+    let scale_x=if bottom_slot{source_scale}else{216.0/480.0};
+    let x=source.x*scale_x;let mut y=(540.0-source.y)*source_scale;
+    let length=dim(source.length*source_scale)?.max(1);
+    let thickness=dim(source.thickness*scale_x)?.max(1);
+    let mut rows=vec![y];
+    if upscroll{
+        if let Some(footer)=decos.get(&Slot::Bottom){
+            let height=dim(footer.bounds.height()*source_scale)?.max(1);
+            let padding=dim((footer.bounds.bottom-source_bottom)*source_scale)?;
+            if bottom_slot{rows=vec![y+f64::from(height+2*padding)-f64::from(STAGE_HEIGHT)];}
+            else{
+                y+=f64::from(height+padding);
+                rows=[y-f64::from(STAGE_HEIGHT),y].into_iter().filter(|origin|{
+                    let end=*origin-f64::from(source.direction)*f64::from(length);
+                    origin.min(end)<f64::from(STAGE_HEIGHT)&&origin.max(end)>0.0
+                }).collect();
+            }
+        }
+    }
+    if rows.is_empty(){return Ok(false);}
+    let w=length.checked_mul(2).ok_or_else(||invalid("Health length overflow"))?;
+    let h=thickness.checked_mul(2).ok_or_else(||invalid("Health thickness overflow"))?;
+    size(w,h)?;size(2*(length+5),2*(thickness+16))?;
+    let image=if source.flip_y{imageops::flip_vertical(image.as_ref())}else{image.as_ref().clone()};
+    let fill=imageops::resize(&image,w,h,FilterType::Lanczos3);
+    let hud=hud_layout(x,&rows,source.direction)?;
+    put_hd(skin,"scorebar-bg",RgbaImage::new(2*(length+5),2*(thickness+16)))?;
+    put_hd(skin,"scorebar-colour",fill)?;
+    skin.extra.insert("MainHUDComponents.json".into(),hud);
+    Ok(true)
 }

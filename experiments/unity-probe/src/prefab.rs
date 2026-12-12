@@ -446,7 +446,7 @@ impl AssetStore{
 
 // Gear extraction. The original renderer's world pose is needed for keycap projection.
 // Native dynamic decoration layers and health HUD positioning are handled separately.
-use respect2mania::gear::{self,Affine,Gear,KeyArt,KeyBeam,KeyPair,KeyPose};
+use respect2mania::gear::{self,Affine,Gear,HealthPlacement,KeyArt,KeyBeam,KeyPair,KeyPose};
 fn boolean(v:&UnityValue)->Result<bool,String>{
     v.as_bool().or_else(||v.as_i64().map(|n|n!=0)).ok_or_else(||"Invalid bool field".into())
 }
@@ -543,7 +543,7 @@ impl AssetStore{
         if !offset.is_finite()||offset.abs()>1_000_000.0{return Err("Invalid Gear beam offset".into());}
         Ok(Some(KeyBeam{image:Arc::new(image),offset:offset as i32,colour}))
     }
-    fn extract_gear_health(&mut self,controller:ObjectId)->Result<Option<Arc<RgbaImage>>,String>{
+    fn extract_gear_health(&mut self,controller:ObjectId)->Result<Option<(Arc<RgbaImage>,Option<HealthPlacement>)>,String>{
         let object=self.read(controller)?;
         let Some(value)=object.get("m_hp")else{return Ok(None)};
         let Some(hp)=self.resolve_value(controller.cab,value)? else{return Ok(None)};
@@ -552,8 +552,12 @@ impl AssetStore{
         let Some(progress)=self.resolve_value(hp.cab,property(&data,"m_spriteProgressBar")?)? else{return Ok(None)};
         let data=self.read(progress)?;
         let Some(renderer)=self.resolve_value(progress.cab,property(&data,"m_spriteBar")?)? else{return Ok(None)};
-        let Some((mut sprite,_,colour))=self.renderer_sprite(renderer)? else{return Ok(None)};
-        tint(&mut sprite.image,colour);Ok(Some(Arc::new(sprite.image)))
+        let Some((mut sprite,size,colour))=self.renderer_sprite(renderer)? else{return Ok(None)};
+        tint(&mut sprite.image,colour);
+        let transform=self.transform_of(renderer)?;
+        let matrix=self.world_matrix(transform)?;
+        let placement=HealthPlacement::from_sprite(&sprite.image,sprite.pivot,size[1],matrix).map_err(|e|e.to_string())?;
+        Ok(Some((Arc::new(sprite.image),placement)))
     }
     pub fn extract_gear(&mut self,root:ObjectId,modes:&[usize],lr:bool)->Result<Gear,String>{
         if modes.is_empty(){return Err("No Gear target modes".into());}
@@ -579,7 +583,7 @@ impl AssetStore{
                 for &component in &node.components{
                     match self.script_name(component)?.as_deref(){
                         Some("SteamGearButtonsController")=>controller=Some(component),
-                        Some("SteamGearControllerV2")=>gear.health=self.extract_gear_health(component)?,
+                        Some("SteamGearControllerV2")=>{if let Some((image,placement))=self.extract_gear_health(component)?{gear.health=Some(image);gear.health_placement=placement;}},
                         _=>{}
                     }
                 }
