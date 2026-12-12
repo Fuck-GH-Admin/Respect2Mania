@@ -7,11 +7,13 @@ publish = false
 [features]
 default = ["audio"]
 audio = ["dep:respect2mania-audio"]
+video = ["dep:respect2mania-video"]
 # Test-only, never in the normal build.
 audio-null-probe = ["audio", "respect2mania-audio/null-probe"]
 
 [dependencies]
 respect2mania-audio = { path = "../rust-audio", optional = true, default-features = false }
+respect2mania-video = { path = "../rust-video", optional = true }
 respect2mania = { path = ".." }
 # Reuse the verified bounded asset adapter; no new parser or renderer.
 respect2mania-unity-probe = { path = "../experiments/unity-probe" }

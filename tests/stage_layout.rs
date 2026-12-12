@@ -5,7 +5,7 @@ fn image(w:u32,h:u32,c:[u8;4])->Arc<RgbaImage>{Arc::new(RgbaImage::from_pixel(w,
 fn seq(slot:Slot,w:u32,h:u32,overlap:u32,animated:bool)->BakedSlot{
     let a=Arc::new(PackedFrame::encode(&image(w,h,[255,0,0,255])).unwrap());
     let b=Arc::new(PackedFrame::encode(&image(w,h,[0,255,0,255])).unwrap());
-    BakedSlot{slot,bounds:slot.viewport(),frames:if animated{vec![a,b]}else{vec![a]},fps:if animated{20.0}else{60.0},overlap,pixel_ratio:2}
+    BakedSlot::new(slot, slot.viewport(), if animated { vec![a,b] } else { vec![a] }, if animated { 20.0 } else { 60.0 }, overlap)
 }
 fn gear()->Gear{
     let mut gear=Gear::default();

@@ -98,20 +98,10 @@ fn compact_large_foregrounds(skin: &mut Skin, limit: u64) -> bool {
     reduced
 }
 
-fn pad_side(seq:&BakedSlot,source_bottom:f64)->io::Result<BakedSlot>{
-    let pad=dim(seq.bounds.bottom-source_bottom)?;
-    if pad==0{return Ok(seq.clone());}
-    let mut out=seq.clone();
-    let mut cache=HashMap::<*const PackedFrame,Arc<PackedFrame>>::new();
-    for frame in &mut out.frames{
-        let key=Arc::as_ptr(frame);
-        if let Some(new)=cache.get(&key){*frame=new.clone();continue;}
-        let src=frame.decode()?;
-        let mut image=canvas(src.width(),src.height().checked_add(pad).ok_or_else(||invalid("Side padding overflow"))?)?;
-        imageops::replace(&mut image,&src,0,0);
-        let new=Arc::new(PackedFrame::encode(&image)?);cache.insert(key,new.clone());*frame=new;
-    }
-    Ok(out)
+fn pad_side(seq: &BakedSlot, source_bottom: f64) -> io::Result<BakedSlot> {
+    let mut result = seq.clone();
+    result.pad_bottom(dim(seq.bounds.bottom - source_bottom)?)?;
+    Ok(result)
 }
 fn wrap_down(image:&RgbaImage,shift:u32)->io::Result<RgbaImage>{
     let n=shift%image.height();
@@ -135,7 +125,18 @@ fn crop_with_padding(image:&RgbaImage,x:i64,y:i64,w:u32,h:u32)->io::Result<RgbaI
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 struct Layout{width:u32,gear_width:u32,footer:Option<(u32,u32,u32,u32)>,key:Option<(u32,u32)>,hint:bool,upscroll:bool}
-struct Foreground{frames:Vec<Arc<PackedFrame>>,fps:f64,backdrop:Option<Arc<RgbaImage>>}
+struct Foreground {
+    frames: Vec<Arc<PackedFrame>>,
+    fps: f64,
+    backdrop: Option<Arc<RgbaImage>>,
+    source_width: u32,
+    density: u32,
+}
+
+fn standard_resolution(image: &RgbaImage) -> io::Result<RgbaImage> {
+    let half = |dimension: u32| (f64::from(dimension) / 2.0).round_ties_even().max(1.0) as u32;
+    resize(image, half(image.width()), half(image.height()))
+}
 fn footer_projection(frame:&PackedFrame,layout:Layout)->io::Result<RgbaImage>{
     let (w,h,pad,overlap)=layout.footer.ok_or_else(||invalid("Footer layout missing"))?;
     let w=w*DENSITY;let h=h*DENSITY;let pad=pad*DENSITY;
@@ -197,7 +198,7 @@ impl StageForeground {
                 .div_ceil(2)
         });
         for (&slot, source) in sides {
-            let width = dim(f64::from(source.frames[0].dimensions[0]) / LEGACY_SCALE)?.max(1);
+            let width = dim(f64::from(source.frame_width()) / LEGACY_SCALE)?.max(1);
             let overlap = dim(f64::from(source.overlap) / LEGACY_SCALE)?.min(width);
             margin = margin.max(width - overlap);
             projections.insert(
@@ -283,7 +284,7 @@ impl StageForeground {
                     .as_ref()
                     .is_none_or(|(old, _)| !Arc::ptr_eq(&side.source.frames[*old], frame))
                 {
-                    let art = resize(&frame.decode()?, side.width, STAGE_HEIGHT * DENSITY)?;
+                    let art = resize(&side.source.decode_frame(selected)?, side.width, STAGE_HEIGHT * DENSITY)?;
                     let art = if self.side_shift == 0 {
                         art
                     } else {
@@ -350,29 +351,46 @@ impl StageForeground {
         Ok(Some(image))
     }
 
-    fn bake(&mut self) -> io::Result<Foreground> {
-        let mut frames = Vec::new();
+    fn bake(&mut self, byte_budget: usize) -> io::Result<Foreground> {
+        let mut timeline = Vec::with_capacity(self.count);
         let mut backdrop = None;
         let mut stored = 0usize;
+        let mut density = DENSITY;
+        let mut source_width = 0;
         let mut cache = HashMap::<_, Arc<PackedFrame>>::new();
         for index in 0..self.count {
             let key = self.frame_key(index);
-            if let Some(frame) = cache.get(&key) {
-                frames.push(frame.clone());
+            timeline.push(key);
+            if cache.contains_key(&key) {
                 continue;
             }
             let (image, band) = self.render(index, index == 0)?;
             if index == 0 {
                 backdrop = band;
+                source_width = image.width();
             }
-            let packed = Arc::new(PackedFrame::encode(&image)?);
+            let mut packed = if density == DENSITY {
+                PackedFrame::encode(&image)?
+            } else {
+                PackedFrame::encode(&standard_resolution(&image)?)?
+            };
+            if density == DENSITY && stored.saturating_add(packed.png.len()) > byte_budget {
+                density = 1;
+                stored = 0;
+                for frame in cache.values_mut() {
+                    let standard = PackedFrame::encode(&standard_resolution(&frame.decode()?)?)?;
+                    stored = stored.saturating_add(standard.png.len());
+                    *frame = Arc::new(standard);
+                }
+                packed = PackedFrame::encode(&standard_resolution(&image)?)?;
+            }
             stored = stored
                 .checked_add(packed.png.len())
-                .filter(|&n| n <= MAX_BYTES)
+                .filter(|&n| n <= byte_budget)
                 .ok_or_else(|| invalid("Stage foreground PNG budget exceeded"))?;
-            cache.insert(key, packed.clone());
-            frames.push(packed);
+            cache.insert(key, Arc::new(packed));
         }
+        let mut frames: Vec<_> = timeline.into_iter().map(|key| cache[&key].clone()).collect();
         if frames
             .iter()
             .skip(1)
@@ -384,6 +402,8 @@ impl StageForeground {
             frames,
             fps: self.fps(),
             backdrop,
+            source_width,
+            density,
         })
     }
 }
@@ -439,12 +459,19 @@ fn install(
         }else{static_sides.insert(slot,still(&padded));}
         if preview.is_none() && seq.frames.len()>1{
             // Original source side sequence, separate from the resampled legacy foreground.
-            for (index,frame) in padded.frames.iter().enumerate(){
-                let img=frame.decode()?;
-                let w=(img.width()as f64/2.0).round_ties_even().max(1.0)as u32;
-                let h=(img.height()as f64/2.0).round_ties_even().max(1.0)as u32;
-                let packed=PackedFrame::encode(&resize(&img,w,h)?)?;
-                skin.encoded_images.insert(format!("respect2mania/{}/{index:03}.png",slot.name()),packed.png);
+            let mut stored = HashMap::<_, Arc<Vec<u8>>>::new();
+            for (index, frame) in padded.frames.iter().enumerate() {
+                let entry = stored.entry(Arc::as_ptr(frame));
+                let png = match entry {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let art = padded.decode_frame(index)?;
+                        let width = (f64::from(art.width()) / 2.0).round_ties_even().max(1.0) as u32;
+                        let height = (f64::from(art.height()) / 2.0).round_ties_even().max(1.0) as u32;
+                        entry.insert(PackedFrame::encode(&resize(&art, width, height)?)?.png)
+                    }
+                };
+                skin.encoded_images.insert(format!("respect2mania/{}/{index:03}.png", slot.name()), png.clone());
             }
         }
     }
@@ -455,6 +482,7 @@ fn install(
     let mut layouts=HashMap::<Layout,(String,Option<Arc<RgbaImage>>)>::new();
     let mut side_names=std::collections::HashSet::new();
     let mut health_margin = 0.0_f64;
+    let mut standard_only = false;
     for mode in modes{
         let widths=column_widths(mode).ok_or_else(||invalid("Invalid decoration mode"))?;
         let width=widths.iter().sum::<u32>();let gear_width=width.max(216);
@@ -482,9 +510,11 @@ fn install(
                     }
                     (pixel_width, backdrop)
                 } else {
-                    let foreground = stage.bake()?;
-                    store(skin, &prefix, &foreground.frames, foreground.fps, true)?;
-                    (foreground.frames[0].dimensions[0], foreground.backdrop)
+                    let foreground = stage.bake(MAX_BYTES)?;
+                    let hd = foreground.density == DENSITY;
+                    standard_only |= !hd;
+                    store(skin, &prefix, &foreground.frames, foreground.fps, hd)?;
+                    (foreground.source_width, foreground.backdrop)
                 };
                 let foreground_width = f64::from(pixel_width) / f64::from(DENSITY);
                 health_margin = health_margin.max((foreground_width - f64::from(width)) / 2.0);
@@ -501,7 +531,7 @@ fn install(
             if side_names.insert(prefix.clone()){
                 let amount=dim(inset*LEGACY_SCALE*2.0)?;
                 let image=if let Some(seq)=static_sides.get(&slot){
-                    let art=seq.frames[0].decode()?;
+                    let art=seq.decode_frame(0)?;
                     let mut image=canvas(art.width()+amount,art.height())?;
                     if amount>0{image=RgbaImage::from_pixel(image.width(),image.height(),Rgba(fill));}
                     imageops::replace(&mut image,&art,if slot==Slot::Left{0}else{i64::from(amount)},0);image
@@ -520,7 +550,7 @@ fn install(
         }
     }
     let mut warnings = Vec::new();
-    if compact_large_foregrounds(skin, LEGACY_ARCHIVE_LIMIT) {
+    if compact_large_foregrounds(skin, LEGACY_ARCHIVE_LIMIT) || standard_only {
         warnings.push("Large stage animation: some layouts use standard resolution to retain every frame".into());
     }
     if let Some(gear)=gear{
@@ -542,6 +572,26 @@ fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_memory_fallback_preserves_every_frame_and_its_period() {
+        let frames = [[250, 0, 0, 255], [0, 250, 0, 255]].map(|colour| {
+            Arc::new(PackedFrame::encode(&RgbaImage::from_pixel(160, 100, Rgba(colour))).unwrap())
+        });
+        let source = BakedSlot::new(Slot::Bottom, Slot::Bottom.viewport(), frames.into(), 20.0, 0);
+        let layout = Layout { width: 216, gear_width: 216, footer: Some((200, 120, 0, 0)), key: None, hint: false, upscroll: false };
+        let mut renderer = StageForeground::new(layout, Some(&source), &BTreeMap::new()).unwrap();
+        let original = renderer.bake(usize::MAX).unwrap();
+        let bytes: usize = original.frames.iter().map(|frame| frame.png.len()).sum();
+        let reduced = renderer.bake(bytes - 1).unwrap();
+        assert_eq!(reduced.density, 1);
+        assert_eq!(reduced.source_width, original.source_width);
+        assert_eq!(reduced.frames.len(), original.frames.len());
+        assert_eq!(reduced.fps, original.fps);
+        for (before, after) in original.frames.iter().zip(&reduced.frames) {
+            assert_eq!(standard_resolution(&before.decode().unwrap()).unwrap(), after.decode().unwrap());
+        }
+    }
 
     #[test]
     fn oversized_animation_keeps_its_timing_and_smaller_layouts_keep_hd() {

@@ -3,17 +3,20 @@
 use respect2mania::{bundle::{Archive,Entry},sprite::BottomRect,texture};
 use std::{collections::{BTreeMap,HashMap},io::{Cursor,Read,Seek,SeekFrom},path::{Path,PathBuf},sync::Arc};
 use unity_asset_binary::{
-    asset::{SerializedFile,SerializedFileParser},
+    asset::{header::SerializedFileHeader, SerializedFile,SerializedFileParser},
     object::UnityObject,
-    typetree::{TpkTypeTreeRegistry,TypeTreeRegistry,TypeTreeParseMode,TypeTreeParseOptions},
+    reader::{BinaryReader, ByteOrder},
+    typetree::{TpkTypeTreeRegistry,TypeTreeRegistry,TypeTreeParseMode,TypeTreeParseOptions,TypeTreeSerializer},
 };
-use unity_asset_core::UnityValue;
+use unity_asset_core::{UnityClass, UnityValue};
 pub mod export_cli;
 pub mod prefab;
 pub mod selection;
 pub mod sounds;
+pub mod stage_video;
 
 const MAX_ASSET:u64=256*1024*1024;
+const MAX_METADATA:u64=32*1024*1024;
 const MAX_CACHE:u64=512*1024*1024;
 const MAX_OBJECT:u32=128*1024*1024;
 const MAX_RESOURCE:u64=128*1024*1024;
@@ -22,6 +25,45 @@ const MAX_RESOURCE:u64=128*1024*1024;
 pub struct ObjectId{pub cab:usize,pub path_id:i64}
 #[derive(Clone,Debug)]
 struct Location{bundle:PathBuf,index:usize,entry:Entry}
+
+fn local_pack_files(packs: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(packs).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.file_type().map_err(|error| error.to_string())?.is_file() {
+            paths.push(entry.path());
+            if paths.len() > 10_000 { return Err("Too many local pack files".into()); }
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn entry_range(location: &Location, offset: u64, size: usize) -> Result<Vec<u8>, String> {
+    if offset.checked_add(size as u64).is_none_or(|end| end > location.entry.size) {
+        return Err("Unity object or resource outside bundle entry".into());
+    }
+    let mut archive = Archive::open(&location.bundle).map_err(|error| error.to_string())?;
+    let mut reader = archive.entry_reader(location.index).map_err(|error| error.to_string())?;
+    reader.seek(SeekFrom::Start(offset)).map_err(|error| error.to_string())?;
+    let mut data = vec![0; size];
+    reader.read_exact(&mut data).map_err(|error| error.to_string())?;
+    Ok(data)
+}
+
+fn serialized_read_size(location: &Location) -> Result<usize, String> {
+    if location.entry.size <= MAX_ASSET { return Ok(location.entry.size as usize); }
+    // The upstream parser supports lazy objects, so only the header and metadata
+    // need to be contiguous for large packs. Object bodies are read on demand.
+    let header = entry_range(location, 0, 48)?;
+    let mut reader = BinaryReader::new(&header, ByteOrder::Big);
+    let header = SerializedFileHeader::from_reader(&mut reader).map_err(|error| format!("SerializedFile header: {error:?}"))?;
+    header.validate().map_err(|error| format!("SerializedFile header: {error:?}"))?;
+    if header.version < 9 || header.file_size != location.entry.size || header.data_offset > MAX_METADATA {
+        return Err("Large SerializedFile metadata outside supported range".into());
+    }
+    Ok(header.data_offset as usize)
+}
 pub struct AssetStore{
     entries:Vec<Location>,
     names:BTreeMap<String,Vec<usize>>,
@@ -88,15 +130,13 @@ impl AssetStore{
     fn load(&mut self,id:usize)->Result<&SerializedFile,String>{
         if !self.loaded.contains_key(&id){
             let location=self.location(id)?.clone();
-            if location.entry.flags&4==0||location.entry.size>MAX_ASSET{return Err("Invalid SerializedFile entry or size".into());}
-            if self.loaded_bytes+location.entry.size>MAX_CACHE{self.clear_cache();}
-            let mut archive=Archive::open(&location.bundle).map_err(|e|e.to_string())?;
-            let mut data=Vec::with_capacity(location.entry.size as usize);
-            archive.entry_reader(location.index).map_err(|e|e.to_string())?.read_to_end(&mut data).map_err(|e|e.to_string())?;
-            if data.len() as u64!=location.entry.size{return Err("SerializedFile length changed".into());}
+            if location.entry.flags&4==0{return Err("Invalid SerializedFile entry".into());}
+            let size = serialized_read_size(&location)?;
+            if self.loaded_bytes + size as u64 > MAX_CACHE { self.clear_cache(); }
+            let data = entry_range(&location, 0, size)?;
             let mut file=SerializedFileParser::from_bytes(data).map_err(|e|format!("SerializedFile parse failed: {e:?}"))?;
             if let Some(registry)=&self.registry{file.set_type_tree_registry(Some(registry.clone()));}
-            self.loaded_bytes+=location.entry.size;self.loaded.insert(id,file);
+            self.loaded_bytes+=size as u64;self.loaded.insert(id,file);
         }
         Ok(self.loaded.get(&id).expect("loaded CAB"))
     }
@@ -128,7 +168,36 @@ impl AssetStore{
         let file=self.load(id.cab)?;
         let object=file.find_object_handle(id.path_id).ok_or("Object path ID not found")?;
         if object.byte_size()>MAX_OBJECT{return Err("Object size budget exceeded".into());}
-        let parsed=object.read_with_options(TypeTreeParseOptions{mode:TypeTreeParseMode::Strict}).map_err(|e|format!("TypeTree read failed: {e:?}"))?;
+        let options = TypeTreeParseOptions { mode: TypeTreeParseMode::Strict };
+        let parsed = if file.data().len() as u64 >= file.header.file_size {
+            object.read_with_options(options).map_err(|error| format!("TypeTree read failed: {error:?}"))?
+        } else {
+            let info = object.info().clone();
+            let bytes = entry_range(self.location(id.cab)?, info.byte_start, info.byte_size as usize)?;
+            let file = self.load(id.cab)?;
+            let internal = if info.type_index >= 0 {
+                file.types.get(info.type_index as usize)
+            } else {
+                file.types.iter().find(|serialized| serialized.class_id == info.type_id)
+            }.filter(|serialized| file.enable_type_tree && !serialized.type_tree.is_empty());
+            let external;
+            let tree = if let Some(internal) = internal {
+                &internal.type_tree
+            } else {
+                external = file.type_tree_registry.as_ref().and_then(|registry| registry.resolve(&file.unity_version, info.type_id))
+                    .ok_or("Object has no complete TypeTree properties; supply a compatible TPK/schema")?;
+                &external
+            };
+            let mut reader = BinaryReader::new(&bytes, file.header.byte_order());
+            let serializer = TypeTreeSerializer::new(tree);
+            let output = serializer.parse_object_detailed_with_ref_types(&mut reader, options, &file.ref_types)
+                .map_err(|error| format!("TypeTree read failed: {error:?}"))?;
+            if !output.warnings.is_empty() { return Err("Incomplete streamed TypeTree properties".into()); }
+            let class_name = unity_asset_core::get_class_name(info.type_id).unwrap_or_else(|| format!("Class_{}", info.type_id));
+            let mut class = UnityClass::new(info.type_id, class_name, id.path_id.to_string());
+            class.update_properties(output.properties);
+            UnityObject::from_info_and_class(info, class)
+        };
         if !parsed.typetree_warnings().is_empty()||parsed.property_names().is_empty(){return Err("Object has no complete TypeTree properties; supply a compatible TPK/schema".into());}
         Ok(parsed)
     }
@@ -136,11 +205,7 @@ impl AssetStore{
         if size>MAX_RESOURCE{return Err("Stream resource exceeds read budget".into());}
         let id=self.lookup(path,Some(source),false)?;
         let location=self.location(id)?;
-        if offset.checked_add(size).is_none_or(|end|end>location.entry.size){return Err("Stream resource outside entry".into());}
-        let mut archive=Archive::open(&location.bundle).map_err(|e|e.to_string())?;
-        let mut view=archive.entry_reader(location.index).map_err(|e|e.to_string())?;
-        view.seek(SeekFrom::Start(offset)).map_err(|e|e.to_string())?;
-        let mut data=vec![0;size as usize];view.read_exact(&mut data).map_err(|e|e.to_string())?;Ok(data)
+        entry_range(location, offset, size as usize)
     }
     pub fn decode_texture(&mut self,id:ObjectId)->Result<image::RgbaImage,String>{
         self.decode_texture_pixels(id, None).map(|(pixels, _)| pixels)

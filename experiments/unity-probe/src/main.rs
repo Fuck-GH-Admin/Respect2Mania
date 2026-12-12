@@ -112,7 +112,7 @@ fn run()->Result<(),String>{
         if decos.len()!=2||decos[&Slot::Left].frames.len()<2||decos[&Slot::Left].overlap==0||!warnings.is_empty(){
             return Err(format!("Decoration fixture failed: slots={} warnings={warnings:?}",decos.len()));
         }
-        let masked_width=decos[&Slot::Left].frames[0].dimensions[0];
+        let masked_width=decos[&Slot::Left].frame_width();
         if !(45..=55).contains(&masked_width){return Err(format!("Expected masked side width near 50 pixels; got {masked_width}"));}
         let mut skin=respect2mania::osk::custom_skin(&modes,&Default::default(),false).map_err(|e|e.to_string())?;
         respect2mania::stage_layout::apply(&mut skin,&gear,&decos,false,true,true,false).map_err(|e|e.to_string())?;

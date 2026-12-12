@@ -160,6 +160,49 @@ pub struct BakedSlot{
     pub fps:f64,
     pub overlap:u32,
     pub pixel_ratio:u32,
+    side_crop: Option<SideCrop>,
+    bottom_padding: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SideCrop {
+    left: u32,
+    width: u32,
+    scaled_width: u32,
+}
+
+impl BakedSlot {
+    pub fn new(slot: Slot, bounds: Bounds, frames: Vec<Arc<PackedFrame>>, fps: f64, overlap: u32) -> Self {
+        Self { slot, bounds, frames, fps, overlap, pixel_ratio: 2, side_crop: None, bottom_padding: 0 }
+    }
+
+    pub fn frame_width(&self) -> u32 {
+        self.side_crop.map_or_else(|| self.frames.first().map_or(0, |frame| frame.dimensions[0]), |crop| crop.scaled_width)
+    }
+
+    pub(crate) fn pad_bottom(&mut self, padding: u32) -> io::Result<()> {
+        let height = self.frames[0].dimensions[1].checked_add(self.bottom_padding)
+            .and_then(|height| height.checked_add(padding)).ok_or_else(|| invalid("Side padding overflow"))?;
+        if height > 8192 || u64::from(height) * u64::from(self.frame_width()) > 16_777_216 {
+            return Err(invalid("Padded decoration exceeds the stage pixel budget"));
+        }
+        self.bottom_padding += padding;
+        Ok(())
+    }
+
+    /// Crop and pad the selected side image without retaining a second encoded sequence.
+    pub fn decode_frame(&self, index: usize) -> io::Result<RgbaImage> {
+        let frame = self.frames.get(index).ok_or_else(|| invalid("Decoration frame index out of range"))?;
+        let image = frame.decode()?;
+        let image = if let Some(crop) = self.side_crop {
+            let part = imageops::crop_imm(&image, crop.left, 0, crop.width, image.height()).to_image();
+            imageops::resize(&part, crop.scaled_width, image.height(), FilterType::Lanczos3)
+        } else { image };
+        if self.bottom_padding == 0 { return Ok(image); }
+        let mut padded = RgbaImage::new(image.width(), image.height() + self.bottom_padding);
+        imageops::replace(&mut padded, &image, 0, 0);
+        Ok(padded)
+    }
 }
 pub type Decorations=BTreeMap<Slot,BakedSlot>;
 fn viewport_for(slot:Slot,bounds:Bounds)->Bounds{
@@ -388,30 +431,19 @@ fn bake_slot_frames(
     let mut visible=frames.iter().filter_map(|frame|frame.alpha);
     let Some(first)=visible.next()else{return Ok(None);};
     let union=visible.fold(first,|a,b|[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]);
-    let mut overlap=0;
-    if slot!=Slot::Bottom{
+    let (overlap, side_crop) = if slot != Slot::Bottom {
         let edge=if slot==Slot::Left{-240.0}else{240.0};
         let seam=(edge-bounds.left).round_ties_even().clamp(0.0,w)as u32;
         let x0=union[0].min(seam);let x1=union[2].max(seam);
         let overlap_px=if slot==Slot::Left{x1-seam}else{seam-x0};
         let scale=216.0*LEGACY_SCALE*2.0/480.0;
-        overlap=(f64::from(overlap_px)*scale).round_ties_even()as u32;
+        let overlap=(f64::from(overlap_px)*scale).round_ties_even()as u32;
         let outer=(f64::from(x1-x0-overlap_px)*scale).round_ties_even()as u32;
-        let width=(outer+overlap).max(1);
-        let mut transformed=HashMap::<*const PackedFrame,Arc<PackedFrame>>::new();
-        let mut stored=0usize;
-        for frame in &mut frames{
-            check_cancelled()?;
-            let key=Arc::as_ptr(frame);
-            if let Some(new)=transformed.get(&key){*frame=new.clone();continue;}
-            let image=frame.decode()?;
-            let crop=imageops::crop_imm(&image,x0,0,x1-x0,view.height).to_image();
-            let image=imageops::resize(&crop,width,view.height,FilterType::Lanczos3);
-            let new=Arc::new(PackedFrame::encode(&image)?);
-            stored=stored.checked_add(new.png.len()).filter(|&n|n<=MAX_PNG_BYTES).ok_or_else(||invalid("Cropped decoration memory budget exceeded"))?;
-            transformed.insert(key,new.clone());*frame=new;
-        }
-    }
+        let scaled_width = (outer + overlap).max(1);
+        (overlap, Some(SideCrop { left: x0, width: x1 - x0, scaled_width }))
+    } else { (0, None) };
     if frames.iter().skip(1).all(|frame|frame.png.as_slice()==frames[0].png.as_slice()){frames.truncate(1);}
-    Ok(Some(BakedSlot{slot,bounds,frames,fps:count as f64*LEGACY_FPS/period,overlap,pixel_ratio:2}))
+    let mut baked = BakedSlot::new(slot, bounds, frames, count as f64 * LEGACY_FPS / period, overlap);
+    baked.side_crop = side_crop;
+    Ok(Some(baked))
 }

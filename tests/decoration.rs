@@ -23,11 +23,12 @@ fn dynamic_slot_packed_frames_and_zip(){
     let baked=bake_slot(Slot::Left,&[source],false).unwrap().unwrap();
     assert_eq!(baked.frames.len(),4);assert!(Arc::ptr_eq(&baked.frames[0],&baked.frames[1]));
     assert_ne!(baked.frames[0].png.as_slice(),baked.frames[2].png.as_slice());assert_eq!(baked.overlap,0);
-    let frame=baked.frames[0].decode().unwrap();
+    let frame=baked.decode_frame(0).unwrap();
     assert!(frame.pixels().any(|p|p[0]==255&&p[3]>0));
+    let packed = PackedFrame::encode(&frame).unwrap();
     let mut skin=Skin::default();
-    skin.encoded_images.insert("mania-stage-left-0.png".into(),baked.frames[0].png.clone());
-    skin.encoded_images.insert("mania-stage-left-1.png".into(),baked.frames[1].png.clone());
+    skin.encoded_images.insert("mania-stage-left-0.png".into(),packed.png.clone());
+    skin.encoded_images.insert("mania-stage-left-1.png".into(),packed.png);
     let zip=zip::ZipArchive::new(Cursor::new(archive_bytes(&skin,"Decorations","Test").unwrap())).unwrap();
     assert_eq!(zip.len(),3);
     skin.extra.insert("MANIA-STAGE-LEFT-0.PNG".into(),vec![1]);

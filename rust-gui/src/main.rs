@@ -1,10 +1,14 @@
 //! Native GUI development workbench. Original note extraction uses the bounded asset adapter.
 mod export_preview;
+#[cfg(feature = "video")]
+mod media_preview;
 
 use eframe::egui::{self, Color32, ColorImage, FontId, Key, Rect, TextureHandle, Vec2, pos2, vec2};
 use export_preview::{PreviewRequest, StagePreview};
+#[cfg(feature = "video")]
+use respect2mania_unity_probe::stage_video::StageVideo;
 use respect2mania::{
-    catalog::{self, Catalog}, layout::column_widths, note_design::{self, NoteDesign, Shape, TrackDesign},
+    catalog::{self, Catalog}, layout::column_widths, note_design::{self, Lane, NoteDesign, Shape, TrackDesign},
     original_notes::{prepare_original_notes, SourceLanes},
     osk::{custom_skin, original_note_skin, write_skin}, practice::{self, PracticeState}, steam,
 };
@@ -25,7 +29,55 @@ fn original_from_fixture(path:&Path)->OriginalResult{
 }
 struct LaneTextures {
     parts: [TextureHandle;4],
+    art: Arc<Lane>,
+    marker_frames: [usize; 4],
+    held_body: Option<(TextureHandle, usize)>,
     track_colour: [u8;3],
+}
+impl LaneTextures {
+    fn update_markers(&mut self, frame: usize) -> bool {
+        let mut playing = false;
+        for part in [0, 1, 3] {
+            let frames = &self.art.animations[part];
+            if frames.len() < 2 { continue; }
+            playing = true;
+            let index = frame % frames.len();
+            let previous = self.marker_frames[part];
+            if !Arc::ptr_eq(&frames[previous], &frames[index]) {
+                let image = &frames[index];
+                let pixels = ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
+                self.parts[part].set(pixels, egui::TextureOptions::LINEAR);
+            }
+            self.marker_frames[part] = index;
+        }
+        playing
+    }
+
+    fn update_held_body(&mut self, ctx: &egui::Context, milliseconds: f64) {
+        let frames = &self.art.animations[2];
+        if frames.len() < 2 { return; }
+        // Legacy mania advances the hold-body image only while this note is held.
+        let index = (milliseconds.max(0.0) / 30.0) as usize % frames.len();
+        if let Some((_, previous)) = &self.held_body {
+            if Arc::ptr_eq(&frames[*previous], &frames[index]) { return; }
+        }
+        let image = &frames[index];
+        let pixels = ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
+        match &mut self.held_body {
+            Some((texture, displayed)) => {
+                texture.set(pixels, egui::TextureOptions::LINEAR);
+                *displayed = index;
+            }
+            None => self.held_body = Some((ctx.load_texture("hold-body-active", pixels, egui::TextureOptions::LINEAR), index)),
+        }
+    }
+
+    fn body(&self, holding: bool) -> &TextureHandle {
+        if holding {
+            if let Some((texture, _)) = &self.held_body { return texture; }
+        }
+        &self.parts[2]
+    }
 }
 struct Workbench {
     game: String,
@@ -59,7 +111,10 @@ struct Workbench {
     status: String,
     preview_key: Option<(usize, NoteDesign)>,
     textures: Vec<LaneTextures>,
+    note_clock: Instant,
     stage: Option<StagePreview>,
+    #[cfg(feature = "video")]
+    media: Option<media_preview::MediaPreview>,
     speed: f64,
     practice: Option<(Instant, PracticeState)>,
     sound_enabled: bool,
@@ -102,8 +157,10 @@ impl Workbench {
             name: "Respect2Mania Custom".into(), output: String::new(),
             custom_name: false,
             status: "Rust development build — original and custom note export; other components pending.".into(),
-            preview_key: None, textures: Vec::new(), speed: practice::DEFAULT_SPEED,
+            preview_key: None, textures: Vec::new(), note_clock: Instant::now(), speed: practice::DEFAULT_SPEED,
             stage: None,
+            #[cfg(feature = "video")]
+            media: None,
             practice: None, sound_enabled:cfg!(feature="audio"), #[cfg(feature="audio")] audio:None,
             smoke, smoke_original, #[cfg(feature="audio-null-probe")] smoke_audio:None, smoke_frames: 0,
         }
@@ -137,6 +194,8 @@ impl Workbench {
                 self.selected_asset = None;
                 self.aa=Some(aa);
                 self.components=Components::default();
+                #[cfg(feature = "video")]
+                { self.media = None; }
                 self.sound_index=None;self.sound_loading=None;self.fever_sound=None;self.clear_sound=None;
                 self.stop_audition();
                 self.use_custom();
@@ -315,14 +374,39 @@ impl Workbench {
                 Ok(lane) => Arc::new(lane), Err(e) => { self.status = e.to_string(); self.textures.clear();self.stop_practice();return; }
             }};
             let parts = std::array::from_fn(|i| {
-                let img = &lane.parts[i];
+                let img = lane.animations[i].first().unwrap_or(&lane.parts[i]);
                 let data = ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw());
                 ctx.load_texture(format!("lane-{index}-{i}"),data,egui::TextureOptions::LINEAR)
             });
-            result.push(LaneTextures { parts, track_colour: track.track_colour.unwrap_or([25,28,36]) });
+            result.push(LaneTextures {
+                parts, art: lane, marker_frames: [0; 4], held_body: None,
+                track_colour: track.track_colour.unwrap_or([25,28,36]),
+            });
         }
         self.textures = result;
+        self.note_clock = Instant::now();
         self.preview_key = Some((self.keys, self.design.clone()));
+    }
+
+    fn animate_notes(&mut self, ctx: &egui::Context) {
+        if self.original.is_none() || ctx.input(|input| input.viewport().minimized == Some(true)) { return; }
+        let practice = self.practice.as_ref().map(|(_, state)| state);
+        let milliseconds = practice.map_or_else(|| self.note_clock.elapsed().as_secs_f64() * 1000.0, |state| state.time);
+        let frame = (milliseconds * 60.0 / 1000.0) as usize;
+        let mut playing = false;
+        for textures in &mut self.textures {
+            playing |= textures.update_markers(frame);
+        }
+        if let Some(practice) = practice {
+            for note in &practice.notes {
+                if let Some(started) = note.holding_since {
+                    if let Some(textures) = self.textures.get_mut(note.note.lane) {
+                        textures.update_held_body(ctx, practice.time - started);
+                    }
+                }
+            }
+        }
+        if playing && practice.is_none() { ctx.request_repaint_after(Duration::from_millis(16)); }
     }
 
     fn update_stage(&mut self, ctx: &egui::Context) {
@@ -616,6 +700,35 @@ impl Workbench {
         if time>f64::from(state.chart.duration)+500.0{self.stop_practice();}
         else{ctx.request_repaint_after(Duration::from_millis(8));}
     }
+    fn preview_panel(&mut self, ui: &mut egui::Ui) {
+        #[cfg(feature = "video")]
+        {
+            let enabled = self.aa.is_some() && self.loading.is_none();
+            let active = self.media.as_ref().map(media_preview::MediaPreview::kind);
+            let mut requested = None;
+            ui.horizontal(|ui| {
+                for (kind, label) in [(StageVideo::Background, "DJMAX BGA"), (StageVideo::Failure, "DJMAX failure video")] {
+                    let button = egui::SelectableLabel::new(active == Some(kind), label);
+                    if ui.add_enabled(enabled, button).clicked() && active != Some(kind) { requested = Some(kind); }
+                }
+                if active.is_some() && ui.button("Return to skin preview").clicked() { self.media = None; }
+            });
+            if let (Some(kind), Some(aa)) = (requested, self.aa.clone()) {
+                self.stop_practice();
+                self.stop_audition();
+                self.stage = None;
+                let schema = self.tpk.trim();
+                let schema = (!schema.is_empty()).then(|| PathBuf::from(schema));
+                self.media = Some(media_preview::MediaPreview::start(ui.ctx().clone(), aa, schema, kind));
+            }
+            if let Some(media) = &mut self.media {
+                media.show(ui);
+                return;
+            }
+        }
+        self.preview(ui);
+    }
+
     fn preview(&mut self,ui:&mut egui::Ui) {
         ui.horizontal(|ui|{
             ui.heading("osu!mania export preview");
@@ -684,13 +797,13 @@ impl Workbench {
             let rect = Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), h));
             export_preview::paint(&lane_painter, texture, rect, flip, Color32::WHITE);
         };
-        let paint_hold = |lane: Rect, tex: &LaneTextures, head: f32, tail: f32| {
+        let paint_hold = |lane: Rect, tex: &LaneTextures, head: f32, tail: f32, holding: bool| {
             let direction = if self.upscroll { 1.0 } else { -1.0 };
             let h = head + direction * cap_height(&tex.parts[1]) / 2.0;
             let t = tail + direction * cap_height(&tex.parts[3]) / 2.0;
             if (h - t) * direction < 0.0 {
                 let body = Rect::from_min_max(pos2(lane.left(), h.min(t)), pos2(lane.right(), h.max(t)));
-                export_preview::paint(&lane_painter, &tex.parts[2], body, self.upscroll, Color32::WHITE);
+                export_preview::paint(&lane_painter, tex.body(holding), body, self.upscroll, Color32::WHITE);
                 paint_texture(lane, &tex.parts[3], tail, !self.upscroll);
             }
             paint_texture(lane, &tex.parts[1], head, self.upscroll);
@@ -703,14 +816,14 @@ impl Workbench {
                 let head=if item.pinned(){hit}else{map_y(state.chart.y_at(f64::from(note.start),state.time,hit_position,self.speed))};
                 if let Some(end)=note.end{
                     let tail=map_y(state.chart.y_at(f64::from(end),state.time,hit_position,self.speed));
-                    paint_hold(lane, tex, head, tail);
+                    paint_hold(lane, tex, head, tail, item.holding_since.is_some());
                 }else{paint_texture(lane,&tex.parts[0],head,self.upscroll);}
             }
         }else{
             for (i,lane) in lanes.iter().enumerate(){
                 if let Some(tex)=self.textures.get(i){
                     let y = 150.0 + 20.0 * i as f64;
-                    if i == 1 { paint_hold(*lane, tex, map_y(y + 95.0), map_y(y - 40.0)); }
+                    if i == 1 { paint_hold(*lane, tex, map_y(y + 95.0), map_y(y - 40.0), false); }
                     else { paint_texture(*lane, &tex.parts[0], map_y(y), self.upscroll); }
                 }
             }
@@ -777,16 +890,29 @@ impl eframe::App for Workbench{
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);self.poll_sound_scan(ctx);self.poll_audition(ctx);
         egui::TopBottomPanel::top("header").show(ctx,|ui|{
-            ui.heading("Respect2Mania | Rust dev");
-            ui.small("Native development workbench — notes, base Gear, judgement, Coolbomb and combo export; full game conversion pending.");
+            ui.horizontal(|ui| {
+                ui.heading("Respect2Mania");
+                ui.label(concat!("v", env!("CARGO_PKG_VERSION"), " · Rust dev"));
+                let repo = respect2mania::layout::REPOSITORY_URL;
+                ui.hyperlink_to("User guide", format!("{repo}#readme"));
+                ui.hyperlink_to("GitHub", repo);
+                ui.hyperlink_to("Report an issue", format!("{repo}/issues"));
+            });
         });
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{ui.label(&self.status);});
         egui::SidePanel::left("library").default_width(250.0).show(ctx,|ui|self.left(ui));
         egui::SidePanel::right("export").default_width(320.0).show(ctx,|ui|egui::ScrollArea::vertical().show(ui,|ui|self.right(ui)));
-        self.refresh_textures(ctx);
-        self.input(ctx);
-        self.update_stage(ctx);
-        egui::CentralPanel::default().show(ctx,|ui|self.preview(ui));
+        #[cfg(feature = "video")]
+        let show_stage = self.media.is_none();
+        #[cfg(not(feature = "video"))]
+        let show_stage = true;
+        if show_stage {
+            self.refresh_textures(ctx);
+            self.input(ctx);
+            self.update_stage(ctx);
+            self.animate_notes(ctx);
+        }
+        egui::CentralPanel::default().show(ctx,|ui|self.preview_panel(ui));
         self.finish_smoke(ctx);
     }
 }

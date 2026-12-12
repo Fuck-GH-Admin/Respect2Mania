@@ -1,12 +1,11 @@
 //! Find original local Fever/Clear TextAssets without bundling an audio decoder.
 //! Binary script payloads must not be converted through lossy UTF-8.
-use crate::{AssetStore,ObjectId};
+use crate::{AssetStore,ObjectId,entry_range,local_pack_files};
 use respect2mania::osk::Skin;
-use std::{collections::BTreeMap,fs,path::{Path,PathBuf},sync::Arc};
+use std::{collections::BTreeMap,path::{Path,PathBuf},sync::Arc};
 use unity_asset_binary::typetree::TypeTreeRegistry;
 use unity_asset_core::UnityValue;
 const ROOT:&str="assets/bundledatas/soundpack/";
-const MAX_FILES:usize=10_000;
 const MAX_SAMPLES:usize=10_000;
 const MAX_CLIP:usize=64*1024*1024;
 const MAX_SELECTED:usize=128*1024*1024;
@@ -71,8 +70,19 @@ impl AssetStore{
         let file=self.load(id.cab)?;
         let object=file.find_object(id.path_id).ok_or("Missing sound TextAsset")?;
         if object.type_id!=49{return Err("Sound container entry is not TextAsset".into());}
-        let data=file.object_bytes(object).map_err(|e|format!("Read TextAsset: {e:?}"))?;
-        let script=raw_text_script(data,file.header.endian==0)?;
+        let little = file.header.endian == 0;
+        let streamed;
+        let data = match file.object_bytes(object) {
+            Ok(data) => data,
+            Err(_) if (file.data().len() as u64) < file.header.file_size => {
+                let (offset, size) = (object.byte_start, object.byte_size as usize);
+                if size > MAX_CLIP + 1024 * 1024 + 8 { return Err("TextAsset object exceeds the sound budget".into()); }
+                streamed = entry_range(self.location(id.cab)?, offset, size)?;
+                &streamed
+            }
+            Err(error) => return Err(format!("Read TextAsset: {error:?}")),
+        };
+        let script=raw_text_script(data,little)?;
         if !script.starts_with(b"OggS"){return Err("TextAsset has no Ogg signature".into());}
         Ok(script.to_vec())
     }
@@ -85,15 +95,7 @@ impl SoundIndex{
         let mut out=Self::default();
         if let Some(tpk)=tpk{let mut schema=AssetStore::new();schema.load_tpk(tpk)?;out.registry=schema.registry.clone();}
         if !packs.is_dir(){return Ok(out);}
-        let mut paths=Vec::new();
-        for entry in fs::read_dir(packs).map_err(|e|e.to_string())?{
-            let entry=entry.map_err(|e|e.to_string())?;
-            if entry.file_type().map_err(|e|e.to_string())?.is_file(){
-                paths.push(entry.path());
-                if paths.len()>MAX_FILES{return Err("Soundpack file budget exceeded".into());}
-            }
-        }
-        paths.sort();
+        let paths = local_pack_files(packs)?;
         let mut count=0usize;
         for path in paths{
             let found=(||->Result<Vec<(Category,String,String,String)>,String>{
@@ -161,8 +163,8 @@ impl SoundIndex{
     }
 }
 pub fn packs_for(aa:&Path)->Result<PathBuf,String>{
-    let data=aa.parent().and_then(Path::parent).ok_or("Cannot locate data/Packs from aa directory")?;
-    Ok(data.join("Packs"))
+    let streaming_assets = aa.parent().ok_or("Cannot locate StreamingAssets/Packs from aa directory")?;
+    Ok(streaming_assets.join("Packs"))
 }
 
 #[cfg(test)]
@@ -170,6 +172,8 @@ mod tests{
     use super::*;
     #[test]
     fn addresses_and_binary_scripts(){
+        assert_eq!(packs_for(Path::new("DJMAX RESPECT V_Data/StreamingAssets/aa")).unwrap(),
+            Path::new("DJMAX RESPECT V_Data/StreamingAssets/Packs"));
         assert_eq!(sample_name("assets/bundledatas/soundpack/clear/hello-world_perfectplay.bytes"),Some((Category::Clear,"hello-world","perfect")));
         assert!(sample_name("assets/bundledatas/soundpack/clear/../../foo_perfect.bytes").is_none());
         let body=[1,0,0,0,b'x',0,0,0,6,0,0,0,b'O',b'g',b'g',b'S',255,128];
