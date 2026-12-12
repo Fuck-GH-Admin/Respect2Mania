@@ -46,3 +46,9 @@ R10 GUI：`cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`（�
 ### R22–R24 基础 Gear 验收（待本阶段 CI 通过）
 
 原版导出 CLI 可增加 `--gear GearBus`，可指定 `--no-stage-lights`。也可使用 NoteCustom 作为音符名称。GUI 中选择 Gear 后加入混搭导出。检查真实按键图/按压图、轨道光效、判定线、颜色、默认位置血条和 1–10K（8B LR 单测）。当前 Gear 只参与导出，不代表左右/底部动态饰件、原生血条 HUD 或完整预览通过。禁止以缺失的原图输出冒充成功。
+
+## R44 本机验收补充（仍未执行）
+
+- Gear/Sprite：1K–10K/8B LR 的按键、舞台光效、原版轨道、遮罩、左右与底部动画、上下滚、轨道接缝；核对实际紧密 Sprite 的 UV/颜色/透明度及旧 Unity schema。CLI --decorations / --animate-sides、--left/--right/--bottom follow|none|GearName、--compact-health；GUI 同等选择。原位血条需与来源匹配，并在 osu!lazer 检查 MainHUDComponents.json，在 stable 核对 fallback。所有 real-game 资源只在本机。
+- 音效：--list-sounds "<Data/Packs>" [--tpk "<schema>"]，CLI --fever-sound / --clear-sound 或 GUI Scan local sound packs，逐 event 试听、停止、试玩互斥、切换安装后无旧素材；对照原包 Ogg SHA-256 及实际声卡的左右声道、音量、采样率和延迟。CI 非 UTF8 payload 证明原字节传输，真实合成 Vorbis 证明解码和空设备回调，不证明真实声卡。
+- 剩余开发不受本机验收阻塞：Legacy AnimationClip 和动态 Shader/Mask、角色/歌曲 variant、完整原版实时预览/动态判定/HUD、FFmpeg 视频及原版失败媒体、统一离线发行。10 MB 需计入完整包所有运行时文件、必要 TPK/字体和许可证，不能只计 GUI ELF/EXE。

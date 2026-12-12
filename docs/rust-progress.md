@@ -317,3 +317,22 @@
 - 实际 Gear idle SpriteAnimator/beat-opacity/slot 绑定、CLI/GUI 饰件选项与端到端 prefab fixture 的后续整合未成功提交（本轮工具调用额度限制）；不得将 R28/R29 通用烘焙/布局核心当作原版饰件已完成。继续开发时先确认 R30 CI，再分批提交真实绑定与测试。
 - main 不合并，未发布发行包；目前合成 fixture 和开发二进制并非实际 DJMAX 或最终 <=10,000,000 B 包体验收。
 - Evidence: https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48931685364 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48932135909 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48932399956 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48932879921
+
+## R30–R44 — Gear 饰件、原位血条与原版音效
+
+- R30 core 48932879921 Windows/Linux 各 43 项测试通过，修复上轮动画 fixture 的采样断言。
+- R31 dd7c9de0：真实 Prefab 父链、按钮/背景/血条控制排除、SpriteRenderer 颜色/排序/变换、材质 Additive、自动 SpriteAnimator/beat-rate/beat-alpha 接入。Legacy AnimationClip 和特殊 variant 尚未迁移，提示使用 idle pose。
+- R32 92534304：非游戏 Gear 带循环侧饰件和底部、重叠区域的合成 Prefab → 烘焙 → OSK 验证双平台成功（48946567697）。R33 c615b491：CLI/GUI idle decorations / animate sides 可选导出及可见警告；双平台 GUI/核心/Unity probes 均通过。
+- R34 0474cd44 / R35 ece5a070：SpriteMask class 331、alpha cutoff、排序 back < order <= front、inside/outside、静态 viewport mask 缓存与多 CAB 合成遮罩。双平台 core/Unity/GUI 验证通过；动态 mask 的变换仍需 Legacy Clip 绑定。
+- R36 8711eb0d：旋转原版血条几何、HUD JSON、上下滚 wrap、普通/HD scorebar，匹配原位条件失败时使用 compact fallback。core、Unity、GUI 双平台成功。R37 2cb94db1 / R38 46b1985b：每个左/右/底饰件可 Follow/Off/指定 Gear，无基础 Gear 时也可独立饰件；原位血条必须匹配来源，CLI --compact-health/GUI 原位 HUD 开关；合成真实 TypeTree/旋转血条导出并由 Python JSON 验证，48947321646 双平台成功，核心/GUI 亦成功。R38 GUI Windows 6,672,384 B / Linux 8,870,320 B。
+- R39 00823dd7 / R40 1b48cecc / R41 ed70ec6e：本机 Packs 中 Fever/Clear TextAsset 索引、raw script 字节读取、预设默认排序与 perfectplay 映射，CLI --list-sounds / --fever-sound / --clear-sound、GUI 异步扫描/选择，显式 TPK 共享；OSK 原样附加 respect2mania/sounds/*.ogg。合成非 UTF8 Ogg-signature payload 的原字节验证 48947803840 两平台成功（该 fixture 不是可解码音频）。R41 GUI 48947803878 Windows 6,763,520 B / Linux 8,954,192 B，窗口/原版音符/null callback smoke 通过。
+- R42 a17c416f：使用此前固定 miniaudio commit 的 extras/stb_vorbis.c，关闭 stdio/pushdata，仅使用内存 pull 解码，限制输入/PCM 内存，mono/stereo 源采样率，复用 native device callback，保留原 practice。没有新增 Rust crate，C 解码器功能明确纳入后续许可审计。R43 151bdd85：独立生成两声道无版权合成音频并以 SHA-256 校验，48948374741 Windows/Linux 实际解码 8000 Hz / 2ch / 2000 frames，null clip 14 callbacks / 254.1ms、250.1ms；独立生产音频 probe 315,392 B / 515,832 B。真实硬件仍未验证。
+- R44 b92ba383：GUI 原版声效逐 event Play / Stop，后台解码，实际设备输出和错误/结束状态，试听与试玩互斥；core CI 48948477357 双平台 46 项通过。最新 GUI CI 48948477354 observed:
+  - gui (windows-latest): success; 6826496 build/gui-target/release/respect2mania-gui.exe
+  - gui (ubuntu-22.04): success; 9004344 build/gui-target/release/respect2mania-gui；pass: native window, three update frames, preview textures, custom OSK and practice OSZ；pass: original prefab, native GUI preview textures, original OSK and synthetic practice OSZ；pass: native window, three update frames, preview textures, custom OSK and practice OSZ；pass: explicitly compiled null-audio test, callback clock advanced (not real playback)；pass: explicitly compiled null-audio test, callback clock advanced (not real playback)
+- 本轮未改变 main、不发布正式发行。真实 DJMAX 资源、TPK/剥离脚本、Shader 特例、实际声卡、osu!stable/lazer、本机中文/输入性能仍未验收。尚未实现完整 Legacy AnimationClip/动态遮罩与事件、原版完整预览/动态判定及共用 HUD、视频媒体读取与 FFmpeg 集成、最终离线发行封装和总包 <=10,000,000 B 目标。现有 GUI 大小不是最终发行包大小。
+- 核心证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48948477357
+- Gear/Mask/HUD：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48947321646
+- Ogg Pack 原字节：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48947803840
+- 实际 Vorbis decode/null callback：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48948374741
+- 最新 GUI：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48948477354
