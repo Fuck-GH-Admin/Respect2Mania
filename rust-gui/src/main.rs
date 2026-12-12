@@ -34,6 +34,10 @@ struct Workbench {
     sound_loading: Option<mpsc::Receiver<Result<SoundIndex,String>>>,
     fever_sound: Option<String>,
     clear_sound: Option<String>,
+    #[cfg(feature="audio")]
+    audition: Option<respect2mania_audio::Playback>,
+    #[cfg(feature="audio")]
+    audition_loading: Option<mpsc::Receiver<Result<respect2mania_audio::DecodedClip,String>>>,
     original_loading: Option<mpsc::Receiver<OriginalResult>>,
     export_loading: Option<mpsc::Receiver<Result<(PathBuf,Vec<String>),String>>>,
     tpk: String,
@@ -86,7 +90,7 @@ impl Workbench {
         let smoke_original=fixture.is_some();
         let original=fixture.map(|path|original_from_fixture(&path).unwrap_or_else(|error|{eprintln!("Original fixture failed: {error}");std::process::exit(1);}));
         Self {
-            game: String::new(), catalog: None, aa:None, original, components:Components::default(), sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,original_loading:None, export_loading:None,
+            game: String::new(), catalog: None, aa:None, original, components:Components::default(), sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
             tpk:String::new(),load_lr:false,loading: None, search: String::new(),
             category: "note", selected_asset: None, design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
@@ -127,6 +131,7 @@ impl Workbench {
                 self.aa=Some(aa);
                 self.components=Components::default();
                 self.sound_index=None;self.sound_loading=None;self.fever_sound=None;self.clear_sound=None;
+                self.stop_audition();
                 self.use_custom();
                 self.status = "Catalog loaded. Select an original note and load its artwork.".into();
                 self.loading = None;
@@ -138,6 +143,7 @@ impl Workbench {
     }
     fn start_sound_scan(&mut self){
         if self.sound_loading.is_some()||self.loading.is_some(){return;}
+        self.stop_audition();
         let Some(aa)=self.aa.clone()else{self.status="Load the local game catalog first.".into();return;};
         let tpk=self.tpk.trim().to_owned();
         let (send,recv)=mpsc::channel();self.sound_loading=Some(recv);
@@ -163,13 +169,64 @@ impl Workbench {
             Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(100)),
         }
     }
+    fn stop_audition(&mut self){
+        #[cfg(feature="audio")]
+        {self.audition=None;self.audition_loading=None;}
+    }
+    fn start_audition(&mut self,category:SoundCategory,name:String,event:String){
+        #[cfg(feature="audio")]
+        {
+            let Some(index)=self.sound_index.clone()else{return};
+            self.stop_practice();self.stop_audition();
+            let(send,recv)=mpsc::channel();self.audition_loading=Some(recv);
+            self.status=format!("Decoding {name}: {event}…");
+            std::thread::spawn(move||{
+                let result=index.read(category,&name,&event).and_then(|ogg|respect2mania_audio::decode_vorbis(&ogg));
+                let _=send.send(result);
+            });
+        }
+        #[cfg(not(feature="audio"))]
+        {let _=(category,name,event);self.status="This build has no audio backend.".into();}
+    }
+    fn poll_audition(&mut self,ctx:&egui::Context){
+        #[cfg(feature="audio")]
+        {
+            if let Some(recv)=&self.audition_loading{
+                match recv.try_recv(){
+                    Ok(Ok(clip))=>{
+                        self.audition_loading=None;
+                        let info=format!("{} Hz, {} channel(s), {:.2}s",clip.sample_rate(),clip.channels(),clip.duration_ms()/1000.0);
+                        match respect2mania_audio::Playback::clip(clip){
+                            Ok(playback)=>{self.audition=Some(playback);self.status=format!("Playing original sound | {info}");}
+                            Err(error)=>self.status=format!("Audio output failed: {error}"),
+                        }
+                    }
+                    Ok(Err(error))=>{self.audition_loading=None;self.status=format!("Sound audition failed: {error}");}
+                    Err(mpsc::TryRecvError::Disconnected)=>{self.audition_loading=None;self.status="Sound decoder stopped".into();}
+                    Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(40)),
+                }
+            }
+            if let Some(playback)=&mut self.audition{
+                let result=playback.time_ms();
+                match result{
+                    Ok(time) if playback.duration_ms().is_some_and(|end|time>=end)=>{
+                        self.audition=None;self.status="Sound preview finished.".into();
+                    }
+                    Ok(_)=>ctx.request_repaint_after(Duration::from_millis(40)),
+                    Err(error)=>{self.audition=None;self.status=format!("Audio output failed: {error}");}
+                }
+            }
+        }
+        #[cfg(not(feature="audio"))]
+        let _=ctx;
+    }
     fn stop_practice(&mut self){
         self.practice=None;
         #[cfg(feature="audio")]
         {self.audio=None;}
     }
     fn start_practice(&mut self){
-        self.stop_practice();
+        self.stop_audition();self.stop_practice();
         let chart=match practice::practice_chart(self.keys){Ok(chart)=>chart,Err(error)=>{self.status=error.to_string();return;}};
         if self.sound_enabled{
             #[cfg(feature="audio")]
@@ -455,16 +512,32 @@ impl Workbench {
             self.start_sound_scan();
         }
         if self.sound_loading.is_some(){ui.spinner();}
+        let mut preview_sound=None;
         if let Some(index)=&self.sound_index{
             for (category,label,choice) in [(SoundCategory::Fever,"Fever",&mut self.fever_sound),(SoundCategory::Clear,"Clear",&mut self.clear_sound)]{
                 egui::ComboBox::from_id_salt(("sounds",label)).selected_text(format!("{label}: {}",choice.as_deref().unwrap_or("None"))).show_ui(ui,|ui|{
                     ui.selectable_value(choice,None,"None");
                     for name in index.names(category){ui.selectable_value(choice,Some(name.to_owned()),name);}
                 });
-                if let Some(name)=choice.as_deref(){if let Ok(events)=index.events(category,name){ui.small(events.join(", "));}}
+                if let Some(name)=choice.as_deref(){
+                    if let Ok(events)=index.events(category,name){
+                        ui.horizontal_wrapped(|ui|{
+                            for event in events{
+                                if ui.add_enabled(cfg!(feature="audio"),egui::Button::new(format!("Play {event}"))).clicked(){
+                                    preview_sound=Some((category,name.to_owned(),event.to_owned()));
+                                }
+                            }
+                        });
+                    }
+                }
             }
         }
-        ui.small("Export keeps original Ogg bytes. Original sound audition is not yet implemented.");
+        if let Some((category,name,event))=preview_sound{self.start_audition(category,name,event);}
+        #[cfg(feature="audio")]
+        if self.audition.is_some()||self.audition_loading.is_some(){
+            if ui.button("Stop sound preview").clicked(){self.stop_audition();self.status="Sound preview stopped.".into();}
+        }
+        ui.small("Export preserves Ogg bytes; audition decodes local Vorbis to native-rate mono/stereo PCM.");
         ui.small("Additional components are extracted during export; not drawn in this preview yet.");
         ui.separator();
         ui.label("Export modes");
@@ -626,7 +699,7 @@ fn label_key(label:&str)->Option<Key>{
 }
 impl eframe::App for Workbench{
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
-        self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);self.poll_sound_scan(ctx);
+        self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);self.poll_sound_scan(ctx);self.poll_audition(ctx);
         egui::TopBottomPanel::top("header").show(ctx,|ui|{
             ui.heading("Respect2Mania | Rust dev");
             ui.small("Native development workbench — notes, base Gear, judgement, Coolbomb and combo export; full game conversion pending.");
