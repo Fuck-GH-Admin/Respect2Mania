@@ -22,8 +22,28 @@ pub struct Skin {
     /// Pre-encoded PNGs from long stage bakes. Shared across animation aliases.
     pub encoded_images: BTreeMap<String,Arc<Vec<u8>>>,
     pub combo_overlap: Option<i32>,
+    pub health_hud: Option<crate::gear::HealthHud>,
 }
 impl Skin {
+    /// Resolve a legacy sprite, preferring high-resolution art and frame zero
+    /// of an animation when a static sprite isn't present.
+    pub fn preview_image(&self, name: &str) -> io::Result<Option<(Arc<RgbaImage>, u32)>> {
+        for (suffix, density) in [("@2x", 2), ("", 1)] {
+            for frame in ["", "-0"] {
+                let file = format!("{name}{frame}{suffix}.png");
+                if let Some(image) = self.images.get(&file) {
+                    return Ok(Some((image.clone(), density)));
+                }
+                if let Some(png) = self.encoded_images.get(&file) {
+                    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+                        .map_err(io::Error::other)?.into_rgba8();
+                    return Ok(Some((Arc::new(image), density)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub fn ini(&self,name:&str,author:&str)->String {
         let name=one_line(name); let author=one_line(author);
         let mut lines=vec!["[General]".to_owned(),

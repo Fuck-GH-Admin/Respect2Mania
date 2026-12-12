@@ -1,7 +1,8 @@
 //! Unity texture mip0 decoding into top-down, unpremultiplied RGBA8.
 //! Explicit format whitelist: no generic import/export or compression encoder.
+use crate::sprite::BottomRect;
 use image::{imageops, RgbaImage};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 
 const MAX_DIMENSION:usize=8192;
 const MAX_PIXELS:usize=16_777_216;
@@ -37,8 +38,48 @@ fn dimensions(width:usize,height:usize)->io::Result<usize>{
 }
 pub fn mip0_size(format:Format,width:usize,height:usize)->io::Result<usize>{
     dimensions(width,height)?;
+    atlas_mip0_size(format, width, height)
+}
+
+/// The stored atlas can be larger than the maximum decoded image.
+pub fn atlas_mip0_size(format: Format, width: usize, height: usize) -> io::Result<usize> {
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(invalid("Texture dimensions outside limit"));
+    }
     let (block,bytes)=format.layout()?;
     width.div_ceil(block).checked_mul(height.div_ceil(block)).and_then(|n|n.checked_mul(bytes)).ok_or_else(||invalid("Texture byte size overflow"))
+}
+
+/// Read the compression blocks touching a bottom-origin sprite rectangle.
+/// `start` is the first byte of mip0 in the source stream.
+pub fn decode_region(
+    format: Format, atlas: [usize; 2], rect: BottomRect, source: &mut (impl Read + Seek), start: u64,
+) -> io::Result<RgbaImage> {
+    let [width, height] = atlas;
+    atlas_mip0_size(format, width, height)?;
+    let (x, y) = (rect.x as usize, rect.y as usize);
+    let (w, h) = (rect.width as usize, rect.height as usize);
+    dimensions(w, h)?;
+    let right = x.checked_add(w).filter(|&end| end <= width).ok_or_else(|| invalid("Sprite outside atlas width"))?;
+    let top = y.checked_add(h).filter(|&end| end <= height).ok_or_else(|| invalid("Sprite outside atlas height"))?;
+    let (block, bytes) = format.layout()?;
+    let (first_x, first_y) = (x / block, y / block);
+    let (end_x, end_y) = (right.div_ceil(block), top.div_ceil(block));
+    let row_bytes = (end_x - first_x) * bytes;
+    let stride = width.div_ceil(block) * bytes;
+    let aligned_width = (end_x * block).min(width) - first_x * block;
+    let aligned_height = (end_y * block).min(height) - first_y * block;
+    dimensions(aligned_width, aligned_height)?;
+    let mut data = vec![0; row_bytes * (end_y - first_y)];
+    for (row, slice) in (first_y..end_y).zip(data.chunks_exact_mut(row_bytes)) {
+        let offset = start.checked_add((row * stride + first_x * bytes) as u64)
+            .ok_or_else(|| invalid("Texture stream offset overflow"))?;
+        source.seek(SeekFrom::Start(offset))?;
+        source.read_exact(slice)?;
+    }
+    let decoded = decode_mip0(format, aligned_width, aligned_height, &data, true)?;
+    let relative = BottomRect { x: (x - first_x * block) as u32, y: (y - first_y * block) as u32, ..rect };
+    crate::sprite::crop_bottom_rect(&decoded, relative)
 }
 fn expand(value:u16,max:u16)->u8{((value as u32*255+max as u32/2)/max as u32)as u8}
 

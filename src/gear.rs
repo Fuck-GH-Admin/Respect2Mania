@@ -5,6 +5,7 @@ use image::{Rgba,RgbaImage,imageops::{self,FilterType}};
 use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
 
 pub const LEGACY_SCALE:f64=1.6;
+pub const STABLE_HEALTH_SCALE: f64 = 0.7;
 pub const STAGE_HEIGHT:u32=480;
 pub const SOURCE_SCALE:f64=480.0/1080.0;
 pub const HIT_Y:f64=-214.0;
@@ -139,6 +140,10 @@ fn put_hd(skin:&mut Skin,name:&str,hd:RgbaImage)->io::Result<()>{
     skin.images.insert(format!("{name}@2x.png"),Arc::new(hd));Ok(())
 }
 pub fn add_health(skin:&mut Skin,img:&RgbaImage)->io::Result<()>{
+    add_health_at_offset(skin, img, 0)
+}
+
+pub(crate) fn add_health_at_offset(skin: &mut Skin, img: &RgbaImage, padding: u32) -> io::Result<()> {
     let strip=compact_health_strip(img)?;
     let w=(f64::from(strip.width())*SOURCE_SCALE).round_ties_even().clamp(88.0,156.0)as u32;
     let h=(f64::from(strip.height())*f64::from(w)/f64::from(strip.width())).round_ties_even().clamp(4.0,13.0)as u32;
@@ -147,9 +152,14 @@ pub fn add_health(skin:&mut Skin,img:&RgbaImage)->io::Result<()>{
         let [r,g,b,a]=fill.get_pixel(x,y).0;
         Rgba([(f64::from(r)*0.24)as u8,(f64::from(g)*0.24)as u8,(f64::from(b)*0.24)as u8,a])
     });
-    let mut bg=RgbaImage::new(2*(w+10),2*(h+20));
-    imageops::replace(&mut bg,&dimmed,10,32);
-    put_hd(skin,"scorebar-bg",bg)?;put_hd(skin,"scorebar-colour",fill)
+    let bg_size = (2 * (w + 10), 2 * (padding + h + 20));
+    size(bg_size.0, bg_size.1)?;
+    let mut bg = RgbaImage::new(bg_size.0, bg_size.1);
+    imageops::replace(&mut bg, &dimmed, 10, i64::from(2 * (padding + 16)));
+    let mut padded = RgbaImage::new(2 * w, 2 * (padding + h));
+    imageops::replace(&mut padded, &fill, 0, i64::from(2 * padding));
+    put_hd(skin, "scorebar-bg", bg)?;
+    put_hd(skin, "scorebar-colour", padded)
 }
 pub fn project_stage_light(beams:&[Option<KeyBeam>])->io::Result<Option<StageLight>>{
     let present=beams.iter().flatten().collect::<Vec<_>>();
@@ -182,9 +192,10 @@ pub fn project_stage_light(beams:&[Option<KeyBeam>])->io::Result<Option<StageLig
     Ok(Some(StageLight{image:carrier.image.clone(),offset,colours}))
 }
 pub fn project_key_cap(art:Option<&KeyArt>,lane_width:u32,top:u32,bottom:u32,lane_center:Option<f64>)->io::Result<RgbaImage>{
-    project_key_cap_scaled(art,lane_width,top,bottom,lane_center,SOURCE_SCALE,None)
+    let key_axis = lane_center.map(|center| center * 480.0 / 216.0);
+    project_key_cap_scaled(art,lane_width,top,bottom,key_axis,SOURCE_SCALE,None)
 }
-fn project_key_cap_scaled(art:Option<&KeyArt>,lane_width:u32,top:u32,bottom:u32,lane_center:Option<f64>,source_scale:f64,backdrop:Option<&RgbaImage>)->io::Result<RgbaImage>{
+fn project_key_cap_scaled(art:Option<&KeyArt>,lane_width:u32,top:u32,bottom:u32,key_axis:Option<f64>,source_scale:f64,backdrop:Option<&RgbaImage>)->io::Result<RgbaImage>{
     if lane_width<2||top>=bottom||bottom>STAGE_HEIGHT{return Err(invalid("Invalid key band"));}
     let w=dim(f64::from(lane_width)*LEGACY_SCALE)?;
     let h=dim(f64::from(STAGE_HEIGHT-top)*LEGACY_SCALE)?;
@@ -204,8 +215,9 @@ fn project_key_cap_scaled(art:Option<&KeyArt>,lane_width:u32,top:u32,bottom:u32,
                 let ph=dim(pose.height*scale*LEGACY_SCALE)?.max(1);size(pw,ph)?;
                 let y=((540.0-pose.center_y)*source_scale-f64::from(top))*LEGACY_SCALE-f64::from(ph)/2.0;
                 let mut x=(i64::from(w)-i64::from(pw)).div_euclid(2);
-                if let Some(center)=lane_center{
-                    x=(x+((pose.center_x*216.0/480.0-center)*LEGACY_SCALE).round_ties_even()as i64).clamp(0,i64::from(w.saturating_sub(pw)));
+                if let Some(axis) = key_axis {
+                    let displacement = (pose.center_x - axis) * 216.0 / 480.0 * LEGACY_SCALE;
+                    x = (x + displacement.round_ties_even() as i64).clamp(0, i64::from(w.saturating_sub(pw)));
                 }
                 let pixels=imageops::resize(art.image.as_ref(),pw,ph,FilterType::Lanczos3);
                 imageops::overlay(&mut canvas,&pixels,x,y.round_ties_even()as i64);
@@ -279,7 +291,15 @@ pub fn apply_gear_with_layout(skin:&mut Skin,gear:&Gear,lr:bool,stage_lights:boo
         for (index,((source,source_index,pair),&width)) in lanes.iter().zip(widths).enumerate(){
             let key=format!("Colour{}",index+1);
             if !has(row,&key){set(row,&key,rgba_string([colour[0],colour[1],colour[2],255]));}
-            let center=if matches!(mode,4|5|6){Some(f64::from(offset)+(f64::from(width)-f64::from(total))/2.0)}else{None};
+            let key_axis = match mode {
+                // Some 4B caps are grouped more closely than the osu!mania lanes.
+                // Centre the resting cap and keep the authored press displacement.
+                4 => pair.idle.as_ref().and_then(|art| art.pose)
+                    .or_else(|| pair.down.as_ref().and_then(|art| art.pose))
+                    .map(|pose| pose.center_x),
+                5 | 6 => Some((f64::from(offset) + (f64::from(width) - f64::from(total)) / 2.0) * 480.0 / 216.0),
+                _ => None,
+            };
             let local=backdrops.get(&mode).and_then(|backdrop|{
                 let x=offset*backdrop.width()/total;
                 let right=(offset+width)*backdrop.width()/total;
@@ -290,7 +310,7 @@ pub fn apply_gear_with_layout(skin:&mut Skin,gear:&Gear,lr:bool,stage_lights:boo
             if pair.idle.is_none()&&pair.down.is_none()&&band.is_none(){missing+=1;continue;}
             let source_width=column_widths(*source).ok_or_else(||invalid("Invalid source width"))?[*source_index];
             let key_image=|art:Option<&KeyArt>|->io::Result<Arc<RgbaImage>>{
-                if let Some((top,bottom))=band{return project_key_cap_scaled(art,width,top,bottom,center,source_scale,local.as_ref()).map(Arc::new);}
+                if let Some((top,bottom))=band{return project_key_cap_scaled(art,width,top,bottom,key_axis,source_scale,local.as_ref()).map(Arc::new);}
                 if let Some(art)=art{
                     // Original Gear normally has a key_layout. Scale fallback is only used
                     // for unposed input art, and retain cap height consistency.
@@ -337,9 +357,17 @@ pub fn disable_stage_lights(skin:&mut Skin){
 /// Lazer's legacy health display has a known native inset; preserve the Python
 /// baseline's fixed anchor, scale and rotation. All JSON keys/types are constants;
 /// only validated finite numeric geometry is interpolated.
-fn hud_layout(x:f64,rows:&[f64],direction:i32)->io::Result<Vec<u8>>{
+#[derive(Clone)]
+pub struct HealthHud {
+    pub x: f64,
+    pub rows: Vec<f64>,
+    pub direction: i32,
+}
+
+fn hud_layout(layout: &HealthHud)->io::Result<Vec<u8>>{
+    let HealthHud { x, rows, direction } = layout;
     if !x.is_finite()||x.abs()>10000.0||rows.is_empty()||rows.len()>2||
-       rows.iter().any(|v|!v.is_finite()||v.abs()>10000.0)||!matches!(direction,-1|1){
+       rows.iter().any(|v|!v.is_finite()||v.abs()>10000.0)||!matches!(*direction,-1|1){
         return Err(invalid("Invalid native health HUD placement"));
     }
     fn component(kind:&str,x:f64,y:f64,anchor:&str,origin:&str,rotation:i32,scale:f64)->String{
@@ -352,8 +380,8 @@ fn hud_layout(x:f64,rows:&[f64],direction:i32)->io::Result<Vec<u8>>{
         component("Screens.Play.HUD.HitErrorMeters.BarHitErrorMeter",0.,0.,"BottomCentre","CentreLeft",-90,1.),
     ];
     for &y in rows{
-        components.push(component("Skinning.LegacyHealthDisplay",(x-16.0*f64::from(direction))*LEGACY_SCALE,
-            (y+4.8*f64::from(direction))*LEGACY_SCALE,"TopCentre","TopLeft",-90*direction,LEGACY_SCALE));
+        components.push(component("Skinning.LegacyHealthDisplay",(x-16.0*f64::from(*direction))*LEGACY_SCALE,
+            (y+4.8*f64::from(*direction))*LEGACY_SCALE,"TopCentre","TopLeft",-90*direction,LEGACY_SCALE));
     }
     Ok(format!(r#"{{"Version":1,"DrawableInfo":{{"global":[{}]}}}}"#,components.join(",")).into_bytes())
 }
@@ -393,9 +421,11 @@ pub fn add_native_health(skin:&mut Skin,gear:&Gear,decos:&Decorations,source_sca
     size(w,h)?;size(2*(length+5),2*(thickness+16))?;
     let image=if source.flip_y{imageops::flip_vertical(image.as_ref())}else{image.as_ref().clone()};
     let fill=imageops::resize(&image,w,h,FilterType::Lanczos3);
-    let hud=hud_layout(x,&rows,source.direction)?;
+    let layout = HealthHud { x, rows, direction: source.direction };
+    let hud = hud_layout(&layout)?;
     put_hd(skin,"scorebar-bg",RgbaImage::new(2*(length+5),2*(thickness+16)))?;
     put_hd(skin,"scorebar-colour",fill)?;
     skin.extra.insert("MainHUDComponents.json".into(),hud);
+    skin.health_hud = Some(layout);
     Ok(true)
 }

@@ -1,5 +1,6 @@
 use image::{Rgba,RgbaImage};
 use respect2mania::{texture::{decode_mip0,decode_unity,mip0_size,Format},sprite::*,audio_mix::*};
+use std::io::Cursor;
 
 #[test]
 fn raw_pixel_channels_mips_and_orientation(){
@@ -58,6 +59,22 @@ fn sprite_geometry_and_flip(){
     assert_eq!(restored.get_pixel(1,2),crop.get_pixel(0,0));assert_eq!(restored.get_pixel(0,0)[3],0);
     let mut sprite=SpriteImage::new(restored,[0.25,0.125],100.0,[1.0,2.0,3.0,4.0]).unwrap();
     sprite.flip(true,true);assert_eq!(sprite.pivot,[0.75,0.875]);assert_eq!(sprite.border,[3.0,4.0,1.0,2.0]);
+}
+
+#[test]
+fn region_decode_keeps_atlas_orientation_across_compressed_block_edges() {
+    use respect2mania::texture::decode_region;
+    let bytes = [
+        [0, 0xf8, 0, 0, 0, 0, 0, 0],
+        [0xe0, 7, 0, 0, 0, 0, 0, 0],
+        [0x1f, 0, 0, 0, 0, 0, 0, 0],
+        [0xff, 0xff, 0, 0, 0, 0, 0, 0],
+    ].concat();
+    let full = decode_mip0(Format::Bc1, 7, 6, &bytes, true).unwrap();
+    let rect = BottomRect { x: 3, y: 3, width: 4, height: 3 };
+    let crop = decode_region(Format::Bc1, [7, 6], rect, &mut Cursor::new(&bytes), 0).unwrap();
+    assert_eq!(crop, crop_bottom_rect(&full, rect).unwrap());
+    assert!(decode_region(Format::Bc1, [7, 6], rect, &mut Cursor::new(&bytes[..31]), 0).is_err());
 }
 #[test]
 fn pcm_mixing_and_clock(){

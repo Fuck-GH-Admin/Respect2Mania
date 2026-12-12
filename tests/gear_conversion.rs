@@ -27,6 +27,28 @@ fn key_projection_and_health_rails(){
     assert_eq!(skin.images["scorebar-colour@2x.png"].dimensions(),(176,8));
     assert_eq!(skin.images["scorebar-bg@2x.png"].dimensions(),(196,48));
 }
+
+#[test]
+fn four_key_slots_centre_both_states_without_changing_the_hit_position() {
+    let mut gear = Gear::default();
+    gear.keys.insert(4, [-140.0, -48.0, 48.0, 140.0].into_iter().map(|center_x| {
+        let pose = KeyPose { width: 64.0, height: 22.0, center_x, center_y: -280.0 };
+        let art = KeyArt { image: image(64, 22, [255, 0, 0, 255]), pose: Some(pose) };
+        KeyPair { idle: Some(art.clone()), down: Some(art), beam: None }
+    }).collect());
+    let mut skin = custom_skin(&[4], &Default::default(), false).unwrap();
+    apply_gear(&mut skin, &gear, false, true).unwrap();
+    assert!(skin.rows[0].1.contains(&("ColumnWidth".into(), "54,54,54,54".into())));
+    assert!(skin.rows[0].1.contains(&("HitPosition".into(), "335".into())));
+    for index in 0..4 {
+        for state in ["", "d"] {
+            let cap = &skin.images[&format!("gear-4k-key{index}{state}.png")];
+            let left = cap.enumerate_pixels().filter(|(_, _, pixel)| pixel[3] > 0).map(|(x, _, _)| x).min().unwrap();
+            let right = cap.enumerate_pixels().filter(|(_, _, pixel)| pixel[3] > 0).map(|(x, _, _)| x + 1).max().unwrap();
+            assert!((left + right).abs_diff(cap.width()) <= 1);
+        }
+    }
+}
 #[test]
 fn beam_projection_chooses_neutral_and_retains_missing(){
     let red=KeyBeam{image:image(2,2,[255,0,0,255]),offset:4,colour:[255;4]};

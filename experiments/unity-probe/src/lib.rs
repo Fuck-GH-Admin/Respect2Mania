@@ -1,13 +1,14 @@
 //! Candidate asset graph: bounded UnityFS reads, strict TypeTrees and texture pixels.
 //! Only caller-registered local bundles may be opened. No extraction of unrelated assets.
-use respect2mania::{bundle::{Archive,Entry},texture};
-use std::{collections::{BTreeMap,HashMap},io::{Read,Seek,SeekFrom},path::{Path,PathBuf},sync::Arc};
+use respect2mania::{bundle::{Archive,Entry},sprite::BottomRect,texture};
+use std::{collections::{BTreeMap,HashMap},io::{Cursor,Read,Seek,SeekFrom},path::{Path,PathBuf},sync::Arc};
 use unity_asset_binary::{
     asset::{SerializedFile,SerializedFileParser},
     object::UnityObject,
     typetree::{TpkTypeTreeRegistry,TypeTreeRegistry,TypeTreeParseMode,TypeTreeParseOptions},
 };
 use unity_asset_core::UnityValue;
+pub mod export_cli;
 pub mod prefab;
 pub mod selection;
 pub mod sounds;
@@ -142,6 +143,10 @@ impl AssetStore{
         let mut data=vec![0;size as usize];view.read_exact(&mut data).map_err(|e|e.to_string())?;Ok(data)
     }
     pub fn decode_texture(&mut self,id:ObjectId)->Result<image::RgbaImage,String>{
+        self.decode_texture_pixels(id, None).map(|(pixels, _)| pixels)
+    }
+
+    fn decode_texture_pixels(&mut self, id: ObjectId, region: Option<BottomRect>) -> Result<(image::RgbaImage, [u32; 2]), String> {
         let object=self.read(id)?;
         if object.class_id()!=28{return Err("Object is not Texture2D".into());}
         let integer=|name:&str|object.get(name).and_then(UnityValue::as_i64).ok_or_else(||format!("Missing Texture2D {name}"));
@@ -149,16 +154,38 @@ impl AssetStore{
         let height=usize::try_from(integer("m_Height")?).map_err(|_|"Invalid height")?;
         let format=i32::try_from(integer("m_TextureFormat")?).map_err(|_|"Invalid texture format")?;
         let format_enum=texture::Format::from_unity(format).ok_or("Unsupported Unity texture format")?;
-        let expected=texture::mip0_size(format_enum,width,height).map_err(|e|e.to_string())?;
+        let expected = match region {
+            Some(_) => texture::atlas_mip0_size(format_enum, width, height),
+            None => texture::mip0_size(format_enum, width, height),
+        }.map_err(|error| format!("Texture {width}×{height} (format {format}): {error}"))?;
+        let dims = [width as u32, height as u32];
         let inline=object.get("image data").or_else(||object.get("m_ImageData")).map(bytes).transpose()?.unwrap_or_default();
-        let data=if !inline.is_empty(){inline}else{
-            let stream=object.get("m_StreamData").ok_or("Texture has no inline or stream data")?;
-            let offset=u64::try_from(get_int(stream,"offset")?).map_err(|_|"Negative stream offset")?;
-            let size=u64::try_from(get_int(stream,"size")?).map_err(|_|"Negative stream size")?;
-            let path=stream.as_object().and_then(|s|s.get("path")).and_then(UnityValue::as_str).ok_or("Stream path missing")?;
-            if size<expected as u64{return Err("Stream smaller than texture mip0".into());}
-            self.read_resource(id.cab,path,offset,expected as u64)?
+        if !inline.is_empty() {
+            if inline.len() < expected { return Err("Inline texture is smaller than mip0".into()); }
+            let image = match region {
+                Some(rect) => texture::decode_region(format_enum, [width, height], rect, &mut Cursor::new(inline), 0),
+                None => texture::decode_mip0(format_enum, width, height, &inline, true),
+            };
+            return image.map(|pixels| (pixels, dims)).map_err(|error| error.to_string());
+        }
+        let stream=object.get("m_StreamData").ok_or("Texture has no inline or stream data")?;
+        let offset=u64::try_from(get_int(stream,"offset")?).map_err(|_|"Negative stream offset")?;
+        let size=u64::try_from(get_int(stream,"size")?).map_err(|_|"Negative stream size")?;
+        let path=stream.as_object().and_then(|s|s.get("path")).and_then(UnityValue::as_str).ok_or("Stream path missing")?;
+        if size<expected as u64{return Err("Stream smaller than texture mip0".into());}
+        let image = if let Some(rect) = region {
+            let resource = self.lookup(path, Some(id.cab), false)?;
+            let location = self.location(resource)?;
+            if offset.checked_add(expected as u64).is_none_or(|end| end > location.entry.size) {
+                return Err("Stream texture outside entry".into());
+            }
+            let mut archive = Archive::open(&location.bundle).map_err(|error| error.to_string())?;
+            let mut reader = archive.entry_reader(location.index).map_err(|error| error.to_string())?;
+            texture::decode_region(format_enum, [width, height], rect, &mut reader, offset)
+        } else {
+            let data = self.read_resource(id.cab, path, offset, expected as u64)?;
+            texture::decode_mip0(format_enum, width, height, &data, true)
         };
-        texture::decode_unity(format,width,height,&data).map_err(|e|e.to_string())
+        image.map(|pixels| (pixels, dims)).map_err(|error| error.to_string())
     }
 }

@@ -131,6 +131,10 @@ impl AssetStore{
         Ok(Some(StaticMask{layer:Layer{image:Arc::new(pixels),matrix,rect,order:0,colour:[255;4],blend:Blend::Over,slice:None,clip_bottom:None},sorting_range}))
     }
     pub fn extract_idle_decorations(&mut self,root:ObjectId)->Result<(Decorations,Vec<String>),String>{
+        self.extract_decorations(root, false)
+    }
+
+    pub(crate) fn extract_decorations(&mut self, root: ObjectId, still: bool) -> Result<(Decorations, Vec<String>), String> {
         let nodes=self.walk_gameobjects(root)?;
         let mut b=self.idle_bindings(nodes.first().ok_or("Empty Gear decoration prefab")?)?;
         let mut layers=BTreeMap::<Slot,Vec<AnimatedLayer>>::new();
@@ -218,7 +222,7 @@ impl AssetStore{
         }
         let mut result=Decorations::new();
         for (slot,source) in layers{
-            if let Some(baked)=decoration::bake_slot_masked(slot,&source,&modes[&slot],&masks,false).map_err(|e|format!("{} decoration: {e}",slot.name()))?{result.insert(slot,baked);}
+            if let Some(baked)=decoration::bake_slot_masked(slot,&source,&modes[&slot],&masks,still).map_err(|e|format!("{} decoration: {e}",slot.name()))?{result.insert(slot,baked);}
         }
         Ok((result,b.warnings.into_iter().collect()))
     }

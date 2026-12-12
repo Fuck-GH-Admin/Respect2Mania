@@ -186,18 +186,18 @@ impl AssetStore{
             (atlas.cab,data)
         }else{(id.cab,property(&object,"m_RD")?)};
         let texture=required(self.resolve_value(cab,field(rd,"texture")?)?,"Sprite texture")?;
-        let mut pixels=self.decode_texture(texture)?;
-        if let Some(alpha)=rd.as_object().and_then(|v|v.get("alphaTexture")){
-            if let Some(alpha)=self.resolve_value(cab,alpha)?{
-                let alpha=self.decode_texture(alpha)?;
-                if alpha.dimensions()!=pixels.dimensions(){return Err("Sprite split-alpha dimensions differ".into());}
-                for (out,a) in pixels.pixels_mut().zip(alpha.pixels()){out[3]=a[0];}
-            }
-        }
         let [x,y,width,height]=rect(field(rd,"textureRect")?)?;
         // Match UnityPy's rounding of rectangle edges, not separate size rounding.
         let (x0,y0,x1,y1)=(rounded_u32(x)?,rounded_u32(y)?,rounded_u32(x+width)?,rounded_u32(y+height)?);
         let rectangle=BottomRect{x:x0,y:y0,width:x1.checked_sub(x0).ok_or("Negative rect width")?,height:y1.checked_sub(y0).ok_or("Negative rect height")?};
+        let (mut pixels, atlas_size) = self.decode_texture_pixels(texture, Some(rectangle))?;
+        if let Some(alpha)=rd.as_object().and_then(|v|v.get("alphaTexture")){
+            if let Some(alpha)=self.resolve_value(cab,alpha)?{
+                let (alpha, alpha_size) = self.decode_texture_pixels(alpha, Some(rectangle))?;
+                if alpha_size != atlas_size {return Err("Sprite split-alpha dimensions differ".into());}
+                for (out,a) in pixels.pixels_mut().zip(alpha.pixels()){out[3]=a[0];}
+            }
+        }
         let raw=u32::try_from(get_int(rd,"settingsRaw")?).map_err(|_|"Invalid Sprite settings")?;
         // Tight sprites are reconstructed below from the authored SpriteRenderData.
         let unpack=if raw&1==0{UnpackTransform::Identity}else{
@@ -209,16 +209,19 @@ impl AssetStore{
                 _=>return Err("Unsupported Sprite packing rotation".into()),
             }
         };
-        let crop=sprite::crop_bottom_rect(&pixels,rectangle).map_err(|e|e.to_string())?;
-        let mut image=sprite::unpack_image(crop,unpack);
-        if (raw>>1)&1==0{
+        let image = if (raw >> 1) & 1 == 0 {
             let file=self.load(id.cab)?;
             let major=file.unity_version.split('.').next().and_then(|v|v.parse::<u32>().ok()).ok_or("Unknown Unity vertex format version")?;
             if major<2019{return Err("Tight Sprite vertex format before Unity 2019 is not supported".into());}
             let little=file.header.endian==0;
             let mesh=read_sprite_mesh(property(&object,"m_RD")?,little)?;
-            image=mesh.render(&pixels,&image,pixels_per_unit).map_err(|e|format!("Tight Sprite: {e}"))?;
-        }
+            let origin = [x0, atlas_size[1] - y1];
+            let unpacked = sprite::unpack_image(pixels.clone(), unpack);
+            mesh.render_atlas_rect(&pixels, atlas_size, origin, &unpacked, pixels_per_unit)
+                .map_err(|e|format!("Tight Sprite: {e}"))?
+        } else {
+            sprite::unpack_image(pixels, unpack)
+        };
         let [ox,oy]=vector(field(rd,"textureRectOffset")?,["x","y"])?;
         Ok(SpriteArt{image:Arc::new(image),rect:[original[2],original[3]],border,pivot,pixels_per_unit,offset:[rounded_i64(ox)?,rounded_i64(oy)?]})
     }

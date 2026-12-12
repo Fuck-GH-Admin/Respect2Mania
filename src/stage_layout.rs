@@ -139,28 +139,36 @@ fn compose(layout:Layout,footer:Option<&BakedSlot>,sides:&BTreeMap<Slot,BakedSlo
     }
     let side_shift=if layout.upscroll{layout.footer.map_or(0,|(_,h,pad,_)|(h+pad)*DENSITY)}else{0};
     let mut frames=Vec::new();let mut backdrop=None;let mut stored=0usize;
-    let mut cache=HashMap::<Vec<usize>,Arc<PackedFrame>>::new();
+    let mut cache=HashMap::<Vec<*const PackedFrame>,Arc<PackedFrame>>::new();
+    let mut projected_sides = BTreeMap::<Slot, (*const PackedFrame, RgbaImage)>::new();
     for i in 0..count{
-        let key=footer.into_iter().chain(sides.values()).map(|seq|frame_index(i,count,period,seq)).collect::<Vec<_>>();
+        let sample = |seq: &BakedSlot| frame_index(i, count, period, seq);
+        let key = footer.into_iter().chain(sides.values())
+            .map(|seq| Arc::as_ptr(&seq.frames[sample(seq)])).collect::<Vec<_>>();
         if let Some(frame)=cache.get(&key){frames.push(frame.clone());continue;}
         let mut image=if sides.is_empty(){
             let seq=footer.ok_or_else(||invalid("Empty foreground"))?;
-            footer_projection(seq,&seq.frames[key[0]],layout)?
+            footer_projection(seq,&seq.frames[sample(seq)],layout)?
         }else{
             let mut target=canvas(width+2*margin,STAGE_HEIGHT*DENSITY)?;
             if let Some(seq)=footer{
-                let art=footer_projection(seq,&seq.frames[key[0]],layout)?;
+                let art=footer_projection(seq,&seq.frames[sample(seq)],layout)?;
                 let x=i64::from(margin)+(i64::from(width)-i64::from(art.width())).div_euclid(2);
                 let y=if layout.upscroll{0}else{i64::from(target.height())-i64::from(art.height())};
                 imageops::replace(&mut target,&art,x,y);
             }
             for (&slot,seq) in sides{
                 let (w,overlap)=side_widths[&slot];
-                let index=frame_index(i,count,period,seq);
-                let art=resize(&seq.frames[index].decode()?,w,STAGE_HEIGHT*DENSITY)?;
-                let art=if side_shift>0{wrap_down(&art,side_shift)?}else{art};
+                let frame = &seq.frames[sample(seq)];
+                let source = Arc::as_ptr(frame);
+                if projected_sides.get(&slot).is_none_or(|(previous, _)| *previous != source) {
+                    let art = resize(&frame.decode()?, w, STAGE_HEIGHT * DENSITY)?;
+                    let art = if side_shift > 0 { wrap_down(&art, side_shift)? } else { art };
+                    projected_sides.insert(slot, (source, art));
+                }
+                let (_, art) = &projected_sides[&slot];
                 let x=if slot==Slot::Left{i64::from(margin)-i64::from(w-overlap)}else{i64::from(margin+width-overlap)};
-                if overlap>0{imageops::overlay(&mut target,&art,x,0);}else{imageops::replace(&mut target,&art,x,0);}
+                if overlap>0{imageops::overlay(&mut target,art,x,0);}else{imageops::replace(&mut target,art,x,0);}
             }
             target
         };
@@ -230,6 +238,7 @@ pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,
     let mut backdrops=BTreeMap::new();
     let mut layouts=HashMap::<Layout,(String,Option<Arc<RgbaImage>>)>::new();
     let mut side_names=std::collections::HashSet::new();
+    let mut health_margin = 0.0_f64;
     for mode in modes{
         let widths=column_widths(mode).ok_or_else(||invalid("Invalid decoration mode"))?;
         let width=widths.iter().sum::<u32>();let gear_width=width.max(216);
@@ -247,6 +256,8 @@ pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,
             if !layouts.contains_key(&layout){
                 let prefix=if layouts.is_empty(){"mania-stage-bottom".to_owned()}else{format!("mania-stage-bottom-layout{}",layouts.len()+1)};
                 let foreground=compose(layout,footer,&foreground_sides)?;
+                let foreground_width = f64::from(foreground.frames[0].dimensions[0]) / f64::from(DENSITY);
+                health_margin = health_margin.max((foreground_width - f64::from(width)) / 2.0);
                 store(skin,&prefix,&foreground.frames,foreground.fps,true)?;
                 layouts.insert(layout,(prefix,foreground.backdrop));
             }
@@ -267,6 +278,9 @@ pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,
                     imageops::replace(&mut image,&art,if slot==Slot::Left{0}else{i64::from(amount)},0);image
                 }else if amount>0{RgbaImage::from_pixel(amount,2,Rgba(fill))}
                 else{RgbaImage::new(1,1)};
+                if slot == Slot::Right {
+                    health_margin = health_margin.max(f64::from(image.width()) / (LEGACY_SCALE * f64::from(DENSITY)));
+                }
                 store(skin,&prefix,&[Arc::new(PackedFrame::encode(&image)?)],60.0,true)?;
             }
             row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,key,&prefix);
@@ -274,7 +288,14 @@ pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,
     }
     if let Some(gear)=gear{
         let warnings=gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)?;
-        if native_health{gear::add_native_health(skin,gear,decos,source_scale,source_bottom,upscroll)?;}
+        if native_health {
+            gear::add_native_health(skin, gear, decos, source_scale, source_bottom, upscroll)?;
+        } else if let Some(fill) = &gear.health {
+            // The stable client rotates the bar at the stage edge. A crosswise
+            // offset clears the decorations without changing the drain length.
+            let padding = ((health_margin + 4.0) * LEGACY_SCALE / gear::STABLE_HEALTH_SCALE).ceil() as u32;
+            gear::add_health_at_offset(skin, fill, padding.saturating_sub(16))?;
+        }
         Ok(warnings)
     }else{
         if !stage_lights{gear::disable_stage_lights(skin);}

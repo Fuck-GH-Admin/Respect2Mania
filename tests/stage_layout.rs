@@ -71,3 +71,20 @@ fn independently_selected_decoration_without_base_gear(){
     assert!(!skin.extra.contains_key("MainHUDComponents.json"));
     assert!(skin.images.contains_key("mania-stage-light-clear.png"));
 }
+
+#[test]
+fn stable_health_clears_the_right_decoration_and_retains_fill_length() {
+    let decos = Decorations::from([(Slot::Right, seq(Slot::Right, 90, 40, 0, false))]);
+    let mut gear = gear();
+    gear.health = Some(image(160, 4, [255, 60, 90, 255]));
+    let mut skin = custom_skin(&[4], &Default::default(), false).unwrap();
+    stage_layout::apply_with_health(&mut skin, &gear, &decos, false, true, false, false, false).unwrap();
+    let colour = &skin.images["scorebar-colour@2x.png"];
+    let bg = &skin.images["scorebar-bg@2x.png"];
+    let alpha = respect2mania::decoration::alpha_bounds(colour).unwrap();
+    assert!(alpha[1] > 0);
+    assert_eq!(alpha[2] - alpha[0], 176);
+    let frame = respect2mania::decoration::alpha_bounds(bg).unwrap();
+    assert_eq!(frame, [alpha[0] + 10, alpha[1] + 32, alpha[2] + 10, alpha[3] + 32]);
+    assert!(!skin.extra.contains_key("MainHUDComponents.json"));
+}

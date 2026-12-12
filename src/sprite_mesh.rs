@@ -1,6 +1,6 @@
 //! Tight Sprite geometry, not a general Unity Mesh importer.
 //! Modern Unity 2019+ VertexFormat layout. Textures are top-down RGBA; authored UV is bottom-up.
-use image::{Rgba,RgbaImage};
+use image::RgbaImage;
 use std::io;
 const MAX_VERTICES:usize=65_536;
 const MAX_TRIANGLES:usize=100_000;
@@ -121,6 +121,17 @@ impl Mesh{
     /// Reconstruct UV triangles directly from full atlas, or apply a mask to the already
     /// unpacked rectangular sprite when the source has no usable UV channel.
     pub fn render(&self,atlas:&RgbaImage,unpacked:&RgbaImage,units:f64)->io::Result<RgbaImage>{
+        self.render_atlas_rect(atlas, [atlas.width(), atlas.height()], [0, 0], unpacked, units)
+    }
+
+    /// Convert full-atlas UVs to pixels in the decoded part of the atlas.
+    pub fn render_atlas_rect(
+        &self, atlas: &RgbaImage, atlas_size: [u32; 2], origin: [u32; 2], unpacked: &RgbaImage, units: f64,
+    ) -> io::Result<RgbaImage> {
+        if origin[0].checked_add(atlas.width()).is_none_or(|right| right > atlas_size[0])
+            || origin[1].checked_add(atlas.height()).is_none_or(|bottom| bottom > atlas_size[1]) {
+            return Err(invalid("Tight Sprite region outside atlas"));
+        }
         let (points,extent)=self.planar_pixels(units)?;
         let uv=self.uv.as_ref().filter(|v|v.iter().any(|p|p[0]!=0.0||p[1]!=0.0));
         if let Some(uv)=uv{
@@ -156,8 +167,10 @@ impl Mesh{
                     let coords=[uv[a],uv[b],uv[c]];
                     let u=(0..3).map(|i|coords[i][0]*weights[i]).sum::<f64>();
                     let v=(0..3).map(|i|coords[i][1]*weights[i]).sum::<f64>();
-                    let sx=(u*atlas.width()as f64).floor().clamp(0.0,(atlas.width()-1)as f64)as u32;
-                    let sy=((1.0-v)*atlas.height()as f64).floor().clamp(0.0,(atlas.height()-1)as f64)as u32;
+                    let sx = (u * f64::from(atlas_size[0])).floor() - f64::from(origin[0]);
+                    let sy = ((1.0 - v) * f64::from(atlas_size[1])).floor() - f64::from(origin[1]);
+                    let sx = sx.clamp(0.0, f64::from(atlas.width() - 1)) as u32;
+                    let sy = sy.clamp(0.0, f64::from(atlas.height() - 1)) as u32;
                     *atlas.get_pixel(sx,sy)
                 }else{*unpacked.get_pixel(x,y)};
                 output.put_pixel(x,y,pixel);

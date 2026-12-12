@@ -52,3 +52,13 @@ R10 GUI：`cargo +1.99.0 run --release --manifest-path rust-gui/Cargo.toml`（�
 - Gear/Sprite：1K–10K/8B LR 的按键、舞台光效、原版轨道、遮罩、左右与底部动画、上下滚、轨道接缝；核对实际紧密 Sprite 的 UV/颜色/透明度及旧 Unity schema。CLI --decorations / --animate-sides、--left/--right/--bottom follow|none|GearName、--compact-health；GUI 同等选择。原位血条需与来源匹配，并在 osu!lazer 检查 MainHUDComponents.json，在 stable 核对 fallback。所有 real-game 资源只在本机。
 - 音效：--list-sounds "<Data/Packs>" [--tpk "<schema>"]，CLI --fever-sound / --clear-sound 或 GUI Scan local sound packs，逐 event 试听、停止、试玩互斥、切换安装后无旧素材；对照原包 Ogg SHA-256 及实际声卡的左右声道、音量、采样率和延迟。CI 非 UTF8 payload 证明原字节传输，真实合成 Vorbis 证明解码和空设备回调，不证明真实声卡。
 - 剩余开发不受本机验收阻塞：Legacy AnimationClip 和动态 Shader/Mask、角色/歌曲 variant、完整原版实时预览/动态判定/HUD、FFmpeg 视频及原版失败媒体、统一离线发行。10 MB 需计入完整包所有运行时文件、必要 TPK/字体和许可证，不能只计 GUI ELF/EXE。
+
+## Linux 真实资源与导出预览复测
+
+Rust `--list` 与 Python 基准按原顺序逐项一致。实际目录包含 85 套音符、92 套 Gear、26 套判定、85 套 Coolbomb、29 套连击。用本机 Steam 安装的嵌入 TypeTree 生成 Bus／Summer 4K、Arcaea／Tradition 1K–10K 和 EXTENSION 2／Summer 4K、8K 上滚样包。样包包含相应 Gear、饰件、判定、Coolbomb 和连击素材。资源和输出留在本机 `test-results/rust-local/`。
+
+- 大图集按 Sprite 区域读取压缩块，保留下沿坐标、镜像和紧密网格的图集 UV。常规整张纹理解码仍有独立的像素上限。内置的真实 TypeTree 足够处理已验证样本。可选外部 TPK 的解析器当前仍只支持 v1。
+- `main` 的 `a4b20d8` 是这批 4K 键帽和 stable 血条的 Python 基准。Rust 继续使用各列 54 单位的宽度和 `HitPosition: 335`，将 4K 待机键帽与按下帧对准轨道键光。`--legacy-health` 与原有 `--compact-health` 导出右下血条，保留底槽和填充图的对齐。
+- 原生 Linux 预览复用了导出行配置，显示左右和底部饰件的第一帧、按键状态、按住时的键光、判定线与实时血条。试玩用皮肤的 `HitPosition` 计算音符位置，落键用前缘对线。Bus 通过 GUI 真实资源预览，原位／stable 血条可切换。原版演出预览、动效烘焙、BGA／失败视频、完整界面和两种 osu! 客户端的全量回归仍在迁移。
+- 85 套音符与 90 套 Gear 的 1K–10K 样包通过 ZIP 和字段检查。Dreamit 和 Toktoktok 的十键数组合达到 250 秒测试时限，两套的 4K 包均通过检查。PixelArt 的十键数组合约 5.16 GB，完整包的体积和长循环保留仍需继续核对。
+- 开发构建使用 Rust 1.99.0 和仓库固定的 miniaudio。用 `bash packaging/rust/prepare-miniaudio.sh` 准备后，设置 `MINIAUDIO_DIR` 并运行 `cargo +1.99.0 build --release --locked --manifest-path rust-gui/Cargo.toml`。Linux 窗口、合成原版音符、OSK 及试玩谱 smoke 均通过。桌面二进制也支持 `--note-export` 在终端执行相同的配置导出。10 MB 终包目标仍按 EXE 和 AppImage 分别验收。
