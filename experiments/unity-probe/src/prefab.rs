@@ -53,7 +53,7 @@ fn valid_bundle_name(name:&str)->bool{
     name.strip_suffix(".bundle").is_some_and(|stem|!stem.is_empty()&&stem.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.')))
 }
 #[derive(Debug,Clone)]
-pub struct GameNode{pub id:ObjectId,pub path:Vec<String>,pub components:Vec<ObjectId>}
+pub struct GameNode{pub id:ObjectId,pub parent:Option<ObjectId>,pub path:Vec<String>,pub components:Vec<ObjectId>}
 #[derive(Clone)]
 struct SpriteArt{image:Arc<RgbaImage>,rect:[f64;2],border:[f64;4],pivot:[f64;2],pixels_per_unit:f64,offset:[i64;2]}
 impl SpriteArt{
@@ -95,8 +95,8 @@ impl AssetStore{
         found.ok_or_else(||format!("Prefab container address not found: {name}"))
     }
     pub fn walk_gameobjects(&mut self,root:ObjectId)->Result<Vec<GameNode>,String>{
-        let mut result=Vec::new();let mut seen=HashSet::new();let mut pending=vec![(root,Vec::<String>::new())];
-        while let Some((id,mut path))=pending.pop(){
+        let mut result=Vec::new();let mut seen=HashSet::new();let mut pending=vec![(root,Vec::<String>::new(),None)];
+        while let Some((id,mut path,parent))=pending.pop(){
             if !seen.insert(id){return Err("Prefab contains a repeated/cyclic GameObject".into());}
             if seen.len()>MAX_NODES||path.len()>256{return Err("Prefab traversal budget exceeded".into());}
             if self.class_id(id)?!=1{return Err("Expected GameObject in prefab hierarchy".into());}
@@ -122,8 +122,8 @@ impl AssetStore{
                     if children.len()>MAX_NODES{return Err("Child count exceeds budget".into());}
                 }
             }
-            for child in children.into_iter().rev(){pending.push((child,path.clone()));}
-            result.push(GameNode{id,path,components});
+            for child in children.into_iter().rev(){pending.push((child,path.clone(),Some(id)));}
+            result.push(GameNode{id,parent,path,components});
         }
         Ok(result)
     }
@@ -658,3 +658,6 @@ fn read_sprite_mesh(rd:&UnityValue,little:bool)->Result<respect2mania::sprite_me
     let triangles=decode_triangles(&indices,&submeshes,count,little).map_err(|e|e.to_string())?;
     Ok(Mesh{positions,uv,triangles})
 }
+
+#[path="idle_decorations.rs"]
+mod idle_decorations;
