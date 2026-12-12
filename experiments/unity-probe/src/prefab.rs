@@ -668,3 +668,5 @@ fn read_sprite_mesh(rd:&UnityValue,little:bool)->Result<respect2mania::sprite_me
 
 #[path="idle_decorations.rs"]
 mod idle_decorations;
+#[path = "legacy_clips.rs"]
+mod legacy_clips;

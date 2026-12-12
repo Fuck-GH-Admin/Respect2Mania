@@ -1,6 +1,7 @@
-//! Idle Gear decoration extraction; event clips and material variants remain explicit limitations.
+//! Gear decoration extraction with authored automatic and beat-driven motion.
 use super::*;
-use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,Slot,Timing,MaskMode,StaticMask},
+use super::legacy_clips::ClipRoute;
+use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,MotionBindings,Slot,Timing,MaskMode,StaticMask},
     scene_render::{Blend,Bounds,Layer,Slice}};
 use std::collections::{BTreeMap,BTreeSet};
 
@@ -14,7 +15,7 @@ fn optional_integer(obj:&UnityObject,key:&str,fallback:i64)->Result<i64,String>{
 struct Bindings{
     hidden:HashSet<ObjectId>, omitted:HashSet<ObjectId>,
     beat_rates:HashMap<ObjectId,f64>, beat_alpha:HashMap<ObjectId,BeatOpacity>,
-    triggered:HashSet<ObjectId>, clip_rates:HashSet<ObjectId>, warnings:BTreeSet<String>,
+    triggered:HashSet<ObjectId>, clip_routes:HashMap<ObjectId,ClipRoute>, warnings:BTreeSet<String>,
 }
 impl AssetStore{
     fn owner_or_object(&mut self,id:ObjectId)->Result<ObjectId,String>{
@@ -31,6 +32,18 @@ impl AssetStore{
         let name=data.get("m_ParsedForm").and_then(|v|v.as_object()).and_then(|v|v.get("m_Name")).and_then(UnityValue::as_str)
             .or_else(||data.get("m_Name").and_then(UnityValue::as_str)).unwrap_or("");
         Ok(if name.contains("Additive")||name=="Steam/SteamGearScreen"{Blend::Add}else{Blend::Over})
+    }
+
+    fn route_clips(&mut self, bindings: &mut Bindings, controller: ObjectId, data: &UnityObject,
+        field_name: &str, entry_key: Option<&str>, route: ClipRoute) -> Result<(), String> {
+        let Some(rows) = data.get(field_name) else { return Ok(()); };
+        for row in array(rows)? {
+            let value = match entry_key { Some(key) => field(row, key)?, None => row };
+            if let Some(player) = self.resolve_value(controller.cab, value)? {
+                bindings.clip_routes.insert(player, route);
+            }
+        }
+        Ok(())
     }
     fn idle_bindings(&mut self,root:&GameNode)->Result<Bindings,String>{
         let mut b=Bindings::default();
@@ -92,17 +105,27 @@ impl AssetStore{
                     }
                     if let Some(rows)=data.get("m_animations"){
                         for row in array(rows)?{
-                            if number(field(row,"BeatPerMeasure")?)?>0.0{
-                                if let Some(anim)=self.resolve_value(id.cab,field(row,"Anim")?)?{b.clip_rates.insert(anim);}
+                            let rate = number(field(row, "BeatPerMeasure")?)?;
+                            if rate > 0.0 {
+                                if let Some(anim) = self.resolve_value(id.cab, field(row, "Anim")?)? {
+                                    b.clip_routes.entry(anim).or_insert(ClipRoute::Beat(rate));
+                                }
                             }
                         }
                     }
                 },
                 "SteamGearFeverSensingController"=>{
                     if let Some(rows)=data.get("m_spriteAnimators"){for row in array(rows)?{if let Some(anim)=self.resolve_value(id.cab,row)?{b.triggered.insert(anim);}}}
+                    let opening = if root.path[0] == "GearVex2" { ClipRoute::FeverRest } else { ClipRoute::Event };
+                    self.route_clips(&mut b, id, &data, "m_anim", None, opening)?;
+                    self.route_clips(&mut b, id, &data, "m_stopAnim", None, ClipRoute::Event)?;
+                    self.route_clips(&mut b, id, &data, "m_levelAnimSets", Some("m_anim"), ClipRoute::Event)?;
                 },
                 "SteamGearJudgSensingController"=>{
                     if let Some(rows)=data.get("m_typeSpriteAnims"){for row in array(rows)?{if let Some(anim)=self.resolve_value(id.cab,field(row,"SpriteAnim")?)?{b.triggered.insert(anim);}}}
+                    self.route_clips(&mut b, id, &data, "m_animations", None, ClipRoute::Event)?;
+                    self.route_clips(&mut b, id, &data, "m_typeAnims", Some("Anim"), ClipRoute::Event)?;
+                    self.route_clips(&mut b, id, &data, "m_typeAnimSets", Some("Anim"), ClipRoute::Event)?;
                 },
                 "SteamGearFirsttKissExFunction"|"SteamGirlsFrontierFxFunction"|"SteamGearSongDetectSpriteRenderer"=>{
                     b.warnings.insert(format!("Original variant controller {name} is not yet reproduced; authored idle variant only"));
@@ -137,26 +160,21 @@ impl AssetStore{
     pub(crate) fn extract_decorations(&mut self, root: ObjectId, still: bool) -> Result<(Decorations, Vec<String>), String> {
         let nodes=self.walk_gameobjects(root)?;
         let mut b=self.idle_bindings(nodes.first().ok_or("Empty Gear decoration prefab")?)?;
+        let motion = self.decoration_motion(&nodes, &mut b.hidden, &b.clip_routes)?;
+        let visible = motion.potentially_visible();
+        let authored = motion.sample(&[], 0.0, 1.0).map_err(|error| error.to_string())?;
         let mut layers=BTreeMap::<Slot,Vec<AnimatedLayer>>::new();
         let mut modes=BTreeMap::<Slot,Vec<MaskMode>>::new();let mut masks=Vec::<StaticMask>::new();
-        let mut legacy_clip_owners=HashSet::new();
+        let mut layer_nodes = BTreeMap::<Slot, Vec<(usize, bool)>>::new();
+        let mut mask_nodes = Vec::new();
         let mut sprite_cache=HashMap::<(ObjectId,bool,bool),FrameArt>::new();
-        for node in nodes{
-            if b.hidden.contains(&node.id)||node.parent.is_some_and(|p|b.hidden.contains(&p)){b.hidden.insert(node.id);continue;}
-            let go=self.read(node.id)?;
-            if !optional_bool(&go,"m_IsActive",true)?{b.hidden.insert(node.id);continue;}
-            if node.parent.is_some_and(|p|legacy_clip_owners.contains(&p)){legacy_clip_owners.insert(node.id);}
-            for &id in &node.components{
-                if self.class_id(id)?==111{
-                    let clip=self.read(id)?;
-                    if optional_bool(&clip,"m_Enabled",true)?&&(optional_bool(&clip,"m_PlayAutomatically",false)?||b.clip_rates.contains(&id)){legacy_clip_owners.insert(node.id);}
-                }
-            }
+        for (index, node) in nodes.into_iter().enumerate() {
+            if !visible[index] { continue; }
             for &id in &node.components{
                 if self.class_id(id)?==331{
                     if let Some(mask)=self.read_static_mask(id)?{
-                        if legacy_clip_owners.contains(&node.id){b.warnings.insert("Animated SpriteMask uses its authored idle pose; motion not yet baked".into());}
                         masks.push(mask);
+                        mask_nodes.push(index);
                     }
                 }
             }
@@ -186,11 +204,9 @@ impl AssetStore{
                 if !optional_bool(&object,"m_Enabled",true)?||optional_integer(&object,"m_SortingLayerID",0)?!=0{continue;}
                 let Some((sprite,size,colour))=self.renderer_sprite(renderer)?else{continue};
                 if size.iter().any(|v|!v.is_finite()||*v<=0.0){continue;}
-                let transform=self.transform_of(renderer)?;
-                let matrix=self.world_matrix(transform)?;
+                let matrix = authored[index].world;
                 let rect=Bounds{left:-sprite.pivot[0]*size[0],bottom:-sprite.pivot[1]*size[1],right:(1.0-sprite.pivot[0])*size[0],top:(1.0-sprite.pivot[1])*size[1]};
                 let Some(slot)=decoration::classify(&node.path,rect.transformed(matrix))else{continue};
-                if legacy_clip_owners.contains(&node.id){b.warnings.insert("Automatic legacy AnimationClip motion not baked; authored idle pose used".into());}
                 let mask_mode=match optional_integer(&object,"m_MaskInteraction",0)?{
                     0=>MaskMode::None,1=>MaskMode::Inside,2=>MaskMode::Outside,
                     _=>return Err(format!("Unknown SpriteMask interaction at {}",node.path.join("/"))),
@@ -218,11 +234,16 @@ impl AssetStore{
                 let layer=Layer{image:base_frame.image,matrix,rect,order,colour,blend,slice,clip_bottom:None};
                 layers.entry(slot).or_default().push(AnimatedLayer{base:layer,frames,timing,opacity:alpha.take()});
                 modes.entry(slot).or_default().push(mask_mode);
+                layer_nodes.entry(slot).or_default().push((index, draw_mode != 0));
             }
         }
         let mut result=Decorations::new();
         for (slot,source) in layers{
-            if let Some(baked)=decoration::bake_slot_masked(slot,&source,&modes[&slot],&masks,still).map_err(|e|format!("{} decoration: {e}",slot.name()))?{result.insert(slot,baked);}
+            let bindings = MotionBindings { scene: &motion, layers: &layer_nodes[&slot], masks: &mask_nodes };
+            if let Some(baked) = decoration::bake_slot_with_motion(slot, &source, &modes[&slot], &masks, still, &bindings)
+                .map_err(|e| format!("{} decoration: {e}", slot.name()))? {
+                result.insert(slot, baked);
+            }
         }
         Ok((result,b.warnings.into_iter().collect()))
     }

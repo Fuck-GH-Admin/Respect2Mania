@@ -60,3 +60,59 @@ fn static_mask_range_inside_outside_and_cutoff(){
     let unmatched=StaticMask{sorting_range:Some((5,10)),..mask};
     assert!(bake_slot_masked(Slot::Bottom,&[source],&[MaskMode::Inside],&[unmatched],false).unwrap().is_none());
 }
+
+#[test]
+fn ping_pong_moves_the_mask_in_its_parent_space() {
+    use respect2mania::{legacy_animation::{Clip, Node, Playback, Property, Scene, Track}, unity_curves::Keyframe};
+    let node = |position, parent| Node { parent, position, scale: [1.0; 2], rotation: [0.0, 0.0, 0.0, 1.0], active: true };
+    let scene = Scene {
+        nodes: vec![node([0.0, -430.0], None), node([0.0, 0.0], Some(0)), node([-5.0, 0.0], Some(1))],
+        clips: vec![Clip {
+            duration: 0.5,
+            playback: Playback::PingPong,
+            tracks: vec![Track { node: 1, property: Property::Position(0), keys: vec![
+                Keyframe::unweighted(0.0, 0.0, 20.0, 20.0),
+                Keyframe::unweighted(0.5, 10.0, 20.0, 20.0),
+            ] }],
+        }],
+    };
+    let base = Layer {
+        image: art([255; 4]), matrix: Affine::IDENTITY, rect: b(-10., -10., 10., 10.),
+        order: 0, colour: [255; 4], blend: Blend::Over, slice: None, clip_bottom: None,
+    };
+    let painted = AnimatedLayer { base: base.clone(), frames: vec![], timing: Timing::Static, opacity: None };
+    let mask = StaticMask { layer: Layer { rect: b(-5., -10., 5., 10.), ..base }, sorting_range: None };
+    let bindings = MotionBindings { scene: &scene, layers: &[(0, false)], masks: &[2] };
+    let result = bake_slot_with_motion(Slot::Bottom, &[painted], &[MaskMode::Inside], &[mask], false, &bindings).unwrap().unwrap();
+    assert_eq!(result.frames.len(), 20);
+    let first = result.frames[0].decode().unwrap();
+    let turn = result.frames[10].decode().unwrap();
+    let middle = result.frames[5].decode().unwrap();
+    let return_middle = result.frames[15].decode().unwrap();
+    assert_eq!(middle, return_middle);
+    assert_eq!(first.get_pixel(254, 85)[3], 255);
+    assert_eq!(first.get_pixel(265, 85)[3], 0);
+    assert_eq!(turn.get_pixel(254, 85)[3], 0);
+    assert_eq!(turn.get_pixel(265, 85)[3], 255);
+}
+
+#[test]
+fn beat_clip_activates_children_and_holds_the_authored_step() {
+    use respect2mania::{legacy_animation::{Clip, Node, Playback, Property, Scene, Track}, unity_curves::Keyframe};
+    let root = Node { parent: None, position: [0.0; 2], scale: [1.0; 2], rotation: [0.0, 0.0, 0.0, 1.0], active: false };
+    let scene = Scene {
+        nodes: vec![root, Node { parent: Some(0), active: true, ..root }],
+        clips: vec![Clip { duration: 0.5, playback: Playback::Beat(2.0), tracks: vec![
+            Track { node: 0, property: Property::Active, keys: vec![
+                Keyframe::unweighted(0.0, 0.0, 0.0, 0.0), Keyframe::unweighted(0.25, 1.0, 0.0, 0.0),
+            ] },
+            Track { node: 1, property: Property::Colour(0), keys: vec![Keyframe::unweighted(0.5, 0.75, 0.0, 0.0)] },
+        ] }],
+    };
+    assert_eq!(scene.potentially_visible(), [true, true]);
+    let clips = scene.clips_for([1]);
+    assert!(!scene.sample(&clips, 0.49, 1.0).unwrap()[1].active);
+    let poses = scene.sample(&clips, 0.6, 1.0).unwrap();
+    assert!(poses[1].active);
+    assert_eq!(poses[1].style.colour[0], Some(0.75));
+}

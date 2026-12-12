@@ -1,0 +1,280 @@
+use super::*;
+use respect2mania::{
+    legacy_animation::{Clip, Node, Playback, Property, Scene, Track},
+    unity_curves::Keyframe,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum ClipRoute {
+    Beat(f64),
+    FeverRest,
+    Event,
+}
+
+fn collection<'a>(object: &'a UnityObject, name: &str) -> Result<&'a [UnityValue], String> {
+    object
+        .get(name)
+        .map(array)
+        .transpose()
+        .map(|rows| rows.unwrap_or_default())
+}
+
+fn flag(object: &UnityObject, name: &str, fallback: bool) -> Result<bool, String> {
+    object
+        .get(name)
+        .map(boolean)
+        .transpose()
+        .map(|val| val.unwrap_or(fallback))
+}
+
+fn value_component(key: &UnityValue, name: &str, axis: Option<&str>) -> Option<f64> {
+    let value = field(key, name).ok()?;
+    let value = match axis {
+        Some(axis) => field(value, axis).ok()?,
+        None => value,
+    };
+    value.as_f64()
+}
+
+fn read_keys(curve: &UnityValue, axis: Option<&str>) -> Result<Vec<Keyframe>, String> {
+    let rows = array(field(curve, "m_Curve")?)?;
+    if rows.len() > 65_536 {
+        return Err("AnimationClip key count exceeds budget".into());
+    }
+    let mut keys = Vec::with_capacity(rows.len());
+    for row in rows {
+        let time = number(field(row, "time")?)?;
+        let value = value_component(row, "value", axis)
+            .filter(|n| n.is_finite())
+            .ok_or("Invalid animation key value")?;
+        let weight_mode = field(row, "weightedMode")
+            .ok()
+            .and_then(UnityValue::as_i64)
+            .unwrap_or(0);
+        let key = Keyframe {
+            time,
+            value,
+            in_slope: value_component(row, "inSlope", axis).unwrap_or(0.0),
+            out_slope: value_component(row, "outSlope", axis).unwrap_or(0.0),
+            in_weight: value_component(row, "inWeight", axis).unwrap_or(1.0 / 3.0),
+            out_weight: value_component(row, "outWeight", axis).unwrap_or(1.0 / 3.0),
+            weighted_mode: u8::try_from(weight_mode)
+                .map_err(|_| "Invalid animation key weighting")?,
+        };
+        if !key.in_weight.is_finite() || !key.out_weight.is_finite() {
+            return Err("Invalid animation key weights".into());
+        }
+        if keys
+            .last()
+            .is_some_and(|prior: &Keyframe| prior.time > key.time)
+        {
+            return Err("AnimationClip keys are out of order".into());
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+fn float_property(name: &str, has_colour_driver: bool) -> Option<Property> {
+    let normalized;
+    let name = if has_colour_driver {
+        if let Some(channel) = name.strip_prefix("m_color.") {
+            normalized = format!("m_Color.{channel}");
+            normalized.as_str()
+        } else {
+            name
+        }
+    } else {
+        name
+    };
+    Some(match name {
+        "m_IsActive" => Property::Active,
+        "m_alpha" => Property::Alpha,
+        "material._Alpha" => Property::MaterialAlpha,
+        "m_Size.x" => Property::Size(0),
+        "m_Size.y" => Property::Size(1),
+        "m_Color.r" => Property::Colour(0),
+        "m_Color.g" => Property::Colour(1),
+        "m_Color.b" => Property::Colour(2),
+        "m_Color.a" => Property::Colour(3),
+        _ => return None,
+    })
+}
+
+impl AssetStore {
+    pub(super) fn decoration_motion(
+        &mut self,
+        nodes: &[GameNode],
+        hidden: &mut HashSet<ObjectId>,
+        routes: &HashMap<ObjectId, ClipRoute>,
+    ) -> Result<Scene, String> {
+        let indices: HashMap<_, _> = nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.id, index))
+            .collect();
+        let mut paths = HashMap::new();
+        let mut authored = Vec::with_capacity(nodes.len());
+        let mut players = Vec::new();
+        for (index, node) in nodes.iter().enumerate() {
+            let parent = node.parent.map(|id| indices[&id]);
+            if hidden.contains(&node.id) || node.parent.is_some_and(|id| hidden.contains(&id)) {
+                hidden.insert(node.id);
+                authored.push(Node {
+                    parent,
+                    position: [0.0; 2],
+                    scale: [1.0; 2],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    active: false,
+                });
+                continue;
+            }
+            paths.entry(node.path.clone()).or_insert(index);
+            let mut transform = None;
+            for &id in &node.components {
+                match self.class_id(id)? {
+                    4 | 224 => transform = Some(id),
+                    111 => players.push((index, id)),
+                    _ => {}
+                }
+            }
+            let tr = self.read(transform.ok_or("Decoration object has no Transform")?)?;
+            let object = self.read(node.id)?;
+            authored.push(Node {
+                parent,
+                position: vector(property(&tr, "m_LocalPosition")?, ["x", "y"])?,
+                scale: vector(property(&tr, "m_LocalScale")?, ["x", "y"])?,
+                rotation: vector(property(&tr, "m_LocalRotation")?, ["x", "y", "z", "w"])?,
+                active: flag(&object, "m_IsActive", true)?,
+            });
+        }
+
+        let mut clips = Vec::new();
+        let mut colour_drivers = HashMap::new();
+        for (owner, player) in players {
+            let route = routes.get(&player).copied();
+            if matches!(route, Some(ClipRoute::Event)) {
+                continue;
+            }
+            let state = self.read(player)?;
+            if !flag(&state, "m_Enabled", true)?
+                || (route.is_none() && !flag(&state, "m_PlayAutomatically", false)?)
+            {
+                continue;
+            }
+            let mut reference = self.resolve_value(player.cab, property(&state, "m_Animation")?)?;
+            if route.is_some() && reference.is_none() {
+                if let Some(first) = collection(&state, "m_Animations")?.first() {
+                    reference = self.resolve_value(player.cab, first)?;
+                }
+            }
+            let Some(clip) = reference else {
+                continue;
+            };
+            let clip = self.read(clip)?;
+            let wrap = clip
+                .get("m_WrapMode")
+                .and_then(UnityValue::as_i64)
+                .unwrap_or(0);
+            let playback = match (route, wrap) {
+                (Some(ClipRoute::Beat(rate)), _) => Playback::Beat(rate),
+                (None, 2) => Playback::Loop,
+                (None, 4) => Playback::PingPong,
+                (None | Some(ClipRoute::FeverRest), _) => Playback::Settled,
+                (Some(ClipRoute::Event), _) => continue,
+            };
+            if matches!(route, Some(ClipRoute::FeverRest)) && wrap == 2 {
+                continue;
+            }
+            let mut tracks = Vec::new();
+            let mut duration = 0.0_f64;
+            let all_fields = [
+                "m_PositionCurves",
+                "m_ScaleCurves",
+                "m_RotationCurves",
+                "m_EulerCurves",
+                "m_FloatCurves",
+            ];
+            for source in all_fields {
+                for track in collection(&clip, source)? {
+                    let mut path = nodes[owner].path.clone();
+                    let relative = string(field(track, "path")?, "AnimationClip path")?;
+                    path.extend(
+                        relative
+                            .split('/')
+                            .filter(|part| !part.is_empty())
+                            .map(str::to_owned),
+                    );
+                    let Some(&node) = paths.get(&path) else {
+                        continue;
+                    };
+                    let curve = field(track, "curve").or_else(|_| field(track, "m_Curve"))?;
+                    let mut push = |property, axis| -> Result<(), String> {
+                        let keys = read_keys(curve, axis)?;
+                        if let Some(key) = keys.last() {
+                            duration = duration.max(key.time);
+                            tracks.push(Track {
+                                node,
+                                property,
+                                keys,
+                            });
+                        }
+                        Ok(())
+                    };
+                    match source {
+                        "m_PositionCurves" | "m_ScaleCurves" => {
+                            for (i, axis) in ["x", "y"].into_iter().enumerate() {
+                                let property = if source == "m_PositionCurves" {
+                                    Property::Position(i)
+                                } else {
+                                    Property::Scale(i)
+                                };
+                                push(property, Some(axis))?;
+                            }
+                        }
+                        "m_RotationCurves" => {
+                            for (i, axis) in ["x", "y", "z", "w"].into_iter().enumerate() {
+                                push(Property::Rotation(i), Some(axis))?;
+                            }
+                        }
+                        "m_EulerCurves" => push(Property::EulerZ, Some("z"))?,
+                        _ => {
+                            let property =
+                                string(field(track, "attribute")?, "AnimationClip attribute")?;
+                            let mut has_driver = false;
+                            if property.starts_with("m_color.") {
+                                has_driver = if let Some(&flag) = colour_drivers.get(&node) {
+                                    flag
+                                } else {
+                                    let mut enabled = false;
+                                    for &component in &nodes[node].components {
+                                        if self.script_name(component)?.as_deref() == Some("cvq") {
+                                            enabled |=
+                                                flag(&self.read(component)?, "m_Enabled", false)?;
+                                        }
+                                    }
+                                    colour_drivers.insert(node, enabled);
+                                    enabled
+                                };
+                            }
+                            if let Some(property) = float_property(property, has_driver) {
+                                push(property, None)?;
+                            }
+                        }
+                    }
+                }
+            }
+            if !tracks.is_empty() {
+                clips.push(Clip {
+                    tracks,
+                    playback,
+                    duration,
+                });
+            }
+        }
+        Ok(Scene {
+            nodes: authored,
+            clips,
+        })
+    }
+}

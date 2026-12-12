@@ -62,3 +62,14 @@ Rust `--list` 与 Python 基准按原顺序逐项一致。实际目录包含 85 
 - 原生 Linux 预览复用了导出行配置，显示左右和底部饰件的第一帧、按键状态、按住时的键光、判定线与实时血条。试玩用皮肤的 `HitPosition` 计算音符位置，落键用前缘对线。Bus 通过 GUI 真实资源预览，原位／stable 血条可切换。原版演出预览、动效烘焙、BGA／失败视频、完整界面和两种 osu! 客户端的全量回归仍在迁移。
 - 85 套音符与 90 套 Gear 的 1K–10K 样包通过 ZIP 和字段检查。Dreamit 和 Toktoktok 的十键数组合达到 250 秒测试时限，两套的 4K 包均通过检查。PixelArt 的十键数组合约 5.16 GB，完整包的体积和长循环保留仍需继续核对。
 - 开发构建使用 Rust 1.99.0 和仓库固定的 miniaudio。用 `bash packaging/rust/prepare-miniaudio.sh` 准备后，设置 `MINIAUDIO_DIR` 并运行 `cargo +1.99.0 build --release --locked --manifest-path rust-gui/Cargo.toml`。Linux 窗口、合成原版音符、OSK 及试玩谱 smoke 均通过。桌面二进制也支持 `--note-export` 在终端执行相同的配置导出。10 MB 终包目标仍按 EXE 和 AppImage 分别验收。
+
+### Gear 的 Unity 待机动画
+
+Rust 读取 `AnimationClip` 的父子变换、颜色和透明度、尺寸与显隐曲线。导出时按来源循环、往返或节拍采样，也更新随场景移动的 SpriteMask。未循环的自动片段取结束姿势。Gear 的左饰、右饰和底饰可分别选来源。侧饰按导出开关播放，底饰会按其素材周期播放。节拍采用 Python 版已有的 120 BPM 参考值，写入 `.osk` 的舞台序列仍按 60 帧每秒排列。
+
+- 同一份本地安装下，92 套 Gear 的 4K 静帧导出预览素材生成全部通过。实际素材收录了 347 个自动或随节拍播放的片段。两条回归测试分别检查移动遮罩在父节点坐标上的往返，以及受父节点显隐影响的后代是否按关键帧切换。
+- 用 Python 基准复核 Bus 左右的 130 帧时长和底部的 240 帧时长。Rust 的 Bus／Summer 4K 默认导出保留 240 帧底饰，抽样图中可见车窗里的角色姿势切换。Arcaea 和 EXTENSION 2 的待机导出合成画面在两份实现中均可收敛为静帧。该对照验证播放周期和选定画面，像素逐点对照尚待完成。
+- Bus／Summer 的 4K、5K、6K 开启侧饰后共用一个 3120 帧的舞台序列，其中 299 张画面不同。1K、2K、4K 分别需要不同布局。开启侧饰后的实测样包约 1.57 GB，其中两套布局自动使用普通分辨率，三套布局均保留全部 3120 帧。使用已有 Python 版的约 2 GiB 阈值触发降级，长动画仍可能生成较大的 `.osk`。
+- 当前 Linux 开发版通过核心 52 项测试、Unity 适配器测试和 GUI smoke。隔离的 osu!lazer 2026.804.2.0 成功导入 Bus／Summer 4K 样包。实际打歌中的帧时序、osu!stable、Windows 和终包大小仍需验收。
+
+本机证据位于 `test-results/rust-legacy-animation/`，包括目录抽查、Python 动画周期、帧图、隔离客户端导入记录与 `.osk`。工作台内的预览当前仍抽取代表帧。实时原版预览、随游玩触发的 Fever／判定变化、角色或歌曲换图和媒体流程继续迁移。

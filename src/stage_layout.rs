@@ -4,6 +4,8 @@ use image::{Rgba,RgbaImage,imageops::{self,FilterType}};
 use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
 const DENSITY:u32=2;
 const MAX_BYTES:usize=256*1024*1024;
+// Match the legacy exporter threshold before a large animation needs ZIP64.
+const LEGACY_ARCHIVE_LIMIT: u64 = 0x7fff_ffff;
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidInput,s)}
 fn dim(v:f64)->io::Result<u32>{
     if !v.is_finite()||v<0.0||v>8192.0{return Err(invalid("Stage layout dimension outside limit"));}
@@ -60,6 +62,36 @@ fn store(skin:&mut Skin,name:&str,frames:&[Arc<PackedFrame>],fps:f64,hd:bool)->i
     }
     Ok(())
 }
+fn compact_large_foregrounds(skin: &mut Skin, limit: u64) -> bool {
+    let mut archive_size: u64 = skin.encoded_images.values().map(|png| png.len() as u64).sum();
+    if archive_size < limit { return false; }
+    let names: std::collections::HashSet<&str> = skin.rows.iter().flat_map(|(_, row)| {
+        row.iter().filter_map(|(key, value)| (key == "StageBottom").then_some(value.as_str()))
+    }).collect();
+    let mut sequences = BTreeMap::<&str, (u64, Vec<String>)>::new();
+    for (name, png) in &skin.encoded_images {
+        let Some(stem) = name.strip_suffix("@2x.png") else { continue; };
+        let Some((prefix, frame)) = stem.rsplit_once('-') else { continue; };
+        if !names.contains(prefix) || frame.parse::<u32>().is_err()
+            || !skin.encoded_images.contains_key(&format!("{stem}.png")) {
+            continue;
+        }
+        let sequence = sequences.entry(prefix).or_default();
+        sequence.0 += png.len() as u64;
+        sequence.1.push(name.clone());
+    }
+    let mut sequences: Vec<_> = sequences.into_values().collect();
+    sequences.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+    let mut reduced = false;
+    for (size, names) in sequences {
+        for name in names { skin.encoded_images.remove(&name); }
+        reduced = true;
+        archive_size -= size;
+        if archive_size < limit { break; }
+    }
+    reduced
+}
+
 fn pad_side(seq:&BakedSlot,source_bottom:f64)->io::Result<BakedSlot>{
     let pad=dim(seq.bounds.bottom-source_bottom)?;
     if pad==0{return Ok(seq.clone());}
@@ -286,8 +318,12 @@ pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,
             row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,key,&prefix);
         }
     }
+    let mut warnings = Vec::new();
+    if compact_large_foregrounds(skin, LEGACY_ARCHIVE_LIMIT) {
+        warnings.push("Large stage animation: some layouts use standard resolution to retain every frame".into());
+    }
     if let Some(gear)=gear{
-        let warnings=gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)?;
+        warnings.extend(gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)?);
         if native_health {
             gear::add_native_health(skin, gear, decos, source_scale, source_bottom, upscroll)?;
         } else if let Some(fill) = &gear.health {
@@ -296,9 +332,33 @@ pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,
             let padding = ((health_margin + 4.0) * LEGACY_SCALE / gear::STABLE_HEALTH_SCALE).ceil() as u32;
             gear::add_health_at_offset(skin, fill, padding.saturating_sub(16))?;
         }
-        Ok(warnings)
     }else{
         if !stage_lights{gear::disable_stage_lights(skin);}
-        Ok(vec![])
+    }
+    Ok(warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_animation_keeps_its_timing_and_smaller_layouts_keep_hd() {
+        let mut skin = Skin::default();
+        for (mode, stage, bytes) in [(4, "stage", 9), (5, "stage-layout2", 5)] {
+            skin.rows.push((mode, vec![("StageBottom".into(), stage.into())]));
+            for index in 0..2 {
+                skin.encoded_images.insert(format!("{stage}-{index}@2x.png"), Arc::new(vec![0; bytes]));
+                skin.encoded_images.insert(format!("{stage}-{index}.png"), Arc::new(vec![0; 1]));
+            }
+        }
+        skin.encoded_images.insert("another@2x.png".into(), Arc::new(vec![0; 1]));
+        assert!(compact_large_foregrounds(&mut skin, 20));
+        for index in 0..2 {
+            assert!(skin.encoded_images.contains_key(&format!("stage-{index}.png")));
+            assert!(!skin.encoded_images.contains_key(&format!("stage-{index}@2x.png")));
+            assert!(skin.encoded_images.contains_key(&format!("stage-layout2-{index}@2x.png")));
+        }
+        assert!(skin.encoded_images.contains_key("another@2x.png"));
     }
 }

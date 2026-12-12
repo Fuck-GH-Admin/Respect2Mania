@@ -1,5 +1,5 @@
 //! Idle stage decoration timing and packed artwork. No runtime scene/3D library.
-use crate::{gear::{HIT_Y,LEGACY_SCALE},scene_render::{self,Bounds,Draw,Layer,Mask,Slice,Viewport}};
+use crate::{gear::{HIT_Y,LEGACY_SCALE},legacy_animation::{Pose, Scene, Style},scene_render::{self,Bounds,Draw,Layer,Mask,Slice,Viewport}};
 use image::{RgbaImage,ImageEncoder,codecs::png::PngEncoder,imageops::{self,FilterType}};
 use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
 const LEGACY_FPS:f64=60.0;
@@ -199,15 +199,113 @@ pub fn bake_slot(slot:Slot,layers:&[AnimatedLayer],still:bool)->io::Result<Optio
     bake_slot_masked(slot,layers,&vec![MaskMode::None;layers.len()],&[],still)
 }
 pub fn bake_slot_masked(slot:Slot,layers:&[AnimatedLayer],modes:&[MaskMode],masks:&[StaticMask],still:bool)->io::Result<Option<BakedSlot>>{
+    bake_slot_frames(slot, layers, modes, masks, still, None)
+}
+
+pub struct MotionBindings<'a> {
+    pub scene: &'a Scene,
+    /// The node index and whether the SpriteRenderer reads its serialized size.
+    pub layers: &'a [(usize, bool)],
+    pub masks: &'a [usize],
+}
+
+pub fn bake_slot_with_motion(
+    slot: Slot, layers: &[AnimatedLayer], modes: &[MaskMode], masks: &[StaticMask], still: bool,
+    bindings: &MotionBindings<'_>,
+) -> io::Result<Option<BakedSlot>> {
+    if bindings.layers.len() != layers.len() || bindings.masks.len() != masks.len() {
+        return Err(invalid("Decoration motion binding count differs from its layers"));
+    }
+    bake_slot_frames(slot, layers, modes, masks, still, Some(bindings))
+}
+
+fn project_pose(mut layer: Layer, pose: Pose, resizable: bool, beat_opacity: bool) -> Option<Layer> {
+    if !pose.active { return None; }
+    layer.matrix = pose.world;
+    let Style { colour, alpha, playing_alpha, size, material_alpha } = pose.style;
+    for (index, tint) in colour[..3].iter().enumerate() {
+        if let Some(tint) = tint { layer.colour[index] = (tint.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8; }
+    }
+    let alpha = if beat_opacity { playing_alpha } else { alpha.or(colour[3]) }
+        .unwrap_or(f64::from(layer.colour[3]) / 255.0);
+    layer.colour[3] = (alpha.clamp(0.0, 1.0) * material_alpha.unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8;
+    if layer.colour[3] == 0 { return None; }
+    if resizable {
+        let rect = &mut layer.rect;
+        if let Some(width) = size[0] {
+            if width <= 0.0 { return None; }
+            let ratio = width / rect.width();
+            rect.left *= ratio;
+            rect.right *= ratio;
+        }
+        if let Some(height) = size[1] {
+            if height <= 0.0 { return None; }
+            let ratio = height / rect.height();
+            rect.top *= ratio;
+            rect.bottom *= ratio;
+        }
+    }
+    Some(layer)
+}
+
+fn bake_slot_frames(
+    slot: Slot, layers: &[AnimatedLayer], modes: &[MaskMode], masks: &[StaticMask], still: bool,
+    motion: Option<&MotionBindings<'_>>,
+) -> io::Result<Option<BakedSlot>> {
     if layers.len()!=modes.len()||masks.len()>1000{return Err(invalid("Invalid decoration mask binding count"));}
     if layers.is_empty(){return Ok(None);}
     let mut bounds=None::<Bounds>;let mut periods=Vec::new();
     for layer in layers{
         layer.validate()?;
         for p in [layer.period(),layer.opacity_period()].into_iter().flatten(){periods.push(p.max(1.0));}
-        for frame in std::iter::once(usize::MAX).chain(0..layer.frames.len()){
-            let rect=layer.sample((frame,255)).bounds();
-            if rect.valid(){bounds=Some(bounds.map_or(rect,|b|b.union(rect)));}
+    }
+    let matching_masks: Vec<Vec<usize>> = layers.iter().zip(modes).map(|(layer, mode)| {
+        if *mode == MaskMode::None { return Vec::new(); }
+        masks.iter().enumerate().filter_map(|(i, mask)| mask.accepts(layer.base.order).then_some(i)).collect()
+    }).collect();
+    let mut mask_targets: Vec<_> = motion.map_or_else(Vec::new, |motion| {
+        matching_masks.iter().flatten().map(|&index| motion.masks[index]).collect()
+    });
+    mask_targets.sort_unstable();
+    mask_targets.dedup();
+    let motion = motion.and_then(|motion| {
+        let targets = motion.layers.iter().map(|&(node, _)| node).chain(mask_targets.iter().copied());
+        let clips = motion.scene.clips_for(targets);
+        (!clips.is_empty()).then_some((motion, clips))
+    });
+    if let Some((motion, clips)) = &motion {
+        periods.extend(clips.iter().filter_map(|&index| motion.scene.clips[index].period().map(|seconds| (seconds * LEGACY_FPS).max(1.0))));
+    }
+    let period = loop_period(&periods)?;
+    let count = sample_count(period)?;
+    let period_seconds = period / LEGACY_FPS;
+    let poses_at = |index| -> io::Result<Option<Vec<Pose>>> {
+        motion.as_ref().map(|(motion, clips)| motion.scene.sample(clips, (index as f64 / count as f64) * period_seconds, period_seconds)).transpose()
+    };
+    let layer_at = |index: usize, states, poses: Option<&[Pose]>| {
+        let source = &layers[index];
+        let layer = source.sample(states);
+        if let (Some((motion, _)), Some(poses)) = (&motion, poses) {
+            let (node, resize) = motion.layers[index];
+            project_pose(layer, poses[node], resize, source.opacity.is_some())
+        } else { Some(layer) }
+    };
+    if motion.is_some() {
+        for frame in 0..count {
+            let poses = poses_at(frame)?;
+            for (index, layer) in layers.iter().enumerate() {
+                if let Some(layer) = layer_at(index, layer.sampled(frame, count, period), poses.as_deref()) {
+                    let rect = layer.bounds();
+                    if rect.valid() { bounds = Some(bounds.map_or(rect, |bound| bound.union(rect))); }
+                }
+            }
+        }
+    } else {
+        for layer in layers {
+            for frame in std::iter::once(usize::MAX).chain(0..layer.frames.len()) {
+                let rect = layer.sample((frame, 255)).bounds();
+                if rect.valid() { bounds = Some(bounds.map_or(rect, |b| b.union(rect))); }
+            }
         }
     }
     let Some(bounds)=bounds else{return Ok(None);};
@@ -215,33 +313,64 @@ pub fn bake_slot_masked(slot:Slot,layers:&[AnimatedLayer],modes:&[MaskMode],mask
     let w=bounds.width();let h=bounds.height();
     if !bounds.valid()||w>8192.0||h>8192.0||w*h>16_777_216.0{return Err(invalid("Decoration viewport exceeds budget"));}
     let view=Viewport{bounds,width:w.round_ties_even().max(1.0)as u32,height:h.round_ties_even().max(1.0)as u32};
-    // Masks are static world-space layers for this bake. Reuse identical sorting
-    // selections and bound their viewport buffers; do not copy them per frame.
+    // Share mask rasters across frames when none of the mask nodes is animated.
+    let animated_masks = motion.as_ref().is_some_and(|(motion, _)| !motion.scene.clips_for(mask_targets.iter().copied()).is_empty());
     let mut mask_cache=HashMap::<Vec<usize>,Arc<RgbaImage>>::new();
-    let mut bound_masks=Vec::<(bool,Option<Mask>)>::with_capacity(layers.len());
     let mut mask_bytes=0u64;
-    for (layer,mode) in layers.iter().zip(modes){
-        if *mode==MaskMode::None{bound_masks.push((true,None));continue;}
-        let ids=masks.iter().enumerate().filter_map(|(i,m)|m.accepts(layer.base.order).then_some(i)).collect::<Vec<_>>();
-        if ids.is_empty(){bound_masks.push((*mode==MaskMode::Outside,None));continue;}
-        let mask=if let Some(mask)=mask_cache.get(&ids){mask.clone()}else{
-            mask_bytes=mask_bytes.checked_add(u64::from(view.width)*u64::from(view.height)*4).filter(|&n|n<=128*1024*1024).ok_or_else(||invalid("Decoration mask memory budget exceeded"))?;
-            let parts=ids.iter().map(|&i|Draw{layer:masks[i].layer.clone(),mask:None}).collect::<Vec<_>>();
-            let mask=Arc::new(scene_render::render(view,&parts)?);
-            mask_cache.insert(ids,mask.clone());mask
-        };
-        bound_masks.push((true,Some(Mask{image:mask,inverse:*mode==MaskMode::Outside})));
-    }
-    let period=loop_period(&periods)?;let count=sample_count(period)?;
     let mut cached=HashMap::<Vec<(usize,u8)>,Arc<PackedFrame>>::new();
+    let mut previous = None::<(Vec<(usize, u8)>, Vec<Pose>, Arc<PackedFrame>)>;
     let mut stored=0usize;let mut frames=Vec::new();
     for index in 0..count{
         let states=layers.iter().map(|l|l.sampled(index,count,period)).collect::<Vec<_>>();
         let packed=if let Some(frame)=cached.get(&states){frame.clone()}else{
-            let draw=layers.iter().zip(&states).zip(&bound_masks).filter_map(|((l,&s),(visible,mask))|visible.then(||Draw{layer:l.sample(s),mask:mask.clone()})).collect::<Vec<_>>();
+            let poses = poses_at(index)?;
+            if let (Some((motion, _)), Some(poses), Some((old_states, old_poses, old_frame))) = (&motion, &poses, &previous) {
+                let same_pose = |node: usize| poses[node] == old_poses[node] || (!poses[node].active && !old_poses[node].active);
+                if states == *old_states && motion.layers.iter().all(|&(node, _)| same_pose(node))
+                    && mask_targets.iter().copied().all(same_pose) {
+                    if !still { frames.push(old_frame.clone()); }
+                    continue;
+                }
+            }
+            if animated_masks { mask_cache.clear(); mask_bytes = 0; }
+            let mut draw = Vec::new();
+            for (i, (state, mode)) in states.iter().copied().zip(modes).enumerate() {
+                let Some(layer) = layer_at(i, state, poses.as_deref()) else { continue; };
+                let mut mask = None;
+                if *mode != MaskMode::None {
+                    let ids: Vec<_> = matching_masks[i].iter().copied().filter(|&index| {
+                        match (&motion, &poses) {
+                            (Some((motion, _)), Some(poses)) => poses[motion.masks[index]].active,
+                            _ => true,
+                        }
+                    }).collect();
+                    let inverse = *mode == MaskMode::Outside;
+                    if ids.is_empty() && !inverse { continue; }
+                    if !ids.is_empty() {
+                        let image = if let Some(image) = mask_cache.get(&ids) { image.clone() } else {
+                            mask_bytes = mask_bytes.checked_add(u64::from(view.width) * u64::from(view.height) * 4)
+                                .filter(|bytes| *bytes <= 128 * 1024 * 1024).ok_or_else(|| invalid("Decoration mask memory budget exceeded"))?;
+                            let parts: Vec<_> = ids.iter().map(|&index| {
+                                let mut layer = masks[index].layer.clone();
+                                if let (Some((motion, _)), Some(poses)) = (&motion, &poses) {
+                                    layer.matrix = poses[motion.masks[index]].world;
+                                }
+                                Draw { layer, mask: None }
+                            }).collect();
+                            let image = Arc::new(scene_render::render(view, &parts)?);
+                            mask_cache.insert(ids, image.clone());
+                            image
+                        };
+                        mask = Some(Mask { image, inverse });
+                    }
+                }
+                draw.push(Draw { layer, mask });
+            }
             let frame=Arc::new(PackedFrame::encode(&scene_render::render(view,&draw)?)?);
             stored=stored.checked_add(frame.png.len()).filter(|&n|n<=MAX_PNG_BYTES).ok_or_else(||invalid("Packed decoration memory budget exceeded"))?;
-            cached.insert(states,frame.clone());frame
+            if let Some(poses) = poses { previous = Some((states, poses, frame.clone())); }
+            else { cached.insert(states, frame.clone()); }
+            frame
         };
         if still{if packed.alpha.is_some(){frames.push(packed);break;}}else{frames.push(packed);}
     }
