@@ -202,8 +202,7 @@ pub fn bake_slot(slot:Slot,layers:&[AnimatedLayer],still:bool)->io::Result<Optio
             stored=stored.checked_add(frame.png.len()).filter(|&n|n<=MAX_PNG_BYTES).ok_or_else(||invalid("Packed decoration memory budget exceeded"))?;
             cached.insert(states,frame.clone());frame
         };
-        if still&&packed.alpha.is_some(){frames.push(packed);break;}
-        frames.push(packed);
+        if still{if packed.alpha.is_some(){frames.push(packed);break;}}else{frames.push(packed);}
     }
     let mut visible=frames.iter().filter_map(|frame|frame.alpha);
     let Some(first)=visible.next()else{return Ok(None);};

@@ -155,19 +155,27 @@ pub fn project_stage_light(beams:&[Option<KeyBeam>])->io::Result<Option<StageLig
     Ok(Some(StageLight{image:carrier.image.clone(),offset,colours}))
 }
 pub fn project_key_cap(art:Option<&KeyArt>,lane_width:u32,top:u32,bottom:u32,lane_center:Option<f64>)->io::Result<RgbaImage>{
+    project_key_cap_scaled(art,lane_width,top,bottom,lane_center,SOURCE_SCALE,None)
+}
+fn project_key_cap_scaled(art:Option<&KeyArt>,lane_width:u32,top:u32,bottom:u32,lane_center:Option<f64>,source_scale:f64,backdrop:Option<&RgbaImage>)->io::Result<RgbaImage>{
     if lane_width<2||top>=bottom||bottom>STAGE_HEIGHT{return Err(invalid("Invalid key band"));}
     let w=dim(f64::from(lane_width)*LEGACY_SCALE)?;
     let h=dim(f64::from(STAGE_HEIGHT-top)*LEGACY_SCALE)?;
     size(w,h)?;
     let mut canvas=RgbaImage::new(w,h);
+    if let Some(backdrop)=backdrop{
+        let band_height=dim(f64::from(bottom-top)*LEGACY_SCALE)?.max(1);
+        let backdrop=imageops::resize(backdrop,w,band_height,FilterType::Triangle);
+        imageops::replace(&mut canvas,&backdrop,0,0);
+    }
     if let Some(art)=art{
         if let Some(pose)=art.pose{
             if !pose.valid(){return Err(invalid("Invalid key pose"));}
             if bbox(&art.image).is_some(){
-                let scale=SOURCE_SCALE.min(f64::from(lane_width-1)/pose.width.max(1.0));
+                let scale=source_scale.min(f64::from(lane_width-1)/pose.width.max(1.0));
                 let pw=dim(pose.width*scale*LEGACY_SCALE)?.max(1);
                 let ph=dim(pose.height*scale*LEGACY_SCALE)?.max(1);size(pw,ph)?;
-                let y=((540.0-pose.center_y)*SOURCE_SCALE-f64::from(top))*LEGACY_SCALE-f64::from(ph)/2.0;
+                let y=((540.0-pose.center_y)*source_scale-f64::from(top))*LEGACY_SCALE-f64::from(ph)/2.0;
                 let mut x=(i64::from(w)-i64::from(pw)).div_euclid(2);
                 if let Some(center)=lane_center{
                     x=(x+((pose.center_x*216.0/480.0-center)*LEGACY_SCALE).round_ties_even()as i64).clamp(0,i64::from(w.saturating_sub(pw)));
@@ -209,6 +217,20 @@ impl Gear{
 /// Add base Gear to an existing note/effect skin. Preserve explicit per-column custom colours.
 /// No dynamic decoration or native health HUD is implied by this operation.
 pub fn apply_gear(skin:&mut Skin,gear:&Gear,lr:bool,stage_lights:bool)->io::Result<Vec<String>>{
+    apply_gear_with_layout(skin,gear,lr,stage_lights,SOURCE_SCALE,&BTreeMap::new())
+}
+pub fn key_band(gear:&Gear,mode:usize,lr:bool,hint:bool,source_scale:f64)->io::Result<Option<(u32,u32)>>{
+    if !source_scale.is_finite()||source_scale<=0.0||source_scale>2.0{return Err(invalid("Invalid Gear source scale"));}
+    let lanes=gear.for_mode(mode,lr)?;
+    let visible=lanes.iter().flat_map(|(_,_,pair)|[pair.idle.as_ref(),pair.down.as_ref()]).flatten().filter_map(|a|a.pose).collect::<Vec<_>>();
+    if visible.iter().any(|p|!p.valid()){return Err(invalid("Invalid authored Gear pose"));}
+    if visible.is_empty(){return Ok(None);}
+    let top=visible.iter().map(|p|((540.0-p.center_y-p.height/2.0)*source_scale).trunc()).fold(f64::INFINITY,f64::min)
+        .max(f64::from(FIXED_HIT_POSITION)+if hint{2.0}else{0.0});
+    let bottom=visible.iter().map(|p|((540.0-p.center_y+p.height/2.0)*source_scale).ceil()).fold(f64::NEG_INFINITY,f64::max).min(480.0);
+    Ok(if bottom>top{Some((top as u32,bottom as u32))}else{None})
+}
+pub fn apply_gear_with_layout(skin:&mut Skin,gear:&Gear,lr:bool,stage_lights:bool,source_scale:f64,backdrops:&BTreeMap<usize,Arc<RgbaImage>>)->io::Result<Vec<String>>{
     let mut warnings=Vec::new();
     let hint=if let Some(image)=&gear.line{
         if let Some(line)=compact_hit_line(image)?{put_hd(skin,"mania-stage-hint",line)?;true}else{false}
@@ -224,26 +246,24 @@ pub fn apply_gear(skin:&mut Skin,gear:&Gear,lr:bool,stage_lights:bool)->io::Resu
         set(row,"ColourColumnLine","255,255,255,70");
         set(row,"HitPosition",FIXED_HIT_POSITION);
         if hint{set(row,"StageHint","mania-stage-hint");}
-        let visible=lanes.iter().flat_map(|(_,_,pair)|[pair.idle.as_ref(),pair.down.as_ref()]).flatten().filter_map(|a|a.pose).collect::<Vec<_>>();
-        if visible.iter().any(|p|!p.valid()){return Err(invalid("Invalid authored Gear pose"));}
-        let band=if visible.is_empty(){None}else{
-            let top=visible.iter().map(|p|((540.0-p.center_y-p.height/2.0)*SOURCE_SCALE).trunc()).fold(f64::INFINITY,f64::min)
-                .max(f64::from(FIXED_HIT_POSITION)+if hint{2.0}else{0.0});
-            let bottom=visible.iter().map(|p|((540.0-p.center_y+p.height/2.0)*SOURCE_SCALE).ceil()).fold(f64::NEG_INFINITY,f64::max).min(480.0);
-            if bottom>top{Some((top as u32,bottom as u32))}else{None}
-        };
+        let band=key_band(gear,mode,lr,hint,source_scale)?;
         let cap_height=lanes.iter().flat_map(|(_,_,pair)|[pair.idle.as_ref(),pair.down.as_ref()]).flatten().filter(|a|bbox(&a.image).is_some()).map(|a|a.image.height()).max().unwrap_or(0);
         let mut missing=0;let mut offset=0u32;
         for (index,((source,source_index,pair),&width)) in lanes.iter().zip(widths).enumerate(){
             let key=format!("Colour{}",index+1);
             if !has(row,&key){set(row,&key,rgba_string([colour[0],colour[1],colour[2],255]));}
             let center=if matches!(mode,4|5|6){Some(f64::from(offset)+(f64::from(width)-f64::from(total))/2.0)}else{None};
+            let local=backdrops.get(&mode).and_then(|backdrop|{
+                let x=offset*backdrop.width()/total;
+                let right=(offset+width)*backdrop.width()/total;
+                (right>x&&backdrop.height()>0).then(||imageops::crop_imm(backdrop.as_ref(),x,0,right-x,backdrop.height()).to_image())
+            });
             offset+=width;
             let prefix=format!("gear-{mode}k-key{index}");
             if pair.idle.is_none()&&pair.down.is_none()&&band.is_none(){missing+=1;continue;}
             let source_width=column_widths(*source).ok_or_else(||invalid("Invalid source width"))?[*source_index];
             let key_image=|art:Option<&KeyArt>|->io::Result<Arc<RgbaImage>>{
-                if let Some((top,bottom))=band{return project_key_cap(art,width,top,bottom,center).map(Arc::new);}
+                if let Some((top,bottom))=band{return project_key_cap_scaled(art,width,top,bottom,center,source_scale,local.as_ref()).map(Arc::new);}
                 if let Some(art)=art{
                     // Original Gear normally has a key_layout. Scale fallback is only used
                     // for unposed input art, and retain cap height consistency.

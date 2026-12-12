@@ -301,3 +301,9 @@
 - 迁移 source_decoration_slot 的路径、控件排除和世界坐标判定；原版左右/底部区域使用 120 BPM 参考周期。按最长循环与 60 秒预算选择共同周期，拟合各动画循环，遵循 Python 20fps / 180 frame / 长循环至少 6fps 取样政策。
 - 调用 R27 合成器烘焙静态/自动循环 SpriteAnimator 和节拍透明度。逐帧编码 PNG，按相同帧状态共享 Arc，记录 alpha bounds、源 viewport、左右 overlap 和密度，避免将整个舞台动画解压保留在 RAM。
 - Skin writer 增加可共享的预编码 PNG 流，保持 Stored ZIP 和路径/重名检查；不增加依赖。新增合成分类、循环、动态帧、透明度和预编码 ZIP 测试。此阶段未接入实际 Gear SpriteAnimator 字段和 StageBottom 叠加；完整 AnimationClip/Shader/Mask 绑定仍待实现。
+
+## R29 — StageLeft/Right/Bottom 编排与原版按键接缝
+
+- 迁移 authored side width / overlap、窄轨道 inset、底部饰件 padding、上下滚 wrap 和 StageBottom 前景合成；公共循环按照 R28 周期拟合与 60fps 素材重采样。静态侧边用 StageLeft/Right，重叠或启用侧边动画时与 footer 合成 StageBottom。
+- 保留 2x/普通 PNG、原版 side 动画额外文件、相同布局与帧的 Arc 复用；单层只解码当前 PNG，受压缩帧预算限制。保留第一帧 key backdrop，按列裁切投影到按键图，并在前景中移除按键/判定线区域，避免覆盖；Gear 源 scale 随最底饰件修正。
+- 修复 R28 still 模式不应保留首个可见帧之前的透明帧。新增 Stage 布局测试（合成：左右/底、窄轨道、上下滚、动画和接缝）。无新增依赖。此阶段仍需 Unity 真实饰件/动画绑定，未宣称所有原版动态效果兼容。CI 待回执。

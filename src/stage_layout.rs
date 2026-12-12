@@ -1,0 +1,264 @@
+//! Legacy osu!mania stage placement for baked Unity decoration slots.
+use crate::{decoration::{self,BakedSlot,Decorations,PackedFrame,Slot},gear::{self,Gear,LEGACY_SCALE,STAGE_HEIGHT,FIXED_HIT_POSITION},layout::column_widths,osk::Skin};
+use image::{Rgba,RgbaImage,imageops::{self,FilterType}};
+use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
+const DENSITY:u32=2;
+const MAX_BYTES:usize=256*1024*1024;
+fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidInput,s)}
+fn dim(v:f64)->io::Result<u32>{
+    if !v.is_finite()||v<0.0||v>8192.0{return Err(invalid("Stage layout dimension outside limit"));}
+    Ok(v.round_ties_even()as u32)
+}
+fn canvas(w:u32,h:u32)->io::Result<RgbaImage>{
+    if w==0||h==0||w>8192||h>8192||u64::from(w)*u64::from(h)>16_777_216{return Err(invalid("Stage layout pixel budget exceeded"));}
+    Ok(RgbaImage::new(w,h))
+}
+fn resize(image:&RgbaImage,w:u32,h:u32)->io::Result<RgbaImage>{
+    if w==0||h==0||w>8192||h>8192||u64::from(w)*u64::from(h)>16_777_216{return Err(invalid("Stage resize outside budget"));}
+    Ok(if image.dimensions()==(w,h){image.clone()}else{imageops::resize(image,w,h,FilterType::Lanczos3)})
+}
+fn row_set(row:&mut Vec<(String,String)>,key:&str,value:&str){
+    if let Some((_,old))=row.iter_mut().find(|(k,_)|k==key){*old=value.to_owned();}
+    else{row.push((key.to_owned(),value.to_owned()));}
+}
+fn frame_index(i:usize,count:usize,period:f64,seq:&BakedSlot)->usize{
+    let own=(seq.frames.len()as f64*60.0/seq.fps).max(1.0);
+    let repeats=(period/own).round_ties_even().max(1.0);
+    ((i as f64*repeats*seq.frames.len()as f64/count as f64)as usize)%seq.frames.len()
+}
+fn representative(seq:&BakedSlot)->Arc<PackedFrame>{
+    seq.frames.iter().find(|f|f.alpha.is_some()).unwrap_or(&seq.frames[0]).clone()
+}
+fn still(seq:&BakedSlot)->BakedSlot{
+    let mut copy=seq.clone();copy.frames=vec![representative(seq)];copy
+}
+fn store(skin:&mut Skin,name:&str,frames:&[Arc<PackedFrame>],fps:f64,hd:bool)->io::Result<()>{
+    if frames.is_empty()||!fps.is_finite()||fps<=0.0{return Err(invalid("Empty or invalid stage sequence"));}
+    let count=if frames.len()==1{1}else{
+        let n=(frames.len()as f64*60.0/fps).round_ties_even().max(1.0);
+        if n>216_000.0{return Err(invalid("Stage export frame count exceeds budget"));}
+        n as usize
+    };
+    let mut sd=HashMap::<*const PackedFrame,Arc<Vec<u8>>>::new();
+    let mut bytes=0usize;
+    for i in 0..count{
+        let frame=&frames[i*frames.len()/count];
+        let prefix=if count==1{name.to_owned()}else{format!("{name}-{i}")};
+        if hd{
+            skin.encoded_images.insert(format!("{prefix}@2x.png"),frame.png.clone());
+            let key=Arc::as_ptr(frame);
+            if !sd.contains_key(&key){
+                let image=frame.decode()?;
+                let w=(image.width()as f64/2.0).round_ties_even().max(1.0)as u32;
+                let h=(image.height()as f64/2.0).round_ties_even().max(1.0)as u32;
+                let packed=PackedFrame::encode(&resize(&image,w,h)?)?;
+                bytes=bytes.checked_add(packed.png.len()).filter(|n|*n<=MAX_BYTES).ok_or_else(||invalid("Stage SD image budget exceeded"))?;
+                sd.insert(key,packed.png);
+            }
+            skin.encoded_images.insert(format!("{prefix}.png"),sd[&key].clone());
+        }else{skin.encoded_images.insert(format!("{prefix}.png"),frame.png.clone());}
+    }
+    Ok(())
+}
+fn pad_side(seq:&BakedSlot,source_bottom:f64)->io::Result<BakedSlot>{
+    let pad=dim(seq.bounds.bottom-source_bottom)?;
+    if pad==0{return Ok(seq.clone());}
+    let mut out=seq.clone();
+    let mut cache=HashMap::<*const PackedFrame,Arc<PackedFrame>>::new();
+    for frame in &mut out.frames{
+        let key=Arc::as_ptr(frame);
+        if let Some(new)=cache.get(&key){*frame=new.clone();continue;}
+        let src=frame.decode()?;
+        let mut image=canvas(src.width(),src.height().checked_add(pad).ok_or_else(||invalid("Side padding overflow"))?)?;
+        imageops::replace(&mut image,&src,0,0);
+        let new=Arc::new(PackedFrame::encode(&image)?);cache.insert(key,new.clone());*frame=new;
+    }
+    Ok(out)
+}
+fn wrap_down(image:&RgbaImage,shift:u32)->io::Result<RgbaImage>{
+    let n=shift%image.height();
+    if n==0{return Ok(image.clone());}
+    let mut out=canvas(image.width(),image.height())?;
+    for y in 0..image.height(){
+        let dest=(y+n)%image.height();
+        imageops::replace(&mut out,&imageops::crop_imm(image,0,y,image.width(),1).to_image(),0,i64::from(dest));
+    }
+    Ok(out)
+}
+fn clear_box(image:&mut RgbaImage,x:i64,y:i64,w:u32,h:u32){
+    let left=x.max(0).min(i64::from(image.width()))as u32;
+    let top=y.max(0).min(i64::from(image.height()))as u32;
+    let right=(x+i64::from(w)).max(0).min(i64::from(image.width()))as u32;
+    let bottom=(y+i64::from(h)).max(0).min(i64::from(image.height()))as u32;
+    for y in top..bottom{for x in left..right{image.put_pixel(x,y,Rgba([0;4]));}}
+}
+fn crop_with_padding(image:&RgbaImage,x:i64,y:i64,w:u32,h:u32)->io::Result<RgbaImage>{
+    let mut out=canvas(w,h)?;imageops::replace(&mut out,image,-x,-y);Ok(out)
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
+struct Layout{width:u32,gear_width:u32,footer:Option<(u32,u32,u32,u32)>,key:Option<(u32,u32)>,hint:bool,upscroll:bool}
+struct Foreground{frames:Vec<Arc<PackedFrame>>,fps:f64,backdrop:Option<Arc<RgbaImage>>}
+fn footer_projection(seq:&BakedSlot,frame:&PackedFrame,layout:Layout)->io::Result<RgbaImage>{
+    let (w,h,pad,overlap)=layout.footer.ok_or_else(||invalid("Footer layout missing"))?;
+    let w=w*DENSITY;let h=h*DENSITY;let pad=pad*DENSITY;
+    let mut image=canvas(w,h+pad)?;
+    let art=resize(&frame.decode()?,w,h)?;
+    imageops::replace(&mut image,&art,0,if layout.upscroll{i64::from(pad)}else{0});
+    if overlap>0{
+        let cut_width=layout.width*DENSITY;
+        let thickness=(overlap+1).saturating_mul(DENSITY).min(image.height());
+        let x=(i64::from(image.width())-i64::from(cut_width)).div_euclid(2);
+        let y=if layout.upscroll{image.height()-thickness}else{0};
+        clear_box(&mut image,x,i64::from(y),cut_width,thickness);
+    }
+    let _=seq;
+    Ok(image)
+}
+fn band_box(image:&RgbaImage,layout:Layout,band:(u32,u32))->(i64,i64,u32,u32){
+    let (top,bottom)=if layout.upscroll{(STAGE_HEIGHT-band.1,STAGE_HEIGHT-band.0)}else{band};
+    let origin=if layout.upscroll{0}else{i64::from(STAGE_HEIGHT*DENSITY)-i64::from(image.height())};
+    let width=layout.width*DENSITY;
+    ((i64::from(image.width())-i64::from(width)).div_euclid(2),i64::from(top*DENSITY)-origin,width,(bottom-top)*DENSITY)
+}
+fn compose(layout:Layout,footer:Option<&BakedSlot>,sides:&BTreeMap<Slot,BakedSlot>)->io::Result<Foreground>{
+    let mut periods=Vec::new();
+    for seq in footer.into_iter().chain(sides.values()){
+        if seq.frames.len()>1{periods.push((seq.frames.len()as f64*60.0/seq.fps).max(1.0));}
+    }
+    let period=decoration::loop_period(&periods)?;let count=decoration::sample_count(period)?;
+    let mut side_widths=BTreeMap::<Slot,(u32,u32)>::new();
+    let mut margin=0u32;
+    for (&slot,seq) in sides{
+        let w=dim(seq.frames[0].dimensions[0]as f64/LEGACY_SCALE)?.max(1);
+        let overlap=dim(seq.overlap as f64/LEGACY_SCALE)?.min(w);
+        margin=margin.max(w-overlap);side_widths.insert(slot,(w,overlap));
+    }
+    let width=layout.gear_width*DENSITY;
+    if let Some((w,_,_,_))=layout.footer{
+        margin=margin.max((w*DENSITY).saturating_sub(width).div_ceil(2));
+    }
+    let side_shift=if layout.upscroll{layout.footer.map_or(0,|(_,h,pad,_)|(h+pad)*DENSITY)}else{0};
+    let mut frames=Vec::new();let mut backdrop=None;let mut stored=0usize;
+    let mut cache=HashMap::<Vec<usize>,Arc<PackedFrame>>::new();
+    for i in 0..count{
+        let key=footer.into_iter().chain(sides.values()).map(|seq|frame_index(i,count,period,seq)).collect::<Vec<_>>();
+        if let Some(frame)=cache.get(&key){frames.push(frame.clone());continue;}
+        let mut image=if sides.is_empty(){
+            let seq=footer.ok_or_else(||invalid("Empty foreground"))?;
+            footer_projection(seq,&seq.frames[key[0]],layout)?
+        }else{
+            let mut target=canvas(width+2*margin,STAGE_HEIGHT*DENSITY)?;
+            if let Some(seq)=footer{
+                let art=footer_projection(seq,&seq.frames[key[0]],layout)?;
+                let x=i64::from(margin)+(i64::from(width)-i64::from(art.width())).div_euclid(2);
+                let y=if layout.upscroll{0}else{i64::from(target.height())-i64::from(art.height())};
+                imageops::replace(&mut target,&art,x,y);
+            }
+            for (&slot,seq) in sides{
+                let (w,overlap)=side_widths[&slot];
+                let index=frame_index(i,count,period,seq);
+                let art=resize(&seq.frames[index].decode()?,w,STAGE_HEIGHT*DENSITY)?;
+                let art=if side_shift>0{wrap_down(&art,side_shift)?}else{art};
+                let x=if slot==Slot::Left{i64::from(margin)-i64::from(w-overlap)}else{i64::from(margin+width-overlap)};
+                if overlap>0{imageops::overlay(&mut target,&art,x,0);}else{imageops::replace(&mut target,&art,x,0);}
+            }
+            target
+        };
+        if let Some(band)=layout.key{
+            let(x,y,w,h)=band_box(&image,layout,band);
+            if i==0{
+                let art=crop_with_padding(&image,x,y,w,h)?;
+                backdrop=Some(Arc::new(if layout.upscroll{imageops::flip_vertical(&art)}else{art}));
+            }
+            clear_box(&mut image,x,y,w,h);
+        }
+        if layout.hint{
+            let(x,y,w,h)=band_box(&image,layout,(FIXED_HIT_POSITION-2,FIXED_HIT_POSITION+2));
+            clear_box(&mut image,x,y,w,h);
+        }
+        let packed=Arc::new(PackedFrame::encode(&image)?);
+        stored=stored.checked_add(packed.png.len()).filter(|n|*n<=MAX_BYTES).ok_or_else(||invalid("Stage foreground PNG budget exceeded"))?;
+        cache.insert(key,packed.clone());frames.push(packed);
+    }
+    if frames.iter().skip(1).all(|f|f.png.as_slice()==frames[0].png.as_slice()){frames.truncate(1);}
+    Ok(Foreground{frames,fps:count as f64*60.0/period,backdrop})
+}
+/// Apply authored decoration art and align the same Gear keycaps against its foreground.
+/// Returns warnings from the Gear base conversion. No native health placement is implied.
+pub fn apply(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,stage_lights:bool,animate_sides:bool,upscroll:bool)->io::Result<Vec<String>>{
+    if decos.is_empty(){return gear::apply_gear(skin,gear,lr,stage_lights);}
+    for (&slot,seq) in decos{
+        if seq.slot!=slot||seq.frames.is_empty()||!seq.fps.is_finite()||seq.fps<=0.0||seq.pixel_ratio!=2||!seq.bounds.valid(){
+            return Err(invalid("Invalid baked decoration sequence"));
+        }
+    }
+    let source_bottom=decos.values().map(|d|d.bounds.bottom).fold(-540.0,f64::min);
+    let source_scale=f64::from(STAGE_HEIGHT)/(540.0-source_bottom);
+    let footer=decos.get(&Slot::Bottom);
+    let mut foreground_sides=BTreeMap::new();let mut static_sides=BTreeMap::new();
+    for slot in [Slot::Left,Slot::Right]{
+        let Some(seq)=decos.get(&slot)else{continue;};
+        let padded=pad_side(seq,source_bottom)?;
+        if seq.overlap>0||animate_sides&&seq.frames.len()>1||upscroll&&footer.is_some(){
+            foreground_sides.insert(slot,if animate_sides{padded.clone()}else{still(&padded)});
+        }else{static_sides.insert(slot,still(&padded));}
+        if seq.frames.len()>1{
+            // Original source side sequence, separate from the resampled legacy foreground.
+            for (index,frame) in padded.frames.iter().enumerate(){
+                let img=frame.decode()?;
+                let w=(img.width()as f64/2.0).round_ties_even().max(1.0)as u32;
+                let h=(img.height()as f64/2.0).round_ties_even().max(1.0)as u32;
+                let packed=PackedFrame::encode(&resize(&img,w,h)?)?;
+                skin.encoded_images.insert(format!("respect2mania/{}/{index:03}.png",slot.name()),packed.png);
+            }
+        }
+    }
+    let modes=skin.rows.iter().map(|(mode,_)|*mode).collect::<Vec<_>>();
+    let hint=gear.line.as_ref().is_some_and(|img|decoration::alpha_bounds(img).is_some());
+    let dimmed=gear.colour.map(|n|(f64::from(n)*0.48).round_ties_even()as u8);
+    let mut backdrops=BTreeMap::new();
+    let mut layouts=HashMap::<Layout,(String,Option<Arc<RgbaImage>>)>::new();
+    let mut side_names=std::collections::HashSet::new();
+    for mode in modes{
+        let widths=column_widths(mode).ok_or_else(||invalid("Invalid decoration mode"))?;
+        let width=widths.iter().sum::<u32>();let gear_width=width.max(216);
+        let key=gear::key_band(gear,mode,lr,hint,source_scale)?;
+        let footer_layout=footer.map(|d|->io::Result<_>{
+            let w=dim(d.bounds.width()*source_scale)?.max(1);
+            let h=dim(d.bounds.height()*source_scale)?.max(1);
+            let pad=dim((d.bounds.bottom-source_bottom)*source_scale)?;
+            let overlap=(FIXED_HIT_POSITION+h+pad).saturating_sub(STAGE_HEIGHT);
+            Ok((w,h,pad,overlap))
+        }).transpose()?;
+        if footer.is_some()||!foreground_sides.is_empty(){
+            let layout=Layout{width,gear_width,footer:footer_layout,key,hint,upscroll};
+            if !layouts.contains_key(&layout){
+                let prefix=if layouts.is_empty(){"mania-stage-bottom".to_owned()}else{format!("mania-stage-bottom-layout{}",layouts.len()+1)};
+                let foreground=compose(layout,footer,&foreground_sides)?;
+                store(skin,&prefix,&foreground.frames,foreground.fps,true)?;
+                layouts.insert(layout,(prefix,foreground.backdrop));
+            }
+            let(prefix,backdrop)=&layouts[&layout];
+            if let Some(backdrop)=backdrop{backdrops.insert(mode,backdrop.clone());}
+            row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,"StageBottom",prefix);
+        }
+        for (slot,key) in [(Slot::Left,"StageLeft"),(Slot::Right,"StageRight")]{
+            if !decos.contains_key(&slot){continue;}
+            let inset=f64::from(gear_width-width)/2.0;
+            let prefix=if inset>0.0{format!("mania-stage-{}-{width}w",slot.name())}else{format!("mania-stage-{}",slot.name())};
+            if side_names.insert(prefix.clone()){
+                let amount=dim(inset*LEGACY_SCALE*2.0)?;
+                let image=if let Some(seq)=static_sides.get(&slot){
+                    let art=seq.frames[0].decode()?;
+                    let mut image=canvas(art.width()+amount,art.height())?;
+                    if amount>0{image=RgbaImage::from_pixel(image.width(),image.height(),Rgba([dimmed[0],dimmed[1],dimmed[2],255]));}
+                    imageops::replace(&mut image,&art,if slot==Slot::Left{0}else{i64::from(amount)},0);image
+                }else if amount>0{RgbaImage::from_pixel(amount,2,Rgba([dimmed[0],dimmed[1],dimmed[2],255]))}
+                else{RgbaImage::new(1,1)};
+                store(skin,&prefix,&[Arc::new(PackedFrame::encode(&image)?)],60.0,true)?;
+            }
+            row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,key,&prefix);
+        }
+    }
+    gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)
+}
