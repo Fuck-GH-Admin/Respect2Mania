@@ -276,3 +276,15 @@
 - 实现 Unity 2019+ 顶点流（16-byte stream alignment、按 channel/stride/offset）、Float32/Float16 与必要整数归一化、16-bit sprite index buffer 和 submesh 的 triangles/triangle strip/quads/baseVertex。
 - 以 Sprite 本地平面坐标、pixels-per-unit、UV 重建透明 RGBA；支持无 UV 时的网格 polygon mask。拒绝非法/退化/超预算或非平面几何，不以未经裁切的图集矩形冒充紧密 Sprite。使用已有 image，不引入通用 Mesh 或 3D 引擎。
 - 新增多 stream、半精度、截断/越界、UV 三角形与透明 mask 的合成测试。此阶段为像素核心；下一阶段接入 SpriteRenderData/TypeTree。Qt/Pillow 三角边界像素的实机差分仍待测，CI 待回执。
+
+## R24 实测回执
+
+- CI 48931257252 双平台 32 项核心测试通过。48931257265 双平台 Gear Prefab、原版音符、判定/Coolbomb、Combo、纹理全部通过；Gear 已实际生成合成 OSK 并检查按键、光效、血条和 HitPosition。
+- R24 GUI CI 48931257242 双平台成功，Windows 6,401,536 B / Linux 8,627,536 B，Linux 窗口与原版音符/null-audio smoke 成功。此时尚未集成紧密 Sprite 网格、饰件及视频。
+- 证据：https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48931257265 ；https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48931257242
+
+## R26 — 紧密 Sprite TypeTree 连接
+
+- R25 现代 mesh 解析接入实际 SpriteRenderData m_VertexData/m_Channels/m_DataSize/m_IndexBuffer/m_SubMeshes；依据 SerializedFile 的 Unity 版本及 endian 确定支持范围，沿用完整 atlas 和原版 UV/透明 mask 路径。
+- 新增 4x4 非对称纹理的紧密 Sprite fixture，使用两路 vertex stream、Float32 position、Float16 UV 与 16 位索引；通过真实 Sprite 适配器尝试输出 PNG 并核验透明区域。没有新依赖。
+- 旧 Unity 格式、非平面/特殊顶点布局和真实 SpriteAtlas/UV 的逐像素对照仍需实测；R26 CI 待回执。

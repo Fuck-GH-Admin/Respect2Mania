@@ -298,3 +298,34 @@ entries.append(obj("sprite",213,sprite_nodes,sprite_body))
 entries.append(obj("texture",28,texture_nodes,pack("<iiii",2,2,4,len(pixel_data))+pixel_data))
 (out/"gear-prefab.bundle").write_bytes(unityfs(entries))
 print("Synthetic Gear prefab: authored transforms, button bindings, beam and health")
+
+
+# Tight Sprite modern vertex buffer with two streams, one Float32 position
+# channel and one Float16 UV channel. Uses an asymmetric 4x4 atlas.
+names=["sprite","texture"]
+cab_names={name:"CAB-tight-"+name for name in names}
+entries=[]
+nodes=sprite_nodes.copy()
+nodes += [(2,"VertexData","m_VertexData",-1,0)]+scalar(3,"UInt32","m_VertexCount")
+channel=[(5,"ChannelInfo","data",4,0)]+[(6,"UInt8",name,1,0) for name in ["stream","offset","format","dimension"]]
+nodes+=vector_nodes(3,"m_Channels",channel)
+def typeless(level,name):
+    return [(level,"TypelessData",name,-1,0),(level+1,"Array","Array",-1,0),
+            (level+2,"int","size",4,0),(level+2,"UInt8","data",1,0)]
+nodes+=typeless(3,"m_DataSize")
+nodes+=typeless(2,"m_IndexBuffer")
+submesh=[(4,"SubMesh","data",16,0)]+sum((scalar(5,"UInt32",name) for name in ["firstByte","indexCount","topology","baseVertex"]),[])
+nodes+=vector_nodes(2,"m_SubMeshes",submesh)
+vertex_data=b"".join(pack("<3f",*point) for point in [(0,0,0),(4,0,0),(0,4,0)])
+vertex_data+=bytes((-len(vertex_data))%16)
+vertex_data+=b"".join(pack("<2H",*uv) for uv in [(0,0),(0x3c00,0),(0,0x3c00)])
+channels=bytes([0,0,0,3]+[0,0,0,0]*3+[1,0,1,2])
+indices=pack("<3H",0,1,2)
+body=pack("<11f",0,0,4,4,0,0,0,0,0.5,0.5,1)+ptr("sprite","texture")+pack("<6fI",0,0,4,4,0,0,0)
+body+=pack("<II",3,5)+channels+pack("<i",len(vertex_data))+vertex_data
+body+=pack("<i",len(indices))+indices+pack("<5I",1,0,3,0,0)
+entries.append(obj("sprite",213,nodes,body))
+pixel_data_tight=bytes(c for y in reversed(range(4)) for x in range(4) for c in [x,y,200,255])
+entries.append(obj("texture",28,texture_nodes,pack("<iiii",4,4,4,len(pixel_data_tight))+pixel_data_tight))
+(out/"tight-sprite.bundle").write_bytes(unityfs(entries))
+print("Synthetic tight Sprite: position/UV streams and triangle index buffer")

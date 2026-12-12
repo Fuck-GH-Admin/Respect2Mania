@@ -199,9 +199,7 @@ impl AssetStore{
         let (x0,y0,x1,y1)=(rounded_u32(x)?,rounded_u32(y)?,rounded_u32(x+width)?,rounded_u32(y+height)?);
         let rectangle=BottomRect{x:x0,y:y0,width:x1.checked_sub(x0).ok_or("Negative rect width")?,height:y1.checked_sub(y0).ok_or("Negative rect height")?};
         let raw=u32::try_from(get_int(rd,"settingsRaw")?).map_err(|_|"Invalid Sprite settings")?;
-        // UnityPy performs a mesh mask or UV triangle reconstruction in tight mode,
-        // including unpacked sprites. Do not substitute a potentially contaminated rectangle.
-        if (raw>>1)&1==0{return Err("Unsupported tight Sprite mesh/UV: needs geometry adapter".into());}
+        // Tight sprites are reconstructed below from the authored SpriteRenderData.
         let unpack=if raw&1==0{UnpackTransform::Identity}else{
             match (raw>>2)&15{
                 0=>UnpackTransform::Identity,1=>UnpackTransform::FlipX,2=>UnpackTransform::FlipY,
@@ -212,7 +210,15 @@ impl AssetStore{
             }
         };
         let crop=sprite::crop_bottom_rect(&pixels,rectangle).map_err(|e|e.to_string())?;
-        let image=sprite::unpack_image(crop,unpack);
+        let mut image=sprite::unpack_image(crop,unpack);
+        if (raw>>1)&1==0{
+            let file=self.load(id.cab)?;
+            let major=file.unity_version.split('.').next().and_then(|v|v.parse::<u32>().ok()).ok_or("Unknown Unity vertex format version")?;
+            if major<2019{return Err("Tight Sprite vertex format before Unity 2019 is not supported".into());}
+            let little=file.header.endian==0;
+            let mesh=read_sprite_mesh(property(&object,"m_RD")?,little)?;
+            image=mesh.render(&pixels,&image,pixels_per_unit).map_err(|e|format!("Tight Sprite: {e}"))?;
+        }
         let [ox,oy]=vector(field(rd,"textureRectOffset")?,["x","y"])?;
         Ok(SpriteArt{image:Arc::new(image),rect:[original[2],original[3]],border,pivot,pixels_per_unit,offset:[rounded_i64(ox)?,rounded_i64(oy)?]})
     }
@@ -629,4 +635,26 @@ impl AssetStore{
         }
         Ok(gear)
     }
+}
+
+
+// Sprite geometry only; do not invoke a generic Mesh or scene importer.
+fn read_sprite_mesh(rd:&UnityValue,little:bool)->Result<respect2mania::sprite_mesh::Mesh,String>{
+    use respect2mania::sprite_mesh::{Channel,Mesh,SubMesh,decode_vertices,decode_triangles};
+    let integer=|v:&UnityValue,k:&str|usize::try_from(get_int(v,k)?).map_err(|_|format!("Negative or excessive mesh field {k}"));
+    let byte=|v:&UnityValue,k:&str|u8::try_from(get_int(v,k)?).map_err(|_|format!("Invalid mesh byte {k}"));
+    let vertex=field(rd,"m_VertexData")?;
+    let count=integer(vertex,"m_VertexCount")?;
+    let channels=array(field(vertex,"m_Channels")?)?.iter().map(|v|Ok(Channel{
+        stream:integer(v,"stream")?,offset:integer(v,"offset")?,format:byte(v,"format")?,dimension:byte(v,"dimension")?,
+    })).collect::<Result<Vec<_>,String>>()?;
+    let data=crate::bytes(field(vertex,"m_DataSize")?)?;
+    let (positions,uv)=decode_vertices(&channels,count,&data,little).map_err(|e|e.to_string())?;
+    let submeshes=array(field(rd,"m_SubMeshes")?)?.iter().map(|v|Ok(SubMesh{
+        first_byte:integer(v,"firstByte")?,index_count:integer(v,"indexCount")?,topology:byte(v,"topology")?,
+        base_vertex:if field(v,"baseVertex").is_ok(){integer(v,"baseVertex")?}else{0},
+    })).collect::<Result<Vec<_>,String>>()?;
+    let indices=crate::bytes(field(rd,"m_IndexBuffer")?)?;
+    let triangles=decode_triangles(&indices,&submeshes,count,little).map_err(|e|e.to_string())?;
+    Ok(Mesh{positions,uv,triangles})
 }

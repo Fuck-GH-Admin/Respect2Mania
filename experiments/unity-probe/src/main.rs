@@ -107,6 +107,19 @@ fn run()->Result<(),String>{
         let saved=respect2mania::osk::write_skin(&skin,output,&title,"DJMAX RESPECT V").map_err(|e|e.to_string())?;
         println!("{} (development export: notes, base Gear and selected effects; decorations pending)",saved.display());return Ok(());
     }
+    if args.first().is_some_and(|a|a=="--expect-tight-sprite"){
+        if args.len()!=3{return Err("Usage: --expect-tight-sprite <fixture.bundle> <output.png>".into());}
+        let mut store=AssetStore::new();store.add_bundle(Path::new(&args[1]))?;
+        let cab=store.cab("CAB-tight-sprite")?;
+        let sprite=store.decode_sprite(ObjectId{cab,path_id:1},false,false)?;
+        if sprite.image.dimensions()!=(4,4)||sprite.image.get_pixel(0,3).0!=[0,3,200,255]||sprite.image.get_pixel(3,0)[3]!=0{
+            return Err("Tight Sprite UV reconstruction fixture mismatch".into());
+        }
+        use image::ImageEncoder;
+        let file=fs::OpenOptions::new().write(true).create_new(true).open(Path::new(&args[2])).map_err(|e|e.to_string())?;
+        image::codecs::png::PngEncoder::new(file).write_image(sprite.image.as_raw(),4,4,image::ExtendedColorType::Rgba8).map_err(|e|e.to_string())?;
+        println!("PASS tight Sprite embedded vertex streams, submesh indices and UV reconstruction");return Ok(());
+    }
     if args.first().is_some_and(|a|a=="--expect-gear"){
         if args.len()!=3{return Err("Usage: --expect-gear <synthetic bundle> <output.osk>".into());}
         let bundle=Path::new(&args[1]);let mut store=AssetStore::new();store.add_bundle(bundle)?;
