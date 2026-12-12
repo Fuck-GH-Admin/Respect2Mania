@@ -1,4 +1,6 @@
-//! Native playback-only device. All media decoding stays outside this backend.
+//! Native playback device and restricted memory-only Ogg Vorbis decoder.
+pub mod vorbis;
+pub use vorbis::{decode_vorbis,DecodedClip};
 use respect2mania::{audio_mix::{AudioClock,BlockPosition,PracticeMixer},practice::PracticeChart};
 use std::{ffi::{c_int,c_void},ptr::NonNull,sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering}},time::Instant};
 
@@ -6,7 +8,7 @@ const MAX_HITS:u64=128;
 const MAX_CALLBACK_FRAMES:usize=1_048_576;
 
 unsafe extern "C"{
-    fn r2m_audio_open(out:*mut *mut c_void,callback:unsafe extern "C" fn(*mut c_void,*mut i16,usize),user:*mut c_void,null_probe:c_int)->c_int;
+    fn r2m_audio_open(out:*mut *mut c_void,callback:unsafe extern "C" fn(*mut c_void,*mut i16,usize),user:*mut c_void,null_probe:c_int,channels:u32,sample_rate:u32)->c_int;
     fn r2m_audio_start(audio:*mut c_void)->c_int;
     fn r2m_audio_close(audio:*mut c_void);
     fn r2m_audio_is_started(audio:*mut c_void)->c_int;
@@ -51,10 +53,33 @@ impl Shared{
         None
     }
 }
-struct CallbackState{mixer:PracticeMixer,shared:Arc<Shared>}
+enum Source{
+    Practice(PracticeMixer),
+    Clip{samples:Vec<i16>,channels:usize,offset:usize},
+}
+impl Source{
+    fn render(&mut self,output:&mut[i16],hits:u64)->BlockPosition{
+        match self{
+            Self::Practice(mixer)=>{
+                for _ in 0..hits{mixer.queue_hit();}
+                mixer.render(output)
+            },
+            Self::Clip{samples,channels,offset}=>{
+                let frames=output.len()/ *channels;let start=*offset;
+                output.fill(0);
+                if let Some(data)=start.checked_mul(*channels).and_then(|i|samples.get(i..)){
+                    let n=data.len().min(output.len());output[..n].copy_from_slice(&data[..n]);
+                }
+                *offset=offset.saturating_add(frames);
+                BlockPosition{offset:start,frames}
+            },
+        }
+    }
+}
+struct CallbackState{source:Source,channels:usize,shared:Arc<Shared>}
 
 // SAFETY: the C device owns access to this state until close returns; no other thread
-// dereferences it. Its audio buffer is mono signed-16 PCM for the declared frame count.
+// dereferences it. Its audio buffer is signed-16 interleaved PCM for the configured channels.
 unsafe extern "C" fn callback(user:*mut c_void,output:*mut i16,frames:usize){
     if user.is_null()||output.is_null(){return;}
     let state=unsafe{&mut *user.cast::<CallbackState>()};
@@ -62,13 +87,12 @@ unsafe extern "C" fn callback(user:*mut c_void,output:*mut i16,frames:usize){
         state.shared.fault.store(true,Ordering::Release);
         return;
     }
-    let buffer=unsafe{std::slice::from_raw_parts_mut(output,frames)};
+    let buffer=unsafe{std::slice::from_raw_parts_mut(output,frames*state.channels)};
     if state.shared.fault.load(Ordering::Acquire){buffer.fill(0);return;}
     let timestamp=state.shared.elapsed_us();
     let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
         let hits=state.shared.queued_hits.swap(0,Ordering::AcqRel).min(MAX_HITS);
-        for _ in 0..hits{state.mixer.queue_hit();}
-        state.mixer.render(buffer)
+        state.source.render(buffer,hits)
     }));
     match result{
         Ok(block)=>state.shared.publish(block,timestamp),
@@ -81,17 +105,27 @@ pub struct Playback{
     state:NonNull<CallbackState>,
     shared:Arc<Shared>,
     clock:AudioClock,
+    rate:u32,
+    duration_ms:Option<f64>,
 }
 impl Playback{
-    pub fn practice(chart:&PracticeChart)->Result<Self,String>{Self::open(PracticeMixer::new(chart),false)}
-    pub fn from_pcm(samples:Vec<i16>)->Result<Self,String>{Self::open(PracticeMixer::from_pcm(samples,vec![]),false)}
+    pub fn practice(chart:&PracticeChart)->Result<Self,String>{Self::open(Source::Practice(PracticeMixer::new(chart)),false,1,44100,None)}
+    pub fn from_pcm(samples:Vec<i16>)->Result<Self,String>{Self::clip(DecodedClip::new(samples,1,44100)?)}
+    pub fn clip(clip:DecodedClip)->Result<Self,String>{Self::open_clip(clip,false)}
     #[cfg(feature="null-probe")]
-    pub fn test_null(chart:&PracticeChart)->Result<Self,String>{Self::open(PracticeMixer::new(chart),true)}
-    fn open(mixer:PracticeMixer,null_probe:bool)->Result<Self,String>{
+    pub fn test_null_clip(clip:DecodedClip)->Result<Self,String>{Self::open_clip(clip,true)}
+    fn open_clip(clip:DecodedClip,null_probe:bool)->Result<Self,String>{
+        let duration=clip.duration_ms();let channels=clip.channels();let rate=clip.sample_rate();
+        Self::open(Source::Clip{samples:clip.into_samples(),channels:channels as usize,offset:0},null_probe,channels,rate,Some(duration))
+    }
+    pub fn duration_ms(&self)->Option<f64>{self.duration_ms}
+    #[cfg(feature="null-probe")]
+    pub fn test_null(chart:&PracticeChart)->Result<Self,String>{Self::open(Source::Practice(PracticeMixer::new(chart)),true,1,44100,None)}
+    fn open(source:Source,null_probe:bool,channels:u32,rate:u32,duration_ms:Option<f64>)->Result<Self,String>{
         let shared=Arc::new(Shared::new());
-        let state=NonNull::new(Box::into_raw(Box::new(CallbackState{mixer,shared:shared.clone()}))).expect("Box pointer");
+        let state=NonNull::new(Box::into_raw(Box::new(CallbackState{source,channels:channels as usize,shared:shared.clone()}))).expect("Box pointer");
         let mut device=std::ptr::null_mut();
-        let result=unsafe{r2m_audio_open(&mut device,callback,state.as_ptr().cast(),null_probe as c_int)};
+        let result=unsafe{r2m_audio_open(&mut device,callback,state.as_ptr().cast(),null_probe as c_int,channels,rate)};
         let Some(device)=NonNull::new(device) else{
             unsafe{drop(Box::from_raw(state.as_ptr()));}
             return Err(format!("Audio device initialization failed ({result})"));
@@ -105,9 +139,10 @@ impl Playback{
             unsafe{r2m_audio_close(device.as_ptr());drop(Box::from_raw(state.as_ptr()));}
             return Err(format!("Audio device start failed ({result})"));
         }
-        Ok(Self{device,state,shared,clock:AudioClock::default()})
+        Ok(Self{device,state,shared,clock:AudioClock::default(),rate,duration_ms})
     }
     pub fn queue_hit(&self)->bool{
+        if self.duration_ms.is_some(){return false;}
         self.shared.queued_hits.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|(n<MAX_HITS).then_some(n+1)).is_ok()
     }
     pub fn callbacks(&self)->u64{self.shared.callbacks.load(Ordering::Acquire)}
@@ -116,7 +151,7 @@ impl Playback{
             return Err("Audio device stopped or callback failed".into());
         }
         if let Some((block,callback_ms))=self.shared.snapshot(){self.clock.observe(block,callback_ms);}
-        Ok(self.clock.time(self.shared.elapsed_us() as f64/1000.0))
+        Ok(self.clock.time_at_rate(self.shared.elapsed_us() as f64/1000.0,self.rate))
     }
 }
 impl Drop for Playback{

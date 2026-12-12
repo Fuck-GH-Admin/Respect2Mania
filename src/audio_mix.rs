@@ -52,11 +52,13 @@ impl AudioClock{
     }
     /// Estimate heard position from the most recent requested block, matching the Python baseline.
     /// A device-specific latency calibration is still required in real-machine tests.
-    pub fn time(&mut self,now_ms:f64)->f64{
+    pub fn time(&mut self,now_ms:f64)->f64{self.time_at_rate(now_ms,SAMPLE_RATE as u32)}
+    pub fn time_at_rate(&mut self,now_ms:f64,rate:u32)->f64{
+        if rate==0{return self.last_ms;}
         let Some((block,callback))=self.latest else{return self.last_ms};
         if !now_ms.is_finite(){return self.last_ms;}
-        let block_ms=block.frames as f64*1000.0/SAMPLE_RATE as f64;
-        let offset_ms=block.offset as f64*1000.0/SAMPLE_RATE as f64;
+        let block_ms=block.frames as f64*1000.0/f64::from(rate);
+        let offset_ms=block.offset as f64*1000.0/f64::from(rate);
         let estimate=offset_ms+(now_ms-callback).min(block_ms)-block_ms;
         self.last_ms=self.last_ms.max(estimate);
         self.last_ms

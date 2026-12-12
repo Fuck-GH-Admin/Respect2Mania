@@ -3,6 +3,7 @@ use std::{env,path::PathBuf};
 fn main(){
     println!("cargo:rerun-if-env-changed=MINIAUDIO_DIR");
     println!("cargo:rerun-if-changed=native/device.c");
+    println!("cargo:rerun-if-changed=native/vorbis.c");
     let source=PathBuf::from(env::var_os("MINIAUDIO_DIR").expect("Prepare miniaudio with packaging/rust/prepare-miniaudio.sh and set MINIAUDIO_DIR"));
     let header=source.join("miniaudio.h");
     assert!(header.is_file(),"MINIAUDIO_DIR must contain the pinned miniaudio header");
@@ -23,6 +24,10 @@ fn main(){
         build.define("MA_ENABLE_NULL",None).define("R2M_ENABLE_NULL_PROBE",None);
     }
     build.compile("respect2mania_miniaudio");
+    let vorbis=source.join("extras/stb_vorbis.c");
+    assert!(vorbis.is_file(),"Pinned miniaudio tree must include stb_vorbis");
+    println!("cargo:rerun-if-changed={}",vorbis.display());
+    cc::Build::new().file("native/vorbis.c").include(&source).warnings(false).opt_level_str("s").compile("respect2mania_vorbis");
     if target=="linux"{
         for lib in ["pthread","dl","m"]{println!("cargo:rustc-link-lib={lib}");}
     }else{

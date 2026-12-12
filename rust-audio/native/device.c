@@ -18,15 +18,15 @@ static void r2m_callback(ma_device* device, void* output, const void* input, ma_
     (void)input;
     if (output == NULL) return;
     if (audio == NULL || audio->callback == NULL) {
-        memset(output, 0, (size_t)frames * sizeof(int16_t));
+        memset(output, 0, (size_t)frames * device->playback.channels * sizeof(int16_t));
         return;
     }
     audio->callback(audio->user, (int16_t*)output, (size_t)frames);
 }
 
 /* Context/device init is explicit. Production never falls back to the null backend. */
-int r2m_audio_open(r2m_audio** result, r2m_audio_callback callback, void* user, int null_probe) {
-    if (result == NULL || callback == NULL || user == NULL) return MA_INVALID_ARGS;
+int r2m_audio_open(r2m_audio** result, r2m_audio_callback callback, void* user, int null_probe, unsigned int channels, unsigned int sample_rate) {
+    if (result == NULL || callback == NULL || user == NULL || channels < 1 || channels > 2 || sample_rate < 8000 || sample_rate > 192000) return MA_INVALID_ARGS;
     *result = NULL;
     r2m_audio* audio = (r2m_audio*)calloc(1, sizeof(*audio));
     if (audio == NULL) return MA_OUT_OF_MEMORY;
@@ -54,8 +54,8 @@ int r2m_audio_open(r2m_audio** result, r2m_audio_callback callback, void* user, 
     if (status != MA_SUCCESS) { free(audio); return status; }
     ma_device_config config = ma_device_config_init(ma_device_type_playback);
     config.playback.format = ma_format_s16;
-    config.playback.channels = 1;
-    config.sampleRate = 44100;
+    config.playback.channels = channels;
+    config.sampleRate = sample_rate;
     config.periodSizeInMilliseconds = 20;
     config.dataCallback = r2m_callback;
     config.pUserData = audio;
