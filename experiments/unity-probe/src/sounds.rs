@@ -2,7 +2,8 @@
 //! Binary script payloads must not be converted through lossy UTF-8.
 use crate::{AssetStore,ObjectId};
 use respect2mania::osk::Skin;
-use std::{collections::BTreeMap,fs,path::{Path,PathBuf}};
+use std::{collections::BTreeMap,fs,path::{Path,PathBuf},sync::Arc};
+use unity_asset_binary::typetree::TypeTreeRegistry;
 use unity_asset_core::UnityValue;
 const ROOT:&str="assets/bundledatas/soundpack/";
 const MAX_FILES:usize=10_000;
@@ -18,6 +19,7 @@ struct Location{pack:PathBuf,source:String}
 pub struct SoundIndex{
     presets:BTreeMap<(Category,String),BTreeMap<String,Location>>,
     pub skipped_packs:usize,
+    registry:Option<Arc<dyn TypeTreeRegistry>>,
 }
 fn sample_name(source:&str)->Option<(Category,&str,&'static str)>{
     let (category,file)=source.strip_prefix(ROOT)?.split_once('/')?;
@@ -77,7 +79,11 @@ impl AssetStore{
 }
 impl SoundIndex{
     pub fn scan(packs:&Path)->Result<Self,String>{
+        Self::scan_with_tpk(packs,None)
+    }
+    pub fn scan_with_tpk(packs:&Path,tpk:Option<&Path>)->Result<Self,String>{
         let mut out=Self::default();
+        if let Some(tpk)=tpk{let mut schema=AssetStore::new();schema.load_tpk(tpk)?;out.registry=schema.registry.clone();}
         if !packs.is_dir(){return Ok(out);}
         let mut paths=Vec::new();
         for entry in fs::read_dir(packs).map_err(|e|e.to_string())?{
@@ -91,7 +97,7 @@ impl SoundIndex{
         let mut count=0usize;
         for path in paths{
             let found=(||->Result<Vec<(Category,String,String,String)>,String>{
-                let mut store=AssetStore::new();store.add_bundle(&path)?;
+                let mut store=AssetStore::new();store.registry=out.registry.clone();store.add_bundle(&path)?;
                 let cabs=store.bundle_cabs(&path)?;
                 let mut found=Vec::new();
                 for cab in cabs{
@@ -135,7 +141,7 @@ impl SoundIndex{
     }
     pub fn read(&self,category:Category,name:&str,event:&str)->Result<Vec<u8>,String>{
         let loc=self.presets.get(&(category,name.to_owned())).and_then(|p|p.get(event)).ok_or("Unknown local sound sample")?;
-        let mut store=AssetStore::new();store.add_bundle(&loc.pack)?;
+        let mut store=AssetStore::new();store.registry=self.registry.clone();store.add_bundle(&loc.pack)?;
         let cabs=store.bundle_cabs(&loc.pack)?;
         let id=store.find_container(&cabs,&loc.source)?;
         store.sound_payload(id)

@@ -58,9 +58,9 @@ fn run()->Result<(),String>{
         return Ok(());
     }
     if args.first().is_some_and(|a|a=="--list-sounds"){
-        if args.len()!=2{return Err("Usage: --list-sounds <local Packs directory>".into());}
+        if args.len()!=2&&!(args.len()==4&&args[2]=="--tpk"){return Err("Usage: --list-sounds <local Packs directory> [--tpk path]".into());}
         use respect2mania_unity_probe::sounds::{SoundIndex,Category};
-        let index=SoundIndex::scan(Path::new(&args[1]))?;
+        let index=SoundIndex::scan_with_tpk(Path::new(&args[1]),args.get(3).map(Path::new))?;
         for category in [Category::Fever,Category::Clear]{
             println!("{category:?}");
             for name in index.names(category){println!("  {name}: {}",index.events(category,name)?.join(", "));}
@@ -95,7 +95,7 @@ fn run()->Result<(),String>{
         let mut gear=None;let mut decorations=false;let mut animate_sides=false;
         let mut decoration_choices=std::array::from_fn(|_|respect2mania_unity_probe::selection::DecorationChoice::Follow);
         let mut native_health=true;
-        let mut fever_sound=None;let mut clear_sound=None;let mut no_lights=false;let mut judgement=None;let mut coolbomb=None;let mut combo=None;let mut no_explosions=false;
+        let mut fever_sound=None;let mut clear_sound=None;let mut tpk_path=None;let mut no_lights=false;let mut judgement=None;let mut coolbomb=None;let mut combo=None;let mut no_explosions=false;
         while index<args.len(){
             let arg=args[index].to_str().ok_or("Flag must be UTF-8")?;
             match arg {
@@ -120,7 +120,7 @@ fn run()->Result<(),String>{
                     match arg{"--gear"=>gear=Some(value),"--judgement"=>judgement=Some(value),"--coolbomb"=>coolbomb=Some(value),_=>combo=Some(value)}
                 },
                 "--djmax-8k-lr"=>lr=true,
-                "--tpk"=>{index+=1;store.load_tpk(Path::new(args.get(index).ok_or("Missing TPK path")?))?;},
+                "--tpk"=>{index+=1;let path=Path::new(args.get(index).ok_or("Missing TPK path")?);store.load_tpk(path)?;tpk_path=Some(path.to_owned());},
                 "--modes"=>{index+=1;let value=args.get(index).and_then(|s|s.to_str()).ok_or("Missing mode list")?;
                     modes=value.split(',').map(|v|v.parse::<usize>().map_err(|_|"Invalid key mode")).collect::<Result<Vec<_>,_>>()?;},
                 "--note-scale"=>{index+=1;design.scale=args.get(index).and_then(|s|s.to_str()).and_then(|s|s.parse().ok()).ok_or("Invalid note scale")?;},
@@ -145,7 +145,7 @@ fn run()->Result<(),String>{
         for warning in selection.apply(&mut store,&install.aa,&catalog,&mut skin)?{eprintln!("{warning}");}
         if fever_sound.is_some()||clear_sound.is_some(){
             use respect2mania_unity_probe::sounds::{SoundIndex,packs_for};
-            let index=SoundIndex::scan(&packs_for(&install.aa)?)?;
+            let index=SoundIndex::scan_with_tpk(&packs_for(&install.aa)?,tpk_path.as_deref())?;
             index.add_to_skin(&mut skin,fever_sound.as_deref(),clear_sound.as_deref())?;
         }
         let title=respect2mania::layout::automatic_skin_name(gear.as_deref(),Some(name),judgement.as_deref(),combo.as_deref());

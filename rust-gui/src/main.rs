@@ -5,7 +5,7 @@ use respect2mania::{
     original_notes::{prepare_original_notes, SourceLanes},
     osk::{custom_skin, original_note_skin, write_skin}, practice::{self, PracticeState}, steam,
 };
-use respect2mania_unity_probe::{AssetStore,selection::{Components,DecorationChoice}};
+use respect2mania_unity_probe::{AssetStore,selection::{Components,DecorationChoice},sounds::{self,SoundIndex,Category as SoundCategory}};
 use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant}};
 
 type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
@@ -30,6 +30,10 @@ struct Workbench {
     aa: Option<PathBuf>,
     original: Option<OriginalNotes>,
     components: Components,
+    sound_index: Option<Arc<SoundIndex>>,
+    sound_loading: Option<mpsc::Receiver<Result<SoundIndex,String>>>,
+    fever_sound: Option<String>,
+    clear_sound: Option<String>,
     original_loading: Option<mpsc::Receiver<OriginalResult>>,
     export_loading: Option<mpsc::Receiver<Result<(PathBuf,Vec<String>),String>>>,
     tpk: String,
@@ -82,7 +86,7 @@ impl Workbench {
         let smoke_original=fixture.is_some();
         let original=fixture.map(|path|original_from_fixture(&path).unwrap_or_else(|error|{eprintln!("Original fixture failed: {error}");std::process::exit(1);}));
         Self {
-            game: String::new(), catalog: None, aa:None, original, components:Components::default(), original_loading:None, export_loading:None,
+            game: String::new(), catalog: None, aa:None, original, components:Components::default(), sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,original_loading:None, export_loading:None,
             tpk:String::new(),load_lr:false,loading: None, search: String::new(),
             category: "note", selected_asset: None, design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
@@ -122,6 +126,7 @@ impl Workbench {
                 self.selected_asset = None;
                 self.aa=Some(aa);
                 self.components=Components::default();
+                self.sound_index=None;self.sound_loading=None;self.fever_sound=None;self.clear_sound=None;
                 self.use_custom();
                 self.status = "Catalog loaded. Select an original note and load its artwork.".into();
                 self.loading = None;
@@ -129,6 +134,33 @@ impl Workbench {
             Ok(Err(error)) => { self.status = error; self.loading = None; }
             Err(mpsc::TryRecvError::Disconnected) => { self.status = "Catalog worker stopped.".into(); self.loading = None; }
             Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
+        }
+    }
+    fn start_sound_scan(&mut self){
+        if self.sound_loading.is_some()||self.loading.is_some(){return;}
+        let Some(aa)=self.aa.clone()else{self.status="Load the local game catalog first.".into();return;};
+        let tpk=self.tpk.trim().to_owned();
+        let (send,recv)=mpsc::channel();self.sound_loading=Some(recv);
+        self.status="Scanning local sound packs…".into();
+        std::thread::spawn(move||{
+            let result=(||{
+                let packs=sounds::packs_for(&aa)?;
+                SoundIndex::scan_with_tpk(&packs,(!tpk.is_empty()).then(||Path::new(&tpk)))
+            })();
+            let _=send.send(result);
+        });
+    }
+    fn poll_sound_scan(&mut self,ctx:&egui::Context){
+        let Some(recv)=&self.sound_loading else{return};
+        match recv.try_recv(){
+            Ok(Ok(index))=>{
+                self.status=format!("Sound presets: {} Fever, {} Clear; {} unreadable/nonmatching packs skipped",
+                    index.names(SoundCategory::Fever).len(),index.names(SoundCategory::Clear).len(),index.skipped_packs);
+                self.sound_index=Some(Arc::new(index));self.fever_sound=None;self.clear_sound=None;self.sound_loading=None;
+            }
+            Ok(Err(error))=>{self.status=format!("Sound scan failed: {error}");self.sound_loading=None;}
+            Err(mpsc::TryRecvError::Disconnected)=>{self.status="Sound scan stopped".into();self.sound_loading=None;}
+            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(100)),
         }
     }
     fn stop_practice(&mut self){
@@ -258,6 +290,7 @@ impl Workbench {
         components.djmax_8k_lr=original.as_ref().map(|o|o.lr).unwrap_or(self.load_lr);
         let aa=self.aa.clone();
         let catalog=self.catalog.clone();let tpk=self.tpk.trim().to_owned();
+        let sound_index=self.sound_index.clone();let fever_sound=self.fever_sound.clone();let clear_sound=self.clear_sound.clone();
         let (keys,upscroll,name)=(self.keys,self.upscroll,self.name.clone());
         let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status="Exporting…".into();
         std::thread::spawn(move||{
@@ -280,6 +313,10 @@ impl Workbench {
                 }else{
                     if !components.hit_explosions{respect2mania::skin_effects::disable_hit_explosions(&mut skin);}
                     if !components.stage_lights{respect2mania::gear::disable_stage_lights(&mut skin);}
+                }
+                if fever_sound.is_some()||clear_sound.is_some(){
+                    let index=sound_index.as_ref().ok_or("Scan local sound packs before export")?;
+                    index.add_to_skin(&mut skin,fever_sound.as_deref(),clear_sound.as_deref())?;
                 }
                 write_skin(&skin,&path,&name,"Respect2Mania").map(|path|(path,warnings)).map_err(|e|e.to_string())
             })();
@@ -412,6 +449,22 @@ impl Workbench {
             ui.checkbox(&mut self.components.native_health,"Use authored health HUD (lazer)");
             ui.small("Native health needs matching Gear decoration sources; otherwise uses compact health.");
         });
+        ui.separator();
+        ui.label("Original Fever / Clear sound presets");
+        if ui.add_enabled(self.aa.is_some()&&self.loading.is_none()&&self.sound_loading.is_none(),egui::Button::new("Scan local sound packs")).clicked(){
+            self.start_sound_scan();
+        }
+        if self.sound_loading.is_some(){ui.spinner();}
+        if let Some(index)=&self.sound_index{
+            for (category,label,choice) in [(SoundCategory::Fever,"Fever",&mut self.fever_sound),(SoundCategory::Clear,"Clear",&mut self.clear_sound)]{
+                egui::ComboBox::from_id_salt(("sounds",label)).selected_text(format!("{label}: {}",choice.as_deref().unwrap_or("None"))).show_ui(ui,|ui|{
+                    ui.selectable_value(choice,None,"None");
+                    for name in index.names(category){ui.selectable_value(choice,Some(name.to_owned()),name);}
+                });
+                if let Some(name)=choice.as_deref(){if let Ok(events)=index.events(category,name){ui.small(events.join(", "));}}
+            }
+        }
+        ui.small("Export keeps original Ogg bytes. Original sound audition is not yet implemented.");
         ui.small("Additional components are extracted during export; not drawn in this preview yet.");
         ui.separator();
         ui.label("Export modes");
@@ -573,7 +626,7 @@ fn label_key(label:&str)->Option<Key>{
 }
 impl eframe::App for Workbench{
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
-        self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);
+        self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);self.poll_sound_scan(ctx);
         egui::TopBottomPanel::top("header").show(ctx,|ui|{
             ui.heading("Respect2Mania | Rust dev");
             ui.small("Native development workbench — notes, base Gear, judgement, Coolbomb and combo export; full game conversion pending.");
