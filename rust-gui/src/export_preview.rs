@@ -4,6 +4,7 @@ use respect2mania::{
     gear::{HealthHud, LEGACY_SCALE, STABLE_HEALTH_SCALE},
     note_design::NoteDesign,
     osk::{custom_skin, Skin},
+    practice::PracticeState,
 };
 use respect2mania_unity_probe::{selection::Components, AssetStore};
 use std::{
@@ -28,6 +29,8 @@ pub struct PreviewRequest {
 pub struct PreviewImages {
     row: BTreeMap<String, String>,
     images: BTreeMap<String, (ColorImage, u32)>,
+    lighting: [Vec<String>; 2],
+    combo_overlap: Option<i32>,
     health: Option<HealthHud>,
     stable_health: bool,
 }
@@ -207,6 +210,23 @@ impl PreviewImages {
             "StageHint",
             "StageLight",
         ];
+        let lighting = ["LightingN", "LightingL"].map(|field| {
+            let Some(prefix) = row.get(field) else {
+                return Vec::new();
+            };
+            let frames: Vec<_> = (0..)
+                .map(|index| format!("{prefix}-{index}"))
+                .take_while(|name| {
+                    skin.images.contains_key(&format!("{name}.png"))
+                        || skin.images.contains_key(&format!("{name}@2x.png"))
+                })
+                .collect();
+            if frames.is_empty() {
+                vec![prefix.clone()]
+            } else {
+                frames
+            }
+        });
         let names = row
             .iter()
             .filter(|(field, _)| {
@@ -218,6 +238,12 @@ impl PreviewImages {
                 respect2mania::practice::RESULT_ASSETS
                     .into_iter()
                     .map(|name| format!("mania-hit{name}")),
+            )
+            .chain(lighting.iter().flatten().cloned())
+            .chain(
+                skin.combo_overlap
+                    .into_iter()
+                    .flat_map(|_| (0..=9).map(|digit| format!("combo-{digit}"))),
             );
         for name in names {
             if images.contains_key(&name) {
@@ -236,6 +262,8 @@ impl PreviewImages {
         Ok(PreviewImages {
             row,
             images,
+            lighting,
+            combo_overlap: skin.combo_overlap,
             health: skin.health_hud,
             stable_health,
         })
@@ -245,6 +273,8 @@ impl PreviewImages {
 pub struct ExportPreview {
     row: BTreeMap<String, String>,
     textures: BTreeMap<String, (TextureHandle, u32)>,
+    lighting: [Vec<String>; 2],
+    combo_overlap: Option<i32>,
     health: Option<HealthHud>,
     stable_health: bool,
 }
@@ -262,6 +292,8 @@ impl PreviewImages {
         ExportPreview {
             row: self.row,
             textures,
+            lighting: self.lighting,
+            combo_overlap: self.combo_overlap,
             health: self.health,
             stable_health: self.stable_health,
         }
@@ -274,6 +306,18 @@ pub fn paint(painter: &Painter, texture: &TextureHandle, rect: Rect, flip: bool,
         max: pos2(1.0, if flip { 0.0 } else { 1.0 }),
     };
     painter.image(texture.id(), rect, uv, tint);
+}
+
+fn additive_tint(colour: Color32, opacity: f64) -> Color32 {
+    let channel = |value| (f64::from(value) * opacity.clamp(0.0, 1.0)).round() as u8;
+    // egui uses premultiplied alpha. Zero alpha preserves the destination
+    // while the texture and vertex RGB contribute the glow.
+    Color32::from_rgba_premultiplied(
+        channel(colour.r()),
+        channel(colour.g()),
+        channel(colour.b()),
+        0,
+    )
 }
 
 impl ExportPreview {
@@ -416,6 +460,113 @@ impl ExportPreview {
                 rect,
                 false,
                 Color32::WHITE.gamma_multiply(alpha),
+            );
+        }
+    }
+
+    pub fn paint_practice_effects(
+        &self,
+        painter: &Painter,
+        lanes: &[Rect],
+        hit: f32,
+        state: &PracticeState,
+    ) {
+        // Legacy osu!mania uses consecutive frames, a 30-unit reference column,
+        // 80 ms fade-in and 120 ms fade-out for both kinds of lighting.
+        let draw = |kind: usize, lane: usize, age: f64, alpha: f64| {
+            let names = &self.lighting[kind];
+            if names.is_empty() || alpha <= 0.0 {
+                return;
+            }
+            let frame_ms = (1000.0_f64 / 60.0).max(170.0 / names.len() as f64);
+            let index = (age / frame_ms) as usize;
+            let index = if kind == 0 {
+                index.min(names.len() - 1)
+            } else {
+                index % names.len()
+            };
+            if let Some((texture, density)) = self.textures.get(&names[index]) {
+                let lane_rect = lanes[lane];
+                let size = texture.size_vec2()
+                    * (lane_rect.width() / (30.0 * LEGACY_SCALE as f32 * *density as f32));
+                let center = pos2(lane_rect.center().x, hit);
+                paint(
+                    painter,
+                    texture,
+                    Rect::from_center_size(center, size),
+                    false,
+                    additive_tint(Color32::WHITE, alpha),
+                );
+            }
+        };
+        for (&lane, &when) in &state.explosions {
+            let age = state.time - when;
+            draw(0, lane, age, (age / 80.0).min((200.0 - age) / 120.0));
+        }
+        for (&lane, &(when, released)) in &state.hold_lights {
+            let age = state.time - when;
+            let alpha = released.map_or((age / 80.0).min(1.0), |end| {
+                ((end - when) / 80.0).min(1.0) * (1.0 - (state.time - end) / 120.0)
+            });
+            draw(1, lane, age, alpha);
+        }
+    }
+
+    pub fn paint_combo(
+        &self,
+        painter: &Painter,
+        center: egui::Pos2,
+        scale: f32,
+        state: &PracticeState,
+    ) {
+        let Some(overlap) = self.combo_overlap else {
+            return;
+        };
+        let draw = |count: usize, stretch: egui::Vec2, tint: Color32| {
+            if count == 0 {
+                return;
+            }
+            let digits: Vec<_> = count
+                .to_string()
+                .chars()
+                .filter_map(|digit| self.textures.get(&format!("combo-{digit}")))
+                .collect();
+            let overlap = overlap as f32;
+            let width: f32 = digits
+                .iter()
+                .map(|(texture, density)| texture.size_vec2().x / *density as f32)
+                .sum();
+            let width = width - overlap * digits.len().saturating_sub(1) as f32;
+            let scale = stretch * (scale / LEGACY_SCALE as f32);
+            let mut x = center.x - width * scale.x / 2.0;
+            for (texture, density) in digits {
+                let size = texture.size_vec2() * scale / *density as f32;
+                let rect = Rect::from_min_size(pos2(x, center.y - size.y / 2.0), size);
+                paint(painter, texture, rect, false, tint);
+                x += size.x - overlap * scale.x;
+            }
+        };
+        let age = (state.time - state.combo_at).max(0.0);
+        let pulse = 1.0 - (age / 300.0).min(1.0);
+        if state.combo > 0 {
+            draw(
+                state.combo,
+                vec2(1.0, 1.0 + 0.4 * (pulse * pulse) as f32),
+                Color32::WHITE,
+            );
+        } else if state.combo_before_break > 0 {
+            let pop = (age / 200.0).min(1.0);
+            draw(
+                state.combo_before_break,
+                egui::Vec2::splat(1.0 + 3.0 * pop as f32),
+                additive_tint(Color32::RED, 0.8 * (1.0 - pop)),
+            );
+            draw(
+                state
+                    .combo_before_break
+                    .saturating_sub((age / 20.0) as usize),
+                egui::Vec2::splat(1.0),
+                Color32::WHITE.gamma_multiply(0.5 + 0.5 * pulse as f32),
             );
         }
     }

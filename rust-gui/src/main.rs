@@ -415,8 +415,6 @@ impl Workbench {
         let desired = self.aa.as_ref().and_then(|path| {
             let mut components = self.components.clone();
             components.djmax_8k_lr = self.original.as_ref().map_or(self.load_lr, |note| note.lr);
-            components.coolbomb = None;
-            components.combo = None;
             components.needs_assets().then(|| PreviewRequest {
                 aa: path.clone(), schema: self.tpk.trim().to_owned(), components,
                 keys: self.keys, upscroll: self.upscroll,
@@ -838,10 +836,15 @@ impl Workbench {
             stage.paint_health(&painter, field, scale, health);
         }
         if let Some((_, state)) = &self.practice {
-            if let (Some(stage), Some(last)) = (scene, state.last_hit) {
-                let alpha = (1.0 - (state.time - last.time) / 220.0).clamp(0.0, 1.0) as f32;
-                let center = pos2(field.center().x, map_y(stage.value("ScorePosition", 300.0)));
-                stage.paint_judgement(&painter, practice::RESULT_ASSETS[last.result], center, scale, alpha);
+            if let Some(stage) = scene {
+                stage.paint_practice_effects(&painter, &lanes, hit, state);
+                let combo = pos2(field.center().x, map_y(stage.value("ComboPosition", 140.0)));
+                stage.paint_combo(&painter, combo, scale, state);
+                if let Some(last) = state.last_hit {
+                    let alpha = (1.0 - (state.time - last.time) / 220.0).clamp(0.0, 1.0) as f32;
+                    let center = pos2(field.center().x, map_y(stage.value("ScorePosition", 300.0)));
+                    stage.paint_judgement(&painter, practice::RESULT_ASSETS[last.result], center, scale, alpha);
+                }
             }
             painter.text(pos2(rect.left()+10.0,rect.top()+10.0),egui::Align2::LEFT_TOP,
                 format!("Combo {} | HP {:.0}% | {}",state.combo,state.health*100.0,state.last_hit.map_or("-",|h|practice::RESULT_ASSETS[h.result])),

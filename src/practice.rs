@@ -127,11 +127,18 @@ impl PracticeState{
             last_hit:None,combo:0,combo_at:0.0,combo_before_break:0,health:1.0}
     }
     fn judge(&mut self,lane:usize,result:usize,when:f64,offset:Option<f64>,hold:bool)->bool{
-        self.last_hit=Some(PracticeHit{lane,time:when,offset,result});self.combo_at=when;
-        if result==MISS{if self.combo>0{self.combo_before_break=self.combo;}self.combo=0;}
-        else{self.combo+=1;self.combo_before_break=0;self.explosions.insert(lane,when);}
+        self.last_hit=Some(PracticeHit{lane,time:when,offset,result});
+        if result==MISS{self.break_combo(when);}
+        else{self.combo+=1;self.combo_at=when;self.combo_before_break=0;self.explosions.insert(lane,when);}
         let change=[0.003,0.0025,0.002,0.0,-0.0096,if hold{-0.0225}else{-0.045}];
         self.health=(self.health+change[result]).clamp(0.0,1.0);result!=MISS
+    }
+    fn break_combo(&mut self, when: f64) {
+        if self.combo > 0 {
+            self.combo_before_break = self.combo;
+            self.combo = 0;
+            self.combo_at = when;
+        }
     }
     pub fn advance(&mut self,time:f64){
         if !time.is_finite(){return;}self.time=self.time.max(time);
@@ -189,7 +196,8 @@ impl PracticeState{
             let offset=self.time-f64::from(state.note.end.expect("holding note has tail"));
             let Some(mut result)=hit_result(offset/RELEASE_LENIENCE)else{
                 if state.missed_at.is_none(){
-                    state.missed_at=Some(self.time);self.combo_before_break=self.combo;self.combo=0;self.combo_at=self.time;
+                    state.missed_at=Some(self.time);
+                    self.break_combo(self.time);
                 }
                 return false;
             };

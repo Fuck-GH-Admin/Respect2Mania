@@ -1,6 +1,6 @@
 # Rust 重构进度
 
-> 当前状态（R20）：原生程序已打通合成 Unity Prefab → 原版音符/静态判定/Coolbomb/连击字体 → OSK；原生 GUI 已支持原版/自定义音符、组件混搭导出与最小化音频播放。R18 集成 GUI 正常构建体积 Windows 6,225,408 B / Linux 8,470,736 B。最新 R20 CI 状态见文末实测回执。尚无实际 DJMAX 安装资源或 osu! 客户端验收，未完成 Gear/饰件、完整原版预览、真实媒体、紧密 Sprite mesh、完整 TPK 及发行封装；不宣称完整重写完成或正式包 <=10 MB。
+> 当前开发版已用本机 DJMAX 安装验证原版音符、Gear、动态饰件、判定、Coolbomb、连击字形和音效导出。Linux 工作台支持 OSK 试玩以及独立播放实际 BGA 和失败视频。完整原版场景、osu!stable 和 osu!lazer 实际打歌回归、Windows 验收和两平台 ≤10 MB 独立发行包仍待完成。最新实测见 [本机验收记录](rust-local-verification.md)。
 
 基准：Python v0.1.11；dev 创建于 main 的 6e8f6389。现有 Python 发行方式保留作参照，本分支的 Rust 构建尚不是正式发行版。
 

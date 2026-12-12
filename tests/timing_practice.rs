@@ -75,3 +75,21 @@ fn input_chords_hold_release_and_regrab(){
     let hold=state.notes.iter().find(|n|n.note.end.is_some()).unwrap();assert!(!hold.pinned());assert_eq!(hold.missed_at,Some(4300.0));
     state.press(2,4500.0);assert!(state.release(2,5750.0));assert_eq!(state.last_hit.unwrap().result,MISS-1);
 }
+
+#[test]
+fn successive_misses_do_not_restart_the_combo_break_animation() {
+    let mut state = PracticeState::new(practice_chart(4).unwrap());
+    assert!(state.press(0, 2000.0));
+    state.release(0, 2020.0);
+    state.advance(2700.0);
+    assert_eq!(state.combo, 0);
+    assert_eq!(state.combo_before_break, 1);
+    let first_break = state.combo_at;
+    state.advance(3600.0);
+    assert!(state.last_hit.unwrap().time > first_break);
+    assert_eq!(state.combo_at, first_break);
+    assert!(state.press(2, 4000.0));
+    assert_eq!(state.combo, 1);
+    assert_eq!(state.combo_at, 4000.0);
+    assert_eq!(state.combo_before_break, 0);
+}
