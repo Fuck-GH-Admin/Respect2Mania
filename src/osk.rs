@@ -14,7 +14,7 @@ fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidIn
 fn zip_error(error: zip::result::ZipError) -> io::Error { io::Error::other(error) }
 fn one_line(s:&str)->String { s.lines().collect::<Vec<_>>().join(" ").trim().replace("//","/") }
 fn pair(row:&mut Vec<(String,String)>,k:&str,v:impl ToString) {row.push((k.to_owned(),v.to_string()));}
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Skin {
     pub rows: Vec<(usize,Vec<(String,String)>)>,
     pub images: BTreeMap<String,Arc<RgbaImage>>,

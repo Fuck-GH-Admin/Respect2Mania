@@ -3,10 +3,18 @@ use respect2mania::{
     catalog::Catalog,
     gear::{HealthHud, LEGACY_SCALE, STABLE_HEALTH_SCALE},
     note_design::NoteDesign,
-    osk::custom_skin,
+    osk::{custom_skin, Skin},
 };
 use respect2mania_unity_probe::{selection::Components, AssetStore};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PreviewRequest {
@@ -24,16 +32,172 @@ pub struct PreviewImages {
     stable_health: bool,
 }
 
-impl PreviewRequest {
-    pub fn load(&self, catalog: &Catalog) -> Result<PreviewImages, String> {
-        let mut store = AssetStore::new();
-        if !self.schema.is_empty() {
-            store.load_tpk(self.schema.as_ref())?;
+enum PreviewUpdate {
+    Snapshot(PreviewImages),
+    Ready(PreviewImages, bool),
+    Frame(Option<ColorImage>),
+    Failed(String),
+}
+
+pub struct StagePreview {
+    pub request: PreviewRequest,
+    cancelled: Arc<AtomicBool>,
+    updates: mpsc::Receiver<PreviewUpdate>,
+    clock: mpsc::SyncSender<f64>,
+    scene: Option<ExportPreview>,
+    loading: bool,
+    waiting: bool,
+    started: Option<Instant>,
+    next_frame: Instant,
+}
+
+impl Drop for StagePreview {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl StagePreview {
+    pub fn start(request: PreviewRequest, catalog: Catalog, ctx: Context) -> Self {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (send, updates) = mpsc::channel();
+        let (clock, times) = mpsc::sync_channel(1);
+        let stop = cancelled.clone();
+        let work = request.clone();
+        std::thread::spawn(move || {
+            let publish = |message| {
+                let sent = send.send(message).is_ok();
+                if sent {
+                    ctx.request_repaint();
+                }
+                sent
+            };
+            let result = (|| -> Result<(), String> {
+                let mut store = AssetStore::new();
+                if !work.schema.is_empty() {
+                    store.load_tpk(work.schema.as_ref())?;
+                }
+                let skin = custom_skin(&[work.keys], &NoteDesign::default(), work.upscroll)
+                    .map_err(|error| error.to_string())?;
+                let source = work
+                    .components
+                    .prepare_preview(&mut store, &work.aa, &catalog, skin)?;
+                drop(store);
+                if source.has_decoration() {
+                    let (still, _) = source.render(true, &stop)?;
+                    let snapshot = PreviewImages::new(still, !work.components.native_health)?;
+                    if !publish(PreviewUpdate::Snapshot(snapshot)) {
+                        return Ok(());
+                    }
+                }
+                let (skin, mut foreground) = source.render(false, &stop)?;
+                drop(source);
+                let images = PreviewImages::new(skin, !work.components.native_health)?;
+                if publish(PreviewUpdate::Ready(images, foreground.is_some())) {
+                    if let Some(foreground) = &mut foreground {
+                        while let Ok(time) = times.recv() {
+                            let frame = foreground
+                                .frame_at(time)
+                                .map_err(|error| error.to_string())?
+                                .map(|pixels| {
+                                    ColorImage::from_rgba_unmultiplied(
+                                        [pixels.width() as usize, pixels.height() as usize],
+                                        pixels.as_raw(),
+                                    )
+                                });
+                            if !publish(PreviewUpdate::Frame(frame)) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                if !stop.load(Ordering::Relaxed) {
+                    publish(PreviewUpdate::Failed(error));
+                }
+            }
+        });
+        Self {
+            request,
+            cancelled,
+            updates,
+            clock,
+            scene: None,
+            loading: true,
+            waiting: false,
+            started: None,
+            next_frame: Instant::now(),
         }
-        let mut skin = custom_skin(&[self.keys], &NoteDesign::default(), self.upscroll)
-            .map_err(|error| error.to_string())?;
-        self.components
-            .apply_for_preview(&mut store, &self.aa, catalog, &mut skin)?;
+    }
+
+    pub fn scene(&self) -> Option<&ExportPreview> {
+        self.scene.as_ref()
+    }
+    pub fn loading(&self) -> bool {
+        self.loading
+    }
+
+    pub fn update(&mut self, ctx: &Context, practice_ms: Option<f64>) -> Result<(), String> {
+        loop {
+            let update = match self.updates.try_recv() {
+                Ok(update) => update,
+                Err(mpsc::TryRecvError::Disconnected) if self.loading || self.started.is_some() => {
+                    self.loading = false;
+                    self.started = None;
+                    return Err("Stage preview worker stopped".into());
+                }
+                Err(_) => break,
+            };
+            match update {
+                PreviewUpdate::Snapshot(images) => self.scene = Some(images.upload(ctx)),
+                PreviewUpdate::Ready(images, animated) => {
+                    self.scene = Some(images.upload(ctx));
+                    self.loading = false;
+                    self.started = animated.then(Instant::now);
+                }
+                PreviewUpdate::Frame(frame) => {
+                    self.waiting = false;
+                    if let Some(frame) = frame {
+                        if let Some(scene) = &mut self.scene {
+                            scene.set_foreground(frame);
+                        }
+                    }
+                }
+                PreviewUpdate::Failed(error) => {
+                    self.loading = false;
+                    self.started = None;
+                    return Err(error);
+                }
+            }
+        }
+        let Some(started) = self.started else {
+            return Ok(());
+        };
+        if self.waiting || ctx.input(|input| input.viewport().minimized == Some(true)) {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if now < self.next_frame {
+            ctx.request_repaint_after(self.next_frame - now);
+        } else {
+            let time = practice_ms.unwrap_or_else(|| started.elapsed().as_secs_f64() * 1000.0);
+            if self.clock.try_send(time).is_err() {
+                self.started = None;
+                return Err("Stage preview worker stopped".into());
+            }
+            self.waiting = true;
+            // Authored decoration samples are baked at up to 20 Hz. Poll a little faster
+            // so the stage stays in step with the same clock as the notes during practice.
+            self.next_frame = now + Duration::from_millis(33);
+        }
+        Ok(())
+    }
+}
+
+impl PreviewImages {
+    fn new(mut skin: Skin, stable_health: bool) -> Result<Self, String> {
         let row: BTreeMap<_, _> = skin.rows.remove(0).1.into_iter().collect();
         let mut images = BTreeMap::new();
         let stage_names = [
@@ -73,7 +237,7 @@ impl PreviewRequest {
             row,
             images,
             health: skin.health_hud,
-            stable_health: !self.components.native_health,
+            stable_health,
         })
     }
 }
@@ -113,6 +277,14 @@ pub fn paint(painter: &Painter, texture: &TextureHandle, rect: Rect, flip: bool,
 }
 
 impl ExportPreview {
+    fn set_foreground(&mut self, image: ColorImage) {
+        if let Some(name) = self.row.get("StageBottom") {
+            if let Some((texture, _)) = self.textures.get_mut(name) {
+                texture.set(image, egui::TextureOptions::LINEAR);
+            }
+        }
+    }
+
     fn texture(&self, field: &str) -> Option<(&TextureHandle, f32)> {
         let (texture, density) = self.textures.get(self.row.get(field)?)?;
         Some((texture, *density as f32))

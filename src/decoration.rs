@@ -1,7 +1,7 @@
 //! Idle stage decoration timing and packed artwork. No runtime scene/3D library.
 use crate::{gear::{HIT_Y,LEGACY_SCALE},legacy_animation::{Pose, Scene, Style},scene_render::{self,Bounds,Draw,Layer,Mask,Slice,Viewport}};
 use image::{RgbaImage,ImageEncoder,codecs::png::PngEncoder,imageops::{self,FilterType}};
-use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
+use std::{collections::{BTreeMap,HashMap},io,sync::{Arc, atomic::{AtomicBool, Ordering}}};
 const LEGACY_FPS:f64=60.0;
 const MEASURE_SECONDS:f64=2.0;
 const MAX_SAMPLES:usize=180;
@@ -207,6 +207,7 @@ pub struct MotionBindings<'a> {
     /// The node index and whether the SpriteRenderer reads its serialized size.
     pub layers: &'a [(usize, bool)],
     pub masks: &'a [usize],
+    pub cancelled: Option<&'a AtomicBool>,
 }
 
 pub fn bake_slot_with_motion(
@@ -254,6 +255,14 @@ fn bake_slot_frames(
 ) -> io::Result<Option<BakedSlot>> {
     if layers.len()!=modes.len()||masks.len()>1000{return Err(invalid("Invalid decoration mask binding count"));}
     if layers.is_empty(){return Ok(None);}
+    let cancellation = motion.and_then(|motion| motion.cancelled);
+    let check_cancelled = || {
+        if cancellation.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "Decoration preview cancelled"));
+        }
+        Ok(())
+    };
+    check_cancelled()?;
     let mut bounds=None::<Bounds>;let mut periods=Vec::new();
     for layer in layers{
         layer.validate()?;
@@ -292,6 +301,7 @@ fn bake_slot_frames(
     };
     if motion.is_some() {
         for frame in 0..count {
+            check_cancelled()?;
             let poses = poses_at(frame)?;
             for (index, layer) in layers.iter().enumerate() {
                 if let Some(layer) = layer_at(index, layer.sampled(frame, count, period), poses.as_deref()) {
@@ -321,6 +331,7 @@ fn bake_slot_frames(
     let mut previous = None::<(Vec<(usize, u8)>, Vec<Pose>, Arc<PackedFrame>)>;
     let mut stored=0usize;let mut frames=Vec::new();
     for index in 0..count{
+        check_cancelled()?;
         let states=layers.iter().map(|l|l.sampled(index,count,period)).collect::<Vec<_>>();
         let packed=if let Some(frame)=cached.get(&states){frame.clone()}else{
             let poses = poses_at(index)?;
@@ -390,6 +401,7 @@ fn bake_slot_frames(
         let mut transformed=HashMap::<*const PackedFrame,Arc<PackedFrame>>::new();
         let mut stored=0usize;
         for frame in &mut frames{
+            check_cancelled()?;
             let key=Arc::as_ptr(frame);
             if let Some(new)=transformed.get(&key){*frame=new.clone();continue;}
             let image=frame.decode()?;

@@ -2,7 +2,7 @@
 mod export_preview;
 
 use eframe::egui::{self, Color32, ColorImage, FontId, Key, Rect, TextureHandle, Vec2, pos2, vec2};
-use export_preview::{ExportPreview, PreviewImages, PreviewRequest};
+use export_preview::{PreviewRequest, StagePreview};
 use respect2mania::{
     catalog::{self, Catalog}, layout::column_widths, note_design::{self, NoteDesign, Shape, TrackDesign},
     original_notes::{prepare_original_notes, SourceLanes},
@@ -15,7 +15,6 @@ type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
 #[derive(Clone)]
 struct OriginalNotes { name: String, source: SourceLanes, lr: bool }
 type OriginalResult = Result<OriginalNotes,String>;
-type StageLoader = (PreviewRequest, mpsc::Receiver<Result<PreviewImages, String>>);
 fn original_from_fixture(path:&Path)->OriginalResult{
     let mut store=AssetStore::new();
     store.add_bundle(path)?;
@@ -60,9 +59,7 @@ struct Workbench {
     status: String,
     preview_key: Option<(usize, NoteDesign)>,
     textures: Vec<LaneTextures>,
-    stage_attempt: Option<PreviewRequest>,
-    stage_loader: Option<StageLoader>,
-    stage: Option<(PreviewRequest, ExportPreview)>,
+    stage: Option<StagePreview>,
     speed: f64,
     practice: Option<(Instant, PracticeState)>,
     sound_enabled: bool,
@@ -106,7 +103,7 @@ impl Workbench {
             custom_name: false,
             status: "Rust development build — original and custom note export; other components pending.".into(),
             preview_key: None, textures: Vec::new(), speed: practice::DEFAULT_SPEED,
-            stage_attempt: None, stage_loader: None, stage: None,
+            stage: None,
             practice: None, sound_enabled:cfg!(feature="audio"), #[cfg(feature="audio")] audio:None,
             smoke, smoke_original, #[cfg(feature="audio-null-probe")] smoke_audio:None, smoke_frames: 0,
         }
@@ -329,51 +326,27 @@ impl Workbench {
     }
 
     fn update_stage(&mut self, ctx: &egui::Context) {
-        let desired = self.aa.as_ref().filter(|_| self.components.needs_assets()).map(|path| {
+        let desired = self.aa.as_ref().and_then(|path| {
             let mut components = self.components.clone();
             components.djmax_8k_lr = self.original.as_ref().map_or(self.load_lr, |note| note.lr);
-            // Show the first frame using the export layout. Avoid baking the optional long side loops for a still preview.
-            components.animate_sides = false;
             components.coolbomb = None;
             components.combo = None;
-            PreviewRequest { aa: path.clone(), schema: self.tpk.trim().to_owned(), components, keys: self.keys, upscroll: self.upscroll }
+            components.needs_assets().then(|| PreviewRequest {
+                aa: path.clone(), schema: self.tpk.trim().to_owned(), components,
+                keys: self.keys, upscroll: self.upscroll,
+            })
         });
-        if let Some((loading, receiver)) = &self.stage_loader {
-            match receiver.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(40));
-                    return;
-                }
-                completed => {
-                    if Some(loading) == desired.as_ref() {
-                        match completed {
-                            Ok(Ok(images)) => self.stage = Some((loading.clone(), images.upload(ctx))),
-                            Ok(Err(error)) => {
-                                self.stage = None;
-                                self.status = format!("Stage preview: {error}");
-                            }
-                            Err(_) => {
-                                self.stage = None;
-                                self.status = "Stage preview worker exited.".into();
-                            }
-                        }
-                    }
-                    self.stage_loader = None;
-                }
+        if self.stage.as_ref().map(|stage| &stage.request) != desired.as_ref() {
+            self.stop_practice();
+            self.stage = None;
+            if let (Some(catalog), Some(request)) = (&self.catalog, desired) {
+                self.stage = Some(StagePreview::start(request, catalog.clone(), ctx.clone()));
             }
         }
-        let Some(request) = desired else {
-            self.stage_attempt = None;
-            self.stage = None;
-            return;
-        };
-        if self.stage_attempt.as_ref() == Some(&request) { return; }
-        let Some(catalog) = self.catalog.clone() else { return; };
-        let (sender, receiver) = mpsc::channel();
-        self.stage_attempt = Some(request.clone());
-        self.stage_loader = Some((request.clone(), receiver));
-        ctx.request_repaint_after(Duration::from_millis(40));
-        std::thread::spawn(move || { let _ = sender.send(request.load(&catalog)); });
+        if let Some(stage) = &mut self.stage {
+            let time = self.practice.as_ref().map(|(_, state)| state.time);
+            if let Err(error) = stage.update(ctx, time) { self.status = format!("Stage preview: {error}"); }
+        }
     }
     fn select_export_component(&mut self){
         let Some(name)=self.selected_asset.clone()else{return;};
@@ -543,7 +516,7 @@ impl Workbench {
         }
         ui.checkbox(&mut self.components.hit_explosions,"Hit explosions");
         ui.checkbox(&mut self.components.stage_lights,"Stage lights");
-        ui.checkbox(&mut self.components.decorations,"Include idle decorations (development)");
+        ui.checkbox(&mut self.components.decorations,"Include stage decorations");
         ui.add_enabled_ui(self.components.decorations,|ui|{
             for (index,label) in ["Left","Right","Bottom"].into_iter().enumerate(){
                 let choice=&mut self.components.decoration_choices[index];
@@ -612,7 +585,6 @@ impl Workbench {
         if ui.add_enabled(ready,egui::Button::new("Export selected skin .osk")).clicked(){self.export(false);}
         if ui.add_enabled(ready,egui::Button::new("Export practice .osz")).clicked(){self.export(true);}
         if self.export_loading.is_some(){ui.spinner();}
-        ui.small("Notes, Gear and effects export; idle decorations are optional. Legacy clips, animated mask transforms, full preview and game media pending.");
     }
     fn input(&mut self,ctx:&egui::Context) {
         if self.practice.is_none(){return;}
@@ -647,10 +619,12 @@ impl Workbench {
     fn preview(&mut self,ui:&mut egui::Ui) {
         ui.horizontal(|ui|{
             ui.heading("osu!mania export preview");
-            if self.stage_loader.is_some() { ui.spinner(); }
+            if self.stage.as_ref().is_some_and(StagePreview::loading) { ui.spinner(); }
             if self.practice.is_some(){
                 if ui.button("Stop").clicked(){self.stop_practice();}
-            }else if ui.add_enabled(self.textures.len()==self.keys&&self.original_loading.is_none(),egui::Button::new("Practice")).clicked(){
+            }else if ui.add_enabled(self.textures.len()==self.keys && self.original_loading.is_none()
+                && self.stage.as_ref().is_none_or(|stage| !stage.loading() || stage.scene().is_some()),
+                egui::Button::new("Practice")).clicked(){
                 self.start_practice();
             }
         });
@@ -660,9 +634,7 @@ impl Workbench {
         ui.small(if self.sound_enabled{"Audio callback clock; device latency calibration pending. Use the listed keys."}else{"Silent practice; monotonic system clock. Use the listed keys."});
         let labels=practice::key_labels(self.keys).unwrap();
         let widths=column_widths(self.keys).unwrap();
-        let scene = self.stage.as_ref()
-            .filter(|(request, _)| request.keys == self.keys && request.upscroll == self.upscroll && self.aa.as_ref() == Some(&request.aa))
-            .map(|(_, stage)| stage);
+        let scene = self.stage.as_ref().and_then(StagePreview::scene);
         let width_sum=widths.iter().sum::<u32>() as f32;
         let size=vec2(ui.available_width().max(160.0),ui.available_height().max(250.0));
         let (rect,_) = ui.allocate_exact_size(size,egui::Sense::hover());
@@ -812,8 +784,8 @@ impl eframe::App for Workbench{
         egui::SidePanel::left("library").default_width(250.0).show(ctx,|ui|self.left(ui));
         egui::SidePanel::right("export").default_width(320.0).show(ctx,|ui|egui::ScrollArea::vertical().show(ui,|ui|self.right(ui)));
         self.refresh_textures(ctx);
-        self.update_stage(ctx);
         self.input(ctx);
+        self.update_stage(ctx);
         egui::CentralPanel::default().show(ctx,|ui|self.preview(ui));
         self.finish_smoke(ctx);
     }

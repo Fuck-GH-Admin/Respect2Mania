@@ -2,8 +2,35 @@
 use super::*;
 use super::legacy_clips::ClipRoute;
 use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,MotionBindings,Slot,Timing,MaskMode,StaticMask},
-    scene_render::{Blend,Bounds,Layer,Slice}};
-use std::collections::{BTreeMap,BTreeSet};
+    legacy_animation::Scene, scene_render::{Blend,Bounds,Layer,Slice}};
+use std::{collections::{BTreeMap,BTreeSet}, sync::atomic::AtomicBool};
+
+#[derive(Default)]
+struct SlotSource {
+    layers: Vec<AnimatedLayer>,
+    modes: Vec<MaskMode>,
+    nodes: Vec<(usize, bool)>,
+}
+
+pub(crate) struct DecorationSource {
+    slots: BTreeMap<Slot, SlotSource>,
+    motion: Scene,
+    masks: Vec<StaticMask>,
+    mask_nodes: Vec<usize>,
+}
+
+impl DecorationSource {
+    pub(crate) fn bake(
+        &self, slot: Slot, still: bool, cancelled: Option<&AtomicBool>,
+    ) -> Result<Option<decoration::BakedSlot>, String> {
+        let Some(source) = self.slots.get(&slot) else { return Ok(None); };
+        let bindings = MotionBindings {
+            scene: &self.motion, layers: &source.nodes, masks: &self.mask_nodes, cancelled,
+        };
+        decoration::bake_slot_with_motion(slot, &source.layers, &source.modes, &self.masks, still, &bindings)
+            .map_err(|error| format!("{} decoration: {error}", slot.name()))
+    }
+}
 
 fn optional_bool(obj:&UnityObject,key:&str,fallback:bool)->Result<bool,String>{
     obj.get(key).map(boolean).transpose().map(|v|v.unwrap_or(fallback))
@@ -154,18 +181,22 @@ impl AssetStore{
         Ok(Some(StaticMask{layer:Layer{image:Arc::new(pixels),matrix,rect,order:0,colour:[255;4],blend:Blend::Over,slice:None,clip_bottom:None},sorting_range}))
     }
     pub fn extract_idle_decorations(&mut self,root:ObjectId)->Result<(Decorations,Vec<String>),String>{
-        self.extract_decorations(root, false)
+        let (source, warnings) = self.decoration_source(root)?;
+        let mut baked = Decorations::new();
+        for &slot in source.slots.keys() {
+            if let Some(sequence) = source.bake(slot, false, None)? { baked.insert(slot, sequence); }
+        }
+        Ok((baked, warnings))
     }
 
-    pub(crate) fn extract_decorations(&mut self, root: ObjectId, still: bool) -> Result<(Decorations, Vec<String>), String> {
+    pub(crate) fn decoration_source(&mut self, root: ObjectId) -> Result<(DecorationSource, Vec<String>), String> {
         let nodes=self.walk_gameobjects(root)?;
         let mut b=self.idle_bindings(nodes.first().ok_or("Empty Gear decoration prefab")?)?;
         let motion = self.decoration_motion(&nodes, &mut b.hidden, &b.clip_routes)?;
         let visible = motion.potentially_visible();
         let authored = motion.sample(&[], 0.0, 1.0).map_err(|error| error.to_string())?;
-        let mut layers=BTreeMap::<Slot,Vec<AnimatedLayer>>::new();
-        let mut modes=BTreeMap::<Slot,Vec<MaskMode>>::new();let mut masks=Vec::<StaticMask>::new();
-        let mut layer_nodes = BTreeMap::<Slot, Vec<(usize, bool)>>::new();
+        let mut slots = BTreeMap::<Slot, SlotSource>::new();
+        let mut masks = Vec::new();
         let mut mask_nodes = Vec::new();
         let mut sprite_cache=HashMap::<(ObjectId,bool,bool),FrameArt>::new();
         for (index, node) in nodes.into_iter().enumerate() {
@@ -232,19 +263,12 @@ impl AssetStore{
                     }
                 }
                 let layer=Layer{image:base_frame.image,matrix,rect,order,colour,blend,slice,clip_bottom:None};
-                layers.entry(slot).or_default().push(AnimatedLayer{base:layer,frames,timing,opacity:alpha.take()});
-                modes.entry(slot).or_default().push(mask_mode);
-                layer_nodes.entry(slot).or_default().push((index, draw_mode != 0));
+                let source = slots.entry(slot).or_default();
+                source.layers.push(AnimatedLayer{base:layer,frames,timing,opacity:alpha.take()});
+                source.modes.push(mask_mode);
+                source.nodes.push((index, draw_mode != 0));
             }
         }
-        let mut result=Decorations::new();
-        for (slot,source) in layers{
-            let bindings = MotionBindings { scene: &motion, layers: &layer_nodes[&slot], masks: &mask_nodes };
-            if let Some(baked) = decoration::bake_slot_with_motion(slot, &source, &modes[&slot], &masks, still, &bindings)
-                .map_err(|e| format!("{} decoration: {e}", slot.name()))? {
-                result.insert(slot, baked);
-            }
-        }
-        Ok((result,b.warnings.into_iter().collect()))
+        Ok((DecorationSource { slots, motion, masks, mask_nodes }, b.warnings.into_iter().collect()))
     }
 }

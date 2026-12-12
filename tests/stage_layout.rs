@@ -26,6 +26,35 @@ fn foreground_loop_side_overlap_and_key_backdrop(){
     let mut ini=String::new();zip.by_name("skin.ini").unwrap().read_to_string(&mut ini).unwrap();
     assert!(ini.contains("StageBottom: mania-stage-bottom"));assert!(ini.contains("StageHint: mania-stage-hint"));assert!(ini.contains("StageLeft: mania-stage-left"));
 }
+
+#[test]
+fn live_preview_uses_the_exported_frame_at_the_same_timestamp() {
+    let decorations = Decorations::from([
+        (Slot::Left, seq(Slot::Left, 30, 40, 12, true)),
+        (Slot::Bottom, seq(Slot::Bottom, 32, 20, 0, true)),
+    ]);
+    let gear = gear();
+    for (mode, upscroll, animate_sides) in [(4, false, true), (3, true, false)] {
+        let mut export = custom_skin(&[mode], &Default::default(), upscroll).unwrap();
+        let mut preview = export.clone();
+        stage_layout::apply(&mut export, &gear, &decorations, false, true, animate_sides, upscroll).unwrap();
+        let (_, animation) = stage_layout::apply_for_preview(
+            &mut preview, Some(&gear), &decorations, false, true, animate_sides, upscroll, true,
+        ).unwrap();
+        assert_eq!(export.rows, preview.rows);
+        let (initial, density) = preview.preview_image("mania-stage-bottom").unwrap().unwrap();
+        assert_eq!(density, 2);
+        let mut renderer = animation.unwrap();
+        let mut current = initial.as_ref().clone();
+        for frame in 0..12 {
+            let milliseconds = (f64::from(frame) + 0.5) * 1000.0 / 60.0;
+            let expected = format!("mania-stage-bottom-{}", frame % 6);
+            let (pixels, _) = export.preview_image(&expected).unwrap().unwrap();
+            if let Some(new) = renderer.frame_at(milliseconds).unwrap() { current = new; }
+            assert_eq!(&current, pixels.as_ref(), "{mode}K frame {frame}");
+        }
+    }
+}
 #[test]
 fn narrow_static_sides_and_upscroll_footer(){
     let mut bottom=seq(Slot::Bottom,16,10,0,false);bottom.bounds=Bounds{left:-260.,right:260.,bottom:-560.,top:-345.};

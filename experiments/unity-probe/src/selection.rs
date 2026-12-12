@@ -1,8 +1,10 @@
 //! Shared, explicit skin export component selection for CLI and native GUI.
-use crate::AssetStore;
-use respect2mania::{catalog::{self,Catalog},osk::Skin,skin_effects};
-use std::{path::Path,collections::{BTreeMap,BTreeSet}};
-use respect2mania::decoration::{Decorations,Slot};
+use crate::{prefab::DecorationSource, AssetStore};
+use respect2mania::{
+    catalog::{self, Catalog}, decoration::{Decorations, Slot}, gear::Gear, osk::Skin,
+    skin_effects, stage_layout::{self, StageForeground},
+};
+use std::{collections::BTreeMap, path::Path, sync::{Arc, atomic::AtomicBool}};
 
 #[derive(Clone,Debug,PartialEq,Eq,Default)]
 pub enum DecorationChoice{#[default] Follow,Off,Gear(String)}
@@ -29,55 +31,119 @@ pub struct Components{
 impl Default for Components{
     fn default()->Self{Self{gear:None,djmax_8k_lr:false,stage_lights:true,decorations:true,animate_sides:false,decoration_choices:std::array::from_fn(|_|DecorationChoice::Follow),native_health:true,judgement:None,coolbomb:None,combo:None,hit_explosions:true}}
 }
+struct StageSources {
+    gear: Option<Gear>,
+    slots: BTreeMap<Slot, (Arc<DecorationSource>, bool, String)>,
+    warnings: Vec<String>,
+}
+
+impl StageSources {
+    fn bake(&self, still: bool, cancelled: Option<&AtomicBool>) -> Result<(Option<Gear>, Decorations, Vec<String>), String> {
+        let mut warnings = self.warnings.clone();
+        let mut decorations = Decorations::new();
+        for (&slot, (source, _, name)) in &self.slots {
+            if let Some(artwork) = source.bake(slot, still, cancelled)? {
+                decorations.insert(slot, artwork);
+            } else {
+                warnings.push(format!("{name}: no {} decoration artwork", slot.name()));
+            }
+        }
+        let mut gear = self.gear.clone();
+        if let Some(gear) = &mut gear {
+            if gear.health_placement.as_ref().is_some_and(|placement| {
+                placement.slots.iter().any(|slot| {
+                    !decorations.contains_key(slot) || !self.slots.get(slot).is_some_and(|(_, matches, _)| *matches)
+                })
+            }) {
+                gear.health_placement = None;
+            }
+        }
+        Ok((gear, decorations, warnings))
+    }
+}
+
+pub struct PreviewSource {
+    base: Skin,
+    stage: StageSources,
+    components: Components,
+}
+
+impl PreviewSource {
+    /// Produce the first image immediately, then reuse the decoded source to prepare motion.
+    pub fn render(&self, still: bool, cancelled: &AtomicBool) -> Result<(Skin, Option<StageForeground>), String> {
+        let mut skin = self.base.clone();
+        let (gear, decorations, _) = self.stage.bake(still, Some(cancelled))?;
+        let (_, animation) = stage_layout::apply_for_preview(
+            &mut skin, gear.as_ref(), &decorations, self.components.djmax_8k_lr,
+            self.components.stage_lights, self.components.animate_sides, upscroll(&self.base),
+            self.components.native_health,
+        ).map_err(|error| error.to_string())?;
+        Ok((skin, animation))
+    }
+
+    // Without attached artwork, the fast stage is already the full preview.
+    pub fn has_decoration(&self) -> bool {
+        !self.stage.slots.is_empty()
+    }
+}
+
+fn upscroll(skin: &Skin) -> bool {
+    skin.rows.iter().any(|(_, row)| row.iter().any(|(key, value)| key == "UpsideDown" && value == "1"))
+}
+
 impl Components{
     pub fn needs_assets(&self)->bool{
         let has_decoration = self.decorations && self.decoration_choices.iter().any(|choice| choice.source(self.gear.as_deref()).is_some());
         has_decoration || self.gear.is_some() || self.judgement.is_some() || self.combo.is_some() || (self.hit_explosions && self.coolbomb.is_some())
     }
-    pub fn apply(&self,store:&mut AssetStore,aa:&Path,catalog:&Catalog,skin:&mut Skin)->Result<Vec<String>,String>{
-        self.apply_with_decoration_sampling(store, aa, catalog, skin, false)
-    }
 
-    pub fn apply_for_preview(&self, store: &mut AssetStore, aa: &Path, catalog: &Catalog, skin: &mut Skin) -> Result<Vec<String>, String> {
-        self.apply_with_decoration_sampling(store, aa, catalog, skin, true)
-    }
-
-    fn apply_with_decoration_sampling(&self, store: &mut AssetStore, aa: &Path, catalog: &Catalog, skin: &mut Skin, still: bool) -> Result<Vec<String>, String> {
-        let mut warnings=Vec::new();
-        let mut gear=if let Some(name)=self.gear.as_deref(){
-            let asset=catalog.get("gear").and_then(|v|v.iter().find(|a|a.name==name)).ok_or("Selected Gear not found")?;
-            let root=store.load_prefab(aa,asset)?;
-            let modes=skin.rows.iter().map(|(mode,_)|*mode).collect::<Vec<_>>();
-            Some(store.extract_gear(root,&modes,self.djmax_8k_lr)?)
-        }else{None};
-        let mut decos=Decorations::new();
-        let mut matching=BTreeSet::new();
-        if self.decorations{
-            let mut baked=BTreeMap::<String,Decorations>::new();
-            for (slot,choice) in DECORATION_SLOTS.into_iter().zip(&self.decoration_choices){
-                let Some(name)=choice.source(self.gear.as_deref())else{continue};
-                if !baked.contains_key(name){
-                    let asset=catalog.get("gear").and_then(|v|v.iter().find(|a|a.name==name)).ok_or_else(||format!("Selected decoration Gear {name} not found"))?;
-                    let root=store.load_prefab(aa,asset)?;
-                    let (layers,issues)=store.extract_decorations(root, still)?;
-                    warnings.extend(issues.into_iter().map(|warning|format!("{name}: {warning}")));
-                    baked.insert(name.to_owned(),layers);
+    fn load_stage(&self, store: &mut AssetStore, aa: &Path, catalog: &Catalog, skin: &Skin) -> Result<StageSources, String> {
+        let gear_asset = |name: &str| catalog.get("gear").and_then(|list| list.iter().find(|asset| asset.name == name));
+        let gear = if let Some(name) = self.gear.as_deref() {
+            let root = store.load_prefab(aa, gear_asset(name).ok_or("Selected Gear not found")?)?;
+            let modes: Vec<_> = skin.rows.iter().map(|(mode, _)| *mode).collect();
+            Some(store.extract_gear(root, &modes, self.djmax_8k_lr)?)
+        } else {
+            None
+        };
+        let mut sources = BTreeMap::<String, Arc<DecorationSource>>::new();
+        let mut slots = BTreeMap::new();
+        let mut warnings = Vec::new();
+        if self.decorations {
+            for (slot, choice) in DECORATION_SLOTS.into_iter().zip(&self.decoration_choices) {
+                let Some(name) = choice.source(self.gear.as_deref()) else { continue; };
+                if !sources.contains_key(name) {
+                    let asset = gear_asset(name).ok_or_else(|| format!("Selected decoration Gear {name} not found"))?;
+                    let root = store.load_prefab(aa, asset)?;
+                    let (source, issues) = store.decoration_source(root)?;
+                    warnings.extend(issues.into_iter().map(|warning| format!("{name}: {warning}")));
+                    sources.insert(name.to_owned(), Arc::new(source));
                 }
-                if let Some(art)=baked[name].get(&slot){
-                    decos.insert(slot,art.clone());
-                    if Some(name)==self.gear.as_deref(){matching.insert(slot);}
-                }else{warnings.push(format!("{name}: no {} decoration artwork",slot.name()));}
+                slots.insert(slot, (sources[name].clone(), self.gear.as_deref() == Some(name), name.to_owned()));
             }
         }
-        if let Some(gear) = &mut gear {
-            if gear.health_placement.as_ref().is_some_and(|placement| {
-                placement.slots.iter().any(|slot| !matching.contains(slot))
-            }) {
-                gear.health_placement = None;
-            }
-        }
-        let upscroll=skin.rows.iter().any(|(_,row)|row.iter().any(|(k,v)|k=="UpsideDown"&&v=="1"));
-        warnings.extend(respect2mania::stage_layout::apply_optional_gear(skin,gear.as_ref(),&decos,self.djmax_8k_lr,self.stage_lights,self.animate_sides,upscroll,self.native_health).map_err(|e|e.to_string())?);
+        Ok(StageSources { gear, slots, warnings })
+    }
+
+    pub fn apply(&self, store: &mut AssetStore, aa: &Path, catalog: &Catalog, skin: &mut Skin) -> Result<Vec<String>, String> {
+        let (gear, decorations, mut warnings) = self.load_stage(store, aa, catalog, skin)?.bake(false, None)?;
+        let up = upscroll(skin);
+        warnings.extend(stage_layout::apply_optional_gear(
+            skin, gear.as_ref(), &decorations, self.djmax_8k_lr, self.stage_lights, self.animate_sides, up,
+            self.native_health,
+        ).map_err(|error| error.to_string())?);
+        warnings.extend(self.apply_effects(store, aa, catalog, skin)?);
+        Ok(warnings)
+    }
+
+    pub fn prepare_preview(&self, store: &mut AssetStore, aa: &Path, catalog: &Catalog, mut skin: Skin) -> Result<PreviewSource, String> {
+        let stage = self.load_stage(store, aa, catalog, &skin)?;
+        self.apply_effects(store, aa, catalog, &mut skin)?;
+        Ok(PreviewSource { base: skin, stage, components: self.clone() })
+    }
+
+    fn apply_effects(&self, store: &mut AssetStore, aa: &Path, catalog: &Catalog, skin: &mut Skin) -> Result<Vec<String>, String> {
+        let mut warnings = Vec::new();
         if let Some(name)=self.judgement.as_deref(){
             let asset=catalog.get("judgement").and_then(|v|v.iter().find(|a|a.name==name)).ok_or("Selected judgement not found")?;
             let root=store.load_prefab(aa,asset)?;

@@ -82,8 +82,15 @@ fn ping_pong_moves_the_mask_in_its_parent_space() {
     };
     let painted = AnimatedLayer { base: base.clone(), frames: vec![], timing: Timing::Static, opacity: None };
     let mask = StaticMask { layer: Layer { rect: b(-5., -10., 5., 10.), ..base }, sorting_range: None };
-    let bindings = MotionBindings { scene: &scene, layers: &[(0, false)], masks: &[2] };
-    let result = bake_slot_with_motion(Slot::Bottom, &[painted], &[MaskMode::Inside], &[mask], false, &bindings).unwrap().unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let cancelled = MotionBindings { scene: &scene, layers: &[(0, false)], masks: &[2], cancelled: Some(&stop) };
+    let layers = [painted];
+    let masks = [mask];
+    let modes = [MaskMode::Inside];
+    let error = bake_slot_with_motion(Slot::Bottom, &layers, &modes, &masks, false, &cancelled).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    let bindings = MotionBindings { cancelled: None, ..cancelled };
+    let result = bake_slot_with_motion(Slot::Bottom, &layers, &modes, &masks, false, &bindings).unwrap().unwrap();
     assert_eq!(result.frames.len(), 20);
     let first = result.frames[0].decode().unwrap();
     let turn = result.frames[10].decode().unwrap();

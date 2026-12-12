@@ -23,8 +23,10 @@ fn row_set(row:&mut Vec<(String,String)>,key:&str,value:&str){
     if let Some((_,old))=row.iter_mut().find(|(k,_)|k==key){*old=value.to_owned();}
     else{row.push((key.to_owned(),value.to_owned()));}
 }
+const FRAMES_PER_SECOND: f64 = 60.0;
+
 fn frame_index(i:usize,count:usize,period:f64,seq:&BakedSlot)->usize{
-    let own=(seq.frames.len()as f64*60.0/seq.fps).max(1.0);
+    let own=(seq.frames.len()as f64*FRAMES_PER_SECOND/seq.fps).max(1.0);
     let repeats=(period/own).round_ties_even().max(1.0);
     ((i as f64*repeats*seq.frames.len()as f64/count as f64)as usize)%seq.frames.len()
 }
@@ -34,13 +36,17 @@ fn representative(seq:&BakedSlot)->Arc<PackedFrame>{
 fn still(seq:&BakedSlot)->BakedSlot{
     let mut copy=seq.clone();copy.frames=vec![representative(seq)];copy
 }
+fn legacy_frame_count(period: f64) -> io::Result<usize> {
+    let count = period.round_ties_even().max(1.0);
+    if !count.is_finite() || count > 216_000.0 {
+        return Err(invalid("Stage export frame count exceeds budget"));
+    }
+    Ok(count as usize)
+}
+
 fn store(skin:&mut Skin,name:&str,frames:&[Arc<PackedFrame>],fps:f64,hd:bool)->io::Result<()>{
     if frames.is_empty()||!fps.is_finite()||fps<=0.0{return Err(invalid("Empty or invalid stage sequence"));}
-    let count=if frames.len()==1{1}else{
-        let n=(frames.len()as f64*60.0/fps).round_ties_even().max(1.0);
-        if n>216_000.0{return Err(invalid("Stage export frame count exceeds budget"));}
-        n as usize
-    };
+    let count=if frames.len()==1{1}else{legacy_frame_count(frames.len() as f64 * FRAMES_PER_SECOND / fps)?};
     let mut sd=HashMap::<*const PackedFrame,Arc<Vec<u8>>>::new();
     let mut bytes=0usize;
     for i in 0..count{
@@ -130,7 +136,7 @@ fn crop_with_padding(image:&RgbaImage,x:i64,y:i64,w:u32,h:u32)->io::Result<RgbaI
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 struct Layout{width:u32,gear_width:u32,footer:Option<(u32,u32,u32,u32)>,key:Option<(u32,u32)>,hint:bool,upscroll:bool}
 struct Foreground{frames:Vec<Arc<PackedFrame>>,fps:f64,backdrop:Option<Arc<RgbaImage>>}
-fn footer_projection(seq:&BakedSlot,frame:&PackedFrame,layout:Layout)->io::Result<RgbaImage>{
+fn footer_projection(frame:&PackedFrame,layout:Layout)->io::Result<RgbaImage>{
     let (w,h,pad,overlap)=layout.footer.ok_or_else(||invalid("Footer layout missing"))?;
     let w=w*DENSITY;let h=h*DENSITY;let pad=pad*DENSITY;
     let mut image=canvas(w,h+pad)?;
@@ -143,7 +149,6 @@ fn footer_projection(seq:&BakedSlot,frame:&PackedFrame,layout:Layout)->io::Resul
         let y=if layout.upscroll{image.height()-thickness}else{0};
         clear_box(&mut image,x,i64::from(y),cut_width,thickness);
     }
-    let _=seq;
     Ok(image)
 }
 fn band_box(image:&RgbaImage,layout:Layout,band:(u32,u32))->(i64,i64,u32,u32){
@@ -152,77 +157,237 @@ fn band_box(image:&RgbaImage,layout:Layout,band:(u32,u32))->(i64,i64,u32,u32){
     let width=layout.width*DENSITY;
     ((i64::from(image.width())-i64::from(width)).div_euclid(2),i64::from(top*DENSITY)-origin,width,(bottom-top)*DENSITY)
 }
-fn compose(layout:Layout,footer:Option<&BakedSlot>,sides:&BTreeMap<Slot,BakedSlot>)->io::Result<Foreground>{
-    let mut periods=Vec::new();
-    for seq in footer.into_iter().chain(sides.values()){
-        if seq.frames.len()>1{periods.push((seq.frames.len()as f64*60.0/seq.fps).max(1.0));}
+struct SideProjection {
+    source: BakedSlot,
+    width: u32,
+    overlap: u32,
+    projected: Option<(usize, RgbaImage)>,
+}
+
+/// Reuses the legacy stage layout and frame selection for export and live preview.
+pub struct StageForeground {
+    layout: Layout,
+    footer: Option<BakedSlot>,
+    sides: BTreeMap<Slot, SideProjection>,
+    period: f64,
+    count: usize,
+    margin: u32,
+    side_shift: u32,
+    displayed: Option<usize>,
+}
+
+impl StageForeground {
+    fn new(
+        layout: Layout,
+        footer: Option<&BakedSlot>,
+        sides: &BTreeMap<Slot, BakedSlot>,
+    ) -> io::Result<Self> {
+        let periods: Vec<_> = footer
+            .into_iter()
+            .chain(sides.values())
+            .filter(|seq| seq.frames.len() > 1)
+            .map(|seq| (seq.frames.len() as f64 * FRAMES_PER_SECOND / seq.fps).max(1.0))
+            .collect();
+        let period = decoration::loop_period(&periods)?;
+        let count = decoration::sample_count(period)?;
+        let mut projections = BTreeMap::new();
+        let mut margin = layout.footer.map_or(0, |(width, _, _, _)| {
+            (width * DENSITY)
+                .saturating_sub(layout.gear_width * DENSITY)
+                .div_ceil(2)
+        });
+        for (&slot, source) in sides {
+            let width = dim(f64::from(source.frames[0].dimensions[0]) / LEGACY_SCALE)?.max(1);
+            let overlap = dim(f64::from(source.overlap) / LEGACY_SCALE)?.min(width);
+            margin = margin.max(width - overlap);
+            projections.insert(
+                slot,
+                SideProjection {
+                    source: source.clone(),
+                    width,
+                    overlap,
+                    projected: None,
+                },
+            );
+        }
+        let side_shift = if layout.upscroll {
+            layout
+                .footer
+                .map_or(0, |(_, h, pad, _)| (h + pad) * DENSITY)
+        } else {
+            0
+        };
+        Ok(Self {
+            layout,
+            footer: footer.cloned(),
+            sides: projections,
+            period,
+            count,
+            margin,
+            side_shift,
+            displayed: None,
+        })
     }
-    let period=decoration::loop_period(&periods)?;let count=decoration::sample_count(period)?;
-    let mut side_widths=BTreeMap::<Slot,(u32,u32)>::new();
-    let mut margin=0u32;
-    for (&slot,seq) in sides{
-        let w=dim(seq.frames[0].dimensions[0]as f64/LEGACY_SCALE)?.max(1);
-        let overlap=dim(seq.overlap as f64/LEGACY_SCALE)?.min(w);
-        margin=margin.max(w-overlap);side_widths.insert(slot,(w,overlap));
+
+    fn fps(&self) -> f64 {
+        self.count as f64 * FRAMES_PER_SECOND / self.period
     }
-    let width=layout.gear_width*DENSITY;
-    if let Some((w,_,_,_))=layout.footer{
-        margin=margin.max((w*DENSITY).saturating_sub(width).div_ceil(2));
+
+    fn frame_key(&self, index: usize) -> [Option<*const PackedFrame>; 3] {
+        [
+            self.footer.as_ref(),
+            self.sides.get(&Slot::Left).map(|side| &side.source),
+            self.sides.get(&Slot::Right).map(|side| &side.source),
+        ]
+        .map(|source| {
+            source.map(|seq| {
+                Arc::as_ptr(&seq.frames[frame_index(index, self.count, self.period, seq)])
+            })
+        })
     }
-    let side_shift=if layout.upscroll{layout.footer.map_or(0,|(_,h,pad,_)|(h+pad)*DENSITY)}else{0};
-    let mut frames=Vec::new();let mut backdrop=None;let mut stored=0usize;
-    let mut cache=HashMap::<Vec<*const PackedFrame>,Arc<PackedFrame>>::new();
-    let mut projected_sides = BTreeMap::<Slot, (*const PackedFrame, RgbaImage)>::new();
-    for i in 0..count{
-        let sample = |seq: &BakedSlot| frame_index(i, count, period, seq);
-        let key = footer.into_iter().chain(sides.values())
-            .map(|seq| Arc::as_ptr(&seq.frames[sample(seq)])).collect::<Vec<_>>();
-        if let Some(frame)=cache.get(&key){frames.push(frame.clone());continue;}
-        let mut image=if sides.is_empty(){
-            let seq=footer.ok_or_else(||invalid("Empty foreground"))?;
-            footer_projection(seq,&seq.frames[sample(seq)],layout)?
-        }else{
-            let mut target=canvas(width+2*margin,STAGE_HEIGHT*DENSITY)?;
-            if let Some(seq)=footer{
-                let art=footer_projection(seq,&seq.frames[sample(seq)],layout)?;
-                let x=i64::from(margin)+(i64::from(width)-i64::from(art.width())).div_euclid(2);
-                let y=if layout.upscroll{0}else{i64::from(target.height())-i64::from(art.height())};
-                imageops::replace(&mut target,&art,x,y);
+
+    fn render(
+        &mut self,
+        index: usize,
+        capture_backdrop: bool,
+    ) -> io::Result<(RgbaImage, Option<Arc<RgbaImage>>)> {
+        let layout = self.layout;
+        let count = self.count;
+        let period = self.period;
+        let sample = |seq: &BakedSlot| frame_index(index, count, period, seq);
+        let footer = self
+            .footer
+            .as_ref()
+            .map(|seq| footer_projection(&seq.frames[sample(seq)], layout))
+            .transpose()?;
+        let mut image = if self.sides.is_empty() {
+            footer.ok_or_else(|| invalid("Empty foreground"))?
+        } else {
+            let width = layout.gear_width * DENSITY;
+            let margin = i64::from(self.margin);
+            let mut target = canvas(width + 2 * self.margin, STAGE_HEIGHT * DENSITY)?;
+            if let Some(art) = footer {
+                let x = margin + (i64::from(width) - i64::from(art.width())).div_euclid(2);
+                let y = if layout.upscroll {
+                    0
+                } else {
+                    i64::from(target.height()) - i64::from(art.height())
+                };
+                imageops::replace(&mut target, &art, x, y);
             }
-            for (&slot,seq) in sides{
-                let (w,overlap)=side_widths[&slot];
-                let frame = &seq.frames[sample(seq)];
-                let source = Arc::as_ptr(frame);
-                if projected_sides.get(&slot).is_none_or(|(previous, _)| *previous != source) {
-                    let art = resize(&frame.decode()?, w, STAGE_HEIGHT * DENSITY)?;
-                    let art = if side_shift > 0 { wrap_down(&art, side_shift)? } else { art };
-                    projected_sides.insert(slot, (source, art));
+            for (&slot, side) in &mut self.sides {
+                let selected = sample(&side.source);
+                let frame = &side.source.frames[selected];
+                if side
+                    .projected
+                    .as_ref()
+                    .is_none_or(|(old, _)| !Arc::ptr_eq(&side.source.frames[*old], frame))
+                {
+                    let art = resize(&frame.decode()?, side.width, STAGE_HEIGHT * DENSITY)?;
+                    let art = if self.side_shift == 0 {
+                        art
+                    } else {
+                        wrap_down(&art, self.side_shift)?
+                    };
+                    side.projected = Some((selected, art));
                 }
-                let (_, art) = &projected_sides[&slot];
-                let x=if slot==Slot::Left{i64::from(margin)-i64::from(w-overlap)}else{i64::from(margin+width-overlap)};
-                if overlap>0{imageops::overlay(&mut target,art,x,0);}else{imageops::replace(&mut target,art,x,0);}
+                let (_, art) = side.projected.as_ref().expect("projected side");
+                let x = if slot == Slot::Left {
+                    margin - i64::from(side.width - side.overlap)
+                } else {
+                    margin + i64::from(width) - i64::from(side.overlap)
+                };
+                if side.overlap > 0 {
+                    imageops::overlay(&mut target, art, x, 0);
+                } else {
+                    imageops::replace(&mut target, art, x, 0);
+                }
             }
             target
         };
-        if let Some(band)=layout.key{
-            let(x,y,w,h)=band_box(&image,layout,band);
-            if i==0{
-                let art=crop_with_padding(&image,x,y,w,h)?;
-                backdrop=Some(Arc::new(if layout.upscroll{imageops::flip_vertical(&art)}else{art}));
+        let mut backdrop = None;
+        if let Some(band) = layout.key {
+            let (x, y, w, h) = band_box(&image, layout, band);
+            if capture_backdrop {
+                let art = crop_with_padding(&image, x, y, w, h)?;
+                backdrop = Some(Arc::new(if layout.upscroll {
+                    imageops::flip_vertical(&art)
+                } else {
+                    art
+                }));
             }
-            clear_box(&mut image,x,y,w,h);
+            clear_box(&mut image, x, y, w, h);
         }
-        if layout.hint{
-            let(x,y,w,h)=band_box(&image,layout,(FIXED_HIT_POSITION-2,FIXED_HIT_POSITION+2));
-            clear_box(&mut image,x,y,w,h);
+        if layout.hint {
+            let (x, y, w, h) = band_box(
+                &image,
+                layout,
+                (FIXED_HIT_POSITION - 2, FIXED_HIT_POSITION + 2),
+            );
+            clear_box(&mut image, x, y, w, h);
         }
-        let packed=Arc::new(PackedFrame::encode(&image)?);
-        stored=stored.checked_add(packed.png.len()).filter(|n|*n<=MAX_BYTES).ok_or_else(||invalid("Stage foreground PNG budget exceeded"))?;
-        cache.insert(key,packed.clone());frames.push(packed);
+        Ok((image, backdrop))
     }
-    if frames.iter().skip(1).all(|f|f.png.as_slice()==frames[0].png.as_slice()){frames.truncate(1);}
-    Ok(Foreground{frames,fps:count as f64*60.0/period,backdrop})
+
+    /// Return pixels only when the selected legacy frame has changed.
+    pub fn frame_at(&mut self, milliseconds: f64) -> io::Result<Option<RgbaImage>> {
+        if !milliseconds.is_finite() {
+            return Err(invalid("Invalid stage preview time"));
+        }
+        let legacy_count = legacy_frame_count(self.count as f64 * FRAMES_PER_SECOND / self.fps())?;
+        let frame = (milliseconds * (FRAMES_PER_SECOND / 1000.0))
+            .floor()
+            .rem_euclid(legacy_count as f64) as usize;
+        let index = frame * self.count / legacy_count;
+        if self
+            .displayed
+            .is_some_and(|old| self.frame_key(old) == self.frame_key(index))
+        {
+            return Ok(None);
+        }
+        let (image, _) = self.render(index, false)?;
+        self.displayed = Some(index);
+        Ok(Some(image))
+    }
+
+    fn bake(&mut self) -> io::Result<Foreground> {
+        let mut frames = Vec::new();
+        let mut backdrop = None;
+        let mut stored = 0usize;
+        let mut cache = HashMap::<_, Arc<PackedFrame>>::new();
+        for index in 0..self.count {
+            let key = self.frame_key(index);
+            if let Some(frame) = cache.get(&key) {
+                frames.push(frame.clone());
+                continue;
+            }
+            let (image, band) = self.render(index, index == 0)?;
+            if index == 0 {
+                backdrop = band;
+            }
+            let packed = Arc::new(PackedFrame::encode(&image)?);
+            stored = stored
+                .checked_add(packed.png.len())
+                .filter(|&n| n <= MAX_BYTES)
+                .ok_or_else(|| invalid("Stage foreground PNG budget exceeded"))?;
+            cache.insert(key, packed.clone());
+            frames.push(packed);
+        }
+        if frames
+            .iter()
+            .skip(1)
+            .all(|frame| frame.png == frames[0].png)
+        {
+            frames.truncate(1);
+        }
+        Ok(Foreground {
+            frames,
+            fps: self.fps(),
+            backdrop,
+        })
+    }
 }
+
 /// Apply authored decoration art and align the same Gear keycaps against its foreground.
 /// Returns warnings from the Gear base conversion; native health uses authored slots.
 pub fn apply(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,stage_lights:bool,animate_sides:bool,upscroll:bool)->io::Result<Vec<String>>{
@@ -233,6 +398,25 @@ pub fn apply_with_health(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,st
 }
 /// Allow independently selected decorations without inventing a base Gear.
 pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,lr:bool,stage_lights:bool,animate_sides:bool,upscroll:bool,native_health:bool)->io::Result<Vec<String>>{
+    install(skin, gear, decos, lr, stage_lights, animate_sides, upscroll, native_health, None)
+}
+
+/// Populate a single keymode and retain the foreground source for on-demand rendering.
+pub fn apply_for_preview(
+    skin: &mut Skin, gear: Option<&Gear>, decos: &Decorations, lr: bool,
+    stage_lights: bool, animate_sides: bool, upscroll: bool, native_health: bool,
+) -> io::Result<(Vec<String>, Option<StageForeground>)> {
+    if skin.rows.len() != 1 { return Err(invalid("Stage preview requires one keymode")); }
+    let mut foreground = None;
+    let warnings = install(skin, gear, decos, lr, stage_lights, animate_sides, upscroll, native_health, Some(&mut foreground))?;
+    Ok((warnings, foreground))
+}
+
+fn install(
+    skin: &mut Skin, gear: Option<&Gear>, decos: &Decorations, lr: bool,
+    stage_lights: bool, animate_sides: bool, upscroll: bool, native_health: bool,
+    mut preview: Option<&mut Option<StageForeground>>,
+) -> io::Result<Vec<String>> {
     if decos.is_empty(){
         return if let Some(gear)=gear{gear::apply_gear(skin,gear,lr,stage_lights)}else{
             if !stage_lights{gear::disable_stage_lights(skin);}Ok(vec![])
@@ -253,7 +437,7 @@ pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,
         if seq.overlap>0||animate_sides&&seq.frames.len()>1||upscroll&&footer.is_some(){
             foreground_sides.insert(slot,if animate_sides{padded.clone()}else{still(&padded)});
         }else{static_sides.insert(slot,still(&padded));}
-        if seq.frames.len()>1{
+        if preview.is_none() && seq.frames.len()>1{
             // Original source side sequence, separate from the resampled legacy foreground.
             for (index,frame) in padded.frames.iter().enumerate(){
                 let img=frame.decode()?;
@@ -287,11 +471,24 @@ pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,
             let layout=Layout{width,gear_width,footer:footer_layout,key,hint,upscroll};
             if !layouts.contains_key(&layout){
                 let prefix=if layouts.is_empty(){"mania-stage-bottom".to_owned()}else{format!("mania-stage-bottom-layout{}",layouts.len()+1)};
-                let foreground=compose(layout,footer,&foreground_sides)?;
-                let foreground_width = f64::from(foreground.frames[0].dimensions[0]) / f64::from(DENSITY);
+                let mut stage = StageForeground::new(layout, footer, &foreground_sides)?;
+                let (pixel_width, backdrop) = if let Some(preview) = preview.as_deref_mut() {
+                    let (image, backdrop) = stage.render(0, true)?;
+                    let pixel_width = image.width();
+                    skin.images.insert(format!("{prefix}@2x.png"), Arc::new(image));
+                    if stage.count > 1 {
+                        stage.displayed = Some(0);
+                        *preview = Some(stage);
+                    }
+                    (pixel_width, backdrop)
+                } else {
+                    let foreground = stage.bake()?;
+                    store(skin, &prefix, &foreground.frames, foreground.fps, true)?;
+                    (foreground.frames[0].dimensions[0], foreground.backdrop)
+                };
+                let foreground_width = f64::from(pixel_width) / f64::from(DENSITY);
                 health_margin = health_margin.max((foreground_width - f64::from(width)) / 2.0);
-                store(skin,&prefix,&foreground.frames,foreground.fps,true)?;
-                layouts.insert(layout,(prefix,foreground.backdrop));
+                layouts.insert(layout,(prefix,backdrop));
             }
             let(prefix,backdrop)=&layouts[&layout];
             if let Some(backdrop)=backdrop{backdrops.insert(mode,backdrop.clone());}
@@ -313,7 +510,11 @@ pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,
                 if slot == Slot::Right {
                     health_margin = health_margin.max(f64::from(image.width()) / (LEGACY_SCALE * f64::from(DENSITY)));
                 }
-                store(skin,&prefix,&[Arc::new(PackedFrame::encode(&image)?)],60.0,true)?;
+                if preview.is_some() {
+                    skin.images.insert(format!("{prefix}@2x.png"), Arc::new(image));
+                } else {
+                    store(skin,&prefix,&[Arc::new(PackedFrame::encode(&image)?)],60.0,true)?;
+                }
             }
             row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,key,&prefix);
         }
