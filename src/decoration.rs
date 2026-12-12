@@ -46,7 +46,7 @@ pub struct FrameArt{
     pub image:Arc<RgbaImage>,pub pivot:[f64;2],pub slice:Option<Slice>,
 }
 #[derive(Clone,Copy,Debug)]
-pub enum Timing{Static,Automatic{fps:f64,looping:bool},Beat{cycles_per_measure:f64}}
+pub enum Timing{Static,Automatic{fps:f64,looping:bool},Beat{cycles_per_measure:f64,idle_fps:f64,looping:bool}}
 #[derive(Clone,Copy,Debug)]
 pub struct BeatOpacity{pub cycles_per_measure:f64,pub mode:u8}
 #[derive(Clone,Debug)]
@@ -61,7 +61,7 @@ impl AnimatedLayer{
         if self.frames.len()<2{return None;}
         match self.timing{
             Timing::Automatic{fps,looping:true} if fps>0.0=>Some(self.frames.len()as f64*LEGACY_FPS/fps),
-            Timing::Beat{cycles_per_measure} if cycles_per_measure>0.0=>Some(MEASURE_SECONDS*LEGACY_FPS/cycles_per_measure),
+            Timing::Beat{cycles_per_measure,..} if cycles_per_measure>0.0=>Some(MEASURE_SECONDS*LEGACY_FPS/cycles_per_measure),
             _=>None,
         }
     }
@@ -72,7 +72,7 @@ impl AnimatedLayer{
         }
         match self.timing{
             Timing::Automatic{fps,..} if !fps.is_finite()||fps<=0.0=>return Err(invalid("Invalid decoration FPS")),
-            Timing::Beat{cycles_per_measure} if !cycles_per_measure.is_finite()||cycles_per_measure<=0.0=>return Err(invalid("Invalid decoration beat rate")),
+            Timing::Beat{cycles_per_measure,..} if !cycles_per_measure.is_finite()||cycles_per_measure<=0.0=>return Err(invalid("Invalid decoration beat rate")),
             _=>{}
         }
         if self.opacity.is_some_and(|o|!o.cycles_per_measure.is_finite()||o.cycles_per_measure<=0.0||o.mode>3){return Err(invalid("Invalid beat opacity"));}
@@ -90,8 +90,7 @@ impl AnimatedLayer{
         let opacity=if let (Some(opacity),Some(p))=(self.opacity,self.opacity_period()){
             let cycles=(period/p).round_ties_even().max(1.0);
             let phase=(index as f64*cycles/count as f64).fract();
-            let value=match opacity.mode{0=>phase,1=>1.0-phase,2=>1.0-(2.0*phase-1.0).abs(),_=> (2.0*phase-1.0).abs()};
-            (value*255.0).round_ties_even()as u8
+            beat_alpha(opacity, phase)
         }else{self.base.colour[3]};
         (frame,opacity)
     }
@@ -104,6 +103,42 @@ impl AnimatedLayer{
         }
         layer
     }
+
+    pub fn authored_layer(&self, elapsed: f64, measure: Option<f64>, pose: Pose, resize: bool) -> Option<Layer> {
+        let frames = self.frames.len();
+        let automatic = |fps, looping| {
+            let index = (elapsed * fps) as usize;
+            if looping { index % frames } else { index.min(frames - 1) }
+        };
+        let frame = if frames == 0 {
+            usize::MAX
+        } else {
+            match self.timing {
+                Timing::Static => usize::MAX,
+                Timing::Automatic { fps, looping } => automatic(fps, looping),
+                Timing::Beat { cycles_per_measure, idle_fps, looping } => match measure {
+                    Some(measure) => ((measure * cycles_per_measure).rem_euclid(1.0) * frames as f64) as usize,
+                    None if idle_fps > 0.0 => automatic(idle_fps, looping),
+                    None => usize::MAX,
+                },
+            }
+        };
+        let opacity = match (measure, self.opacity) {
+            (Some(measure), Some(opacity)) => beat_alpha(opacity, (measure * opacity.cycles_per_measure).rem_euclid(1.0)),
+            _ => self.base.colour[3],
+        };
+        project_pose(self.sample((frame, opacity)), pose, resize, self.opacity.is_some())
+    }
+}
+
+fn beat_alpha(opacity: BeatOpacity, phase: f64) -> u8 {
+    let value = match opacity.mode {
+        0 => phase,
+        1 => 1.0 - phase,
+        2 => 1.0 - (2.0 * phase - 1.0).abs(),
+        _ => (2.0 * phase - 1.0).abs(),
+    };
+    (value * 255.0).round_ties_even() as u8
 }
 /// Choose the longest-aligned common period with minimum speed adjustment, bounded by
 /// the 60-second reference budget unless one source already exceeds that duration.
@@ -228,6 +263,57 @@ pub struct StaticMask{
 }
 impl StaticMask{
     fn accepts(&self,order:i32)->bool{self.sorting_range.is_none_or(|(back,front)|back<order&&order<=front)}
+}
+
+#[derive(Default)]
+struct MaskRasters {
+    images: HashMap<Vec<usize>, Arc<RgbaImage>>,
+    bytes: u64,
+}
+
+impl MaskRasters {
+    fn draw(
+        &mut self, view: Viewport, layer: Layer, mode: MaskMode, ids: Vec<usize>,
+        mask_layer: impl Fn(usize) -> Layer,
+    ) -> io::Result<Option<Draw>> {
+        let inverse = mode == MaskMode::Outside;
+        let mask = if ids.is_empty() {
+            if mode == MaskMode::Inside {
+                return Ok(None);
+            }
+            None
+        } else {
+            let image = if let Some(image) = self.images.get(&ids) {
+                image.clone()
+            } else {
+                self.bytes = self.bytes.checked_add(u64::from(view.width) * u64::from(view.height) * 4)
+                    .filter(|bytes| *bytes <= 128 * 1024 * 1024).ok_or_else(|| invalid("Scene mask memory budget exceeded"))?;
+                let parts: Vec<_> = ids.iter().map(|&index| Draw { layer: mask_layer(index), mask: None }).collect();
+                let image = Arc::new(scene_render::render(view, &parts)?);
+                self.images.insert(ids, image.clone());
+                image
+            };
+            Some(Mask { image, inverse })
+        };
+        Ok(Some(Draw { layer, mask }))
+    }
+}
+
+/// Compose source layers at their authored viewport positions using Unity sorting ranges.
+pub fn render_authored(
+    view: Viewport, layers: impl IntoIterator<Item = (Layer, MaskMode)>, masks: &[StaticMask],
+) -> io::Result<RgbaImage> {
+    let mut rasters = MaskRasters::default();
+    let mut draws = Vec::new();
+    for (layer, mode) in layers {
+        let matching = if mode == MaskMode::None { Vec::new() } else {
+            masks.iter().enumerate().filter_map(|(index, mask)| mask.accepts(layer.order).then_some(index)).collect()
+        };
+        if let Some(draw) = rasters.draw(view, layer, mode, matching, |i| masks[i].layer.clone())? {
+            draws.push(draw);
+        }
+    }
+    scene_render::render(view, &draws)
 }
 pub fn threshold_mask(image:&RgbaImage,cutoff:f64)->io::Result<RgbaImage>{
     if !cutoff.is_finite()||!(0.0..=1.0).contains(&cutoff)||image.width()==0||image.height()==0{
@@ -368,8 +454,7 @@ fn bake_slot_frames(
     let view=Viewport{bounds,width:w.round_ties_even().max(1.0)as u32,height:h.round_ties_even().max(1.0)as u32};
     // Share mask rasters across frames when none of the mask nodes is animated.
     let animated_masks = motion.as_ref().is_some_and(|(motion, _)| !motion.scene.clips_for(mask_targets.iter().copied()).is_empty());
-    let mut mask_cache=HashMap::<Vec<usize>,Arc<RgbaImage>>::new();
-    let mut mask_bytes=0u64;
+    let mut mask_rasters = MaskRasters::default();
     let mut cached=HashMap::<Vec<(usize,u8)>,Arc<PackedFrame>>::new();
     let mut previous = None::<(Vec<(usize, u8)>, Vec<Pose>, Arc<PackedFrame>)>;
     let mut stored=0usize;let mut frames=Vec::new();
@@ -386,39 +471,26 @@ fn bake_slot_frames(
                     continue;
                 }
             }
-            if animated_masks { mask_cache.clear(); mask_bytes = 0; }
+            if animated_masks { mask_rasters = MaskRasters::default(); }
             let mut draw = Vec::new();
             for (i, (state, mode)) in states.iter().copied().zip(modes).enumerate() {
                 let Some(layer) = layer_at(i, state, poses.as_deref()) else { continue; };
-                let mut mask = None;
-                if *mode != MaskMode::None {
-                    let ids: Vec<_> = matching_masks[i].iter().copied().filter(|&index| {
-                        match (&motion, &poses) {
-                            (Some((motion, _)), Some(poses)) => poses[motion.masks[index]].active,
-                            _ => true,
-                        }
-                    }).collect();
-                    let inverse = *mode == MaskMode::Outside;
-                    if ids.is_empty() && !inverse { continue; }
-                    if !ids.is_empty() {
-                        let image = if let Some(image) = mask_cache.get(&ids) { image.clone() } else {
-                            mask_bytes = mask_bytes.checked_add(u64::from(view.width) * u64::from(view.height) * 4)
-                                .filter(|bytes| *bytes <= 128 * 1024 * 1024).ok_or_else(|| invalid("Decoration mask memory budget exceeded"))?;
-                            let parts: Vec<_> = ids.iter().map(|&index| {
-                                let mut layer = masks[index].layer.clone();
-                                if let (Some((motion, _)), Some(poses)) = (&motion, &poses) {
-                                    layer.matrix = poses[motion.masks[index]].world;
-                                }
-                                Draw { layer, mask: None }
-                            }).collect();
-                            let image = Arc::new(scene_render::render(view, &parts)?);
-                            mask_cache.insert(ids, image.clone());
-                            image
-                        };
-                        mask = Some(Mask { image, inverse });
+                let ids = matching_masks[i].iter().copied().filter(|&index| {
+                    match (&motion, &poses) {
+                        (Some((motion, _)), Some(poses)) => poses[motion.masks[index]].active,
+                        _ => true,
                     }
+                }).collect();
+                let mask_layer = |index: usize| {
+                    let mut layer = masks[index].layer.clone();
+                    if let (Some((motion, _)), Some(poses)) = (&motion, &poses) {
+                        layer.matrix = poses[motion.masks[index]].world;
+                    }
+                    layer
+                };
+                if let Some(layer) = mask_rasters.draw(view, layer, *mode, ids, mask_layer)? {
+                    draw.push(layer);
                 }
-                draw.push(Draw { layer, mask });
             }
             let frame=Arc::new(PackedFrame::encode(&scene_render::render(view,&draw)?)?);
             stored=stored.checked_add(frame.png.len()).filter(|&n|n<=MAX_PNG_BYTES).ok_or_else(||invalid("Packed decoration memory budget exceeded"))?;

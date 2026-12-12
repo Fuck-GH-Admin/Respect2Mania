@@ -110,7 +110,7 @@ fn beat_clip_activates_children_and_holds_the_authored_step() {
     let root = Node { parent: None, position: [0.0; 2], scale: [1.0; 2], rotation: [0.0, 0.0, 0.0, 1.0], active: false };
     let scene = Scene {
         nodes: vec![root, Node { parent: Some(0), active: true, ..root }],
-        clips: vec![Clip { duration: 0.5, playback: Playback::Beat(2.0), tracks: vec![
+        clips: vec![Clip { duration: 0.5, playback: Playback::Beat { rate: 2.0, idle: None }, tracks: vec![
             Track { node: 0, property: Property::Active, keys: vec![
                 Keyframe::unweighted(0.0, 0.0, 0.0, 0.0), Keyframe::unweighted(0.25, 1.0, 0.0, 0.0),
             ] },

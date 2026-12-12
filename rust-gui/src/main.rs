@@ -1,5 +1,6 @@
 //! Native GUI development workbench. Original note extraction uses the bounded asset adapter.
 mod export_preview;
+mod original_gear;
 #[cfg(feature = "video")]
 mod media_preview;
 
@@ -113,6 +114,10 @@ struct Workbench {
     textures: Vec<LaneTextures>,
     note_clock: Instant,
     stage: Option<StagePreview>,
+    show_original_gear: bool,
+    original_gear_mode: usize,
+    original_gear_speed: f64,
+    original_gear: Option<original_gear::OriginalGearPreview>,
     #[cfg(feature = "video")]
     media: Option<media_preview::MediaPreview>,
     speed: f64,
@@ -159,6 +164,7 @@ impl Workbench {
             status: "Rust development build — original and custom note export; other components pending.".into(),
             preview_key: None, textures: Vec::new(), note_clock: Instant::now(), speed: practice::DEFAULT_SPEED,
             stage: None,
+            show_original_gear: false, original_gear_mode: 4, original_gear_speed: 6.0, original_gear: None,
             #[cfg(feature = "video")]
             media: None,
             practice: None, sound_enabled:cfg!(feature="audio"), #[cfg(feature="audio")] audio:None,
@@ -706,7 +712,7 @@ impl Workbench {
             let enabled = self.aa.is_some() && self.loading.is_none();
             let active = self.media.as_ref().map(media_preview::MediaPreview::kind);
             let mut requested = None;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (kind, label) in [(StageVideo::Background, "DJMAX BGA"), (StageVideo::Failure, "DJMAX failure video")] {
                     let button = egui::SelectableLabel::new(active == Some(kind), label);
                     if ui.add_enabled(enabled, button).clicked() && active != Some(kind) { requested = Some(kind); }
@@ -717,6 +723,7 @@ impl Workbench {
                 self.stop_practice();
                 self.stop_audition();
                 self.stage = None;
+                self.original_gear = None;
                 let schema = self.tpk.trim();
                 let schema = (!schema.is_empty()).then(|| PathBuf::from(schema));
                 self.media = Some(media_preview::MediaPreview::start(ui.ctx().clone(), aa, schema, kind, self.sound_enabled));
@@ -728,7 +735,47 @@ impl Workbench {
                 return;
             }
         }
-        self.preview(ui);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.show_original_gear, false, "OSK preview");
+            ui.selectable_value(&mut self.show_original_gear, true, "DJMAX Gear preview");
+        });
+        if self.show_original_gear {
+            self.stop_practice();
+            self.stage = None;
+            self.preview_original_gear(ui);
+        } else {
+            self.original_gear = None;
+            self.preview(ui);
+        }
+    }
+
+    fn preview_original_gear(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for mode in [4, 5, 6, 8] {
+                ui.selectable_value(&mut self.original_gear_mode, mode, format!("{mode}B"));
+            }
+            let keys = practice::key_labels(self.original_gear_mode).expect("supported Gear mode");
+            ui.add(egui::DragValue::new(&mut self.original_gear_speed).range(1.0..=9.0)
+                .fixed_decimals(1).speed(0.1).prefix("DJMAX speed "));
+            ui.small(keys.join("  "));
+        });
+        let speed = (self.original_gear_speed * 10.0).round() as u16;
+        let request = self.aa.as_ref().zip(self.components.gear.as_ref()).map(|(aa, gear)| {
+            original_gear::Request {
+                aa: aa.clone(), schema: self.tpk.trim().to_owned(),
+                gear: gear.clone(), mode: self.original_gear_mode,
+            }
+        });
+        if self.original_gear.as_ref().map(|preview| &preview.request) != request.as_ref() {
+            self.original_gear = request.zip(self.catalog.as_ref()).and_then(|(request, catalog)| {
+                original_gear::OriginalGearPreview::start(request, catalog, ui.ctx(), speed)
+            });
+        }
+        if let Some(original) = &mut self.original_gear {
+            original.show(ui, speed);
+        } else {
+            ui.label("Select a Gear from the library.");
+        }
     }
 
     fn preview(&mut self,ui:&mut egui::Ui) {
@@ -913,7 +960,7 @@ impl eframe::App for Workbench{
         let show_stage = self.media.is_none();
         #[cfg(not(feature = "video"))]
         let show_stage = true;
-        if show_stage {
+        if show_stage && !self.show_original_gear {
             self.refresh_textures(ctx);
             self.input(ctx);
             self.update_stage(ctx);

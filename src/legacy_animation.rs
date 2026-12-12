@@ -30,9 +30,46 @@ pub struct Track {
 #[derive(Clone, Copy, Debug)]
 pub enum Playback {
     Settled,
+    Once,
     Loop,
     PingPong,
-    Beat(f64),
+    Beat {
+        rate: f64,
+        idle: Option<WrapMode>,
+    },
+    Key {
+        channel: usize,
+        phase: KeyPhase,
+        wrap: WrapMode,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum WrapMode {
+    Once,
+    Loop,
+    PingPong,
+}
+
+impl WrapMode {
+    fn time(self, elapsed: f64, duration: f64) -> (f64, bool) {
+        match self {
+            Self::Once => (elapsed.min(duration), elapsed <= duration),
+            Self::Loop if duration > 0.0 => (elapsed.rem_euclid(duration), true),
+            Self::PingPong if duration > 0.0 => {
+                let t = elapsed.rem_euclid(2.0 * duration);
+                (duration - (t - duration).abs(), true)
+            }
+            Self::Loop | Self::PingPong => (0.0, false),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyPhase {
+    Press,
+    Hold,
+    Release,
 }
 
 #[derive(Debug)]
@@ -48,10 +85,10 @@ impl Clip {
             return None;
         }
         match self.playback {
-            Playback::Settled => None,
+            Playback::Settled | Playback::Once | Playback::Key { .. } => None,
             Playback::Loop => Some(self.duration),
             Playback::PingPong => Some(2.0 * self.duration),
-            Playback::Beat(rate) => Some(BEAT_MEASURE_SECONDS / rate),
+            Playback::Beat { rate, .. } => Some(BEAT_MEASURE_SECONDS / rate),
         }
     }
 
@@ -66,6 +103,37 @@ impl Clip {
             _ => phase,
         };
         self.duration * fraction
+    }
+
+    fn authored_time(&self, elapsed: f64, measure: Option<f64>) -> Option<(f64, bool)> {
+        let duration = self.duration;
+        Some(match self.playback {
+            Playback::Settled => (duration, false),
+            Playback::Once => WrapMode::Once.time(elapsed, duration),
+            Playback::Loop => WrapMode::Loop.time(elapsed, duration),
+            Playback::PingPong => WrapMode::PingPong.time(elapsed, duration),
+            Playback::Beat { rate, idle } => match measure {
+                Some(measure) => ((measure * rate).rem_euclid(1.0) * duration, true),
+                None => idle?.time(elapsed, duration),
+            },
+            Playback::Key { .. } => return None,
+        })
+    }
+
+    fn key_time(&self, key_events: &[Option<(KeyPhase, f64)>]) -> Option<(f64, bool)> {
+        let Playback::Key {
+            channel,
+            phase,
+            wrap,
+        } = self.playback
+        else {
+            return None;
+        };
+        let (active, elapsed) = key_events.get(channel).copied().flatten()?;
+        if active != phase {
+            return None;
+        }
+        Some(wrap.time(elapsed, self.duration))
     }
 }
 
@@ -148,12 +216,45 @@ impl Scene {
         elapsed: f64,
         fitted_period: f64,
     ) -> io::Result<Vec<Pose>> {
+        let clips = clips.iter().map(|&index| {
+            let clip = &self.clips[index];
+            (
+                clip,
+                clip.time(elapsed, fitted_period),
+                !matches!(clip.playback, Playback::Settled),
+            )
+        });
+        self.sample_poses(clips, |_| false)
+    }
+
+    /// Sample original clip durations and the chart measure independently.
+    pub fn sample_authored(
+        &self,
+        elapsed: f64,
+        measure: Option<f64>,
+        key_events: &[Option<(KeyPhase, f64)>],
+        hidden: impl Fn(usize) -> bool,
+    ) -> io::Result<Vec<Pose>> {
+        let clips = self.clips.iter().filter_map(|clip| {
+            let (time, playing) = clip.authored_time(elapsed, measure)?;
+            Some((clip, time, playing))
+        });
+        let key_clips = self.clips.iter().filter_map(|clip| {
+            let (time, playing) = clip.key_time(key_events)?;
+            Some((clip, time, playing))
+        });
+        self.sample_poses(clips.chain(key_clips), hidden)
+    }
+
+    fn sample_poses<'a>(
+        &self,
+        clips: impl Iterator<Item = (&'a Clip, f64, bool)>,
+        hidden: impl Fn(usize) -> bool,
+    ) -> io::Result<Vec<Pose>> {
         let mut nodes = self.nodes.clone();
         let mut styles = vec![Style::default(); nodes.len()];
         let mut euler_z = vec![None; nodes.len()];
-        for &index in clips {
-            let clip = &self.clips[index];
-            let time = clip.time(elapsed, fitted_period);
+        for (clip, time, playing) in clips {
             for track in &clip.tracks {
                 let step = matches!(track.property, Property::Active);
                 let Some(value) = unity_curves::sample(&track.keys, time, step) else {
@@ -173,7 +274,7 @@ impl Scene {
                     Property::Colour(channel) => style.colour[channel] = Some(value),
                     Property::Alpha => {
                         style.alpha = Some(value);
-                        if !matches!(clip.playback, Playback::Settled) {
+                        if playing {
                             style.playing_alpha = Some(value);
                         }
                     }
@@ -194,7 +295,7 @@ impl Scene {
             let local = Affine::from_pose(node.position, node.scale, rotation)?;
             poses.push(Pose {
                 world: parent.map_or(local, |pose| pose.world.compose(local)),
-                active: node.active && parent.is_none_or(|pose| pose.active),
+                active: node.active && !hidden(index) && parent.is_none_or(|pose| pose.active),
                 style: styles[index],
             });
         }
