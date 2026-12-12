@@ -371,3 +371,30 @@ mask_body=ptr("mask","mask-go")+ptr("mask","sprite-green")+pack("<if3i",1,0.5,1,
 entries.append(obj("mask",331,mask_nodes,mask_body))
 (out/"decoration-gear.bundle").write_bytes(unityfs(entries))
 print("Synthetic Gear decoration prefab: overlapping side, looping SpriteAnimator and footer")
+
+
+# Ogg signature + deliberately non-UTF8 bytes, not a decodable audio sample.
+# This verifies exact TextAsset byte transport; decoding/playback is separate.
+packs=out/"Packs"
+packs.mkdir(exist_ok=True)
+names=["container","fever-default","fever-alt","clear-maxcombo","clear-perfect","bad"]
+cab_names={name:"CAB-sounds-"+name for name in names}
+sources=[
+    ("fever/default_fever_start.bytes","fever-default",b"OggS\xff\x80"),
+    ("fever/alt_fever_start.bytes","fever-alt",b"OggS\x11\x80"),
+    ("clear/default_maxcombo.bytes","clear-maxcombo",b"OggS\xfe\x01"),
+    ("clear/default_perfectplay.bytes","clear-perfect",b"OggS\xfd\x02"),
+    ("clear/bad_perfect.bytes","bad",b"not ogg"),
+]
+entries=[]
+body=pack("<i",len(sources))
+for address,name,data in sources:
+    body+=string_bytes("assets/bundledatas/soundpack/"+address)+ptr("container",name)
+    # TextAsset's binary m_Script is stored as a length-prefixed string in Unity.
+    nodes=[(0,"TextAsset","Base",-1,0)]+string_nodes(1,"m_Name")+string_nodes(1,"m_Script")
+    script=string_bytes(name)+pack("<i",len(data))+data+bytes((-len(data))%4)
+    entries.append(obj(name,49,nodes,script))
+entries.append(obj("container",142,container_nodes,body))
+(packs/"synthetic-sounds.pack").write_bytes(unityfs(entries))
+(packs/"not-a-unity-pack.txt").write_text("fixture noise",encoding="utf-8")
+print("Synthetic binary soundpack: exact payload extraction, not decodable audio")

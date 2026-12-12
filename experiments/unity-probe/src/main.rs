@@ -57,10 +57,35 @@ fn run()->Result<(),String>{
         println!("Respect2Mania parser bridge probe: unity-asset-binary 0.2.0 + native UnityFS");
         return Ok(());
     }
+    if args.first().is_some_and(|a|a=="--list-sounds"){
+        if args.len()!=2{return Err("Usage: --list-sounds <local Packs directory>".into());}
+        use respect2mania_unity_probe::sounds::{SoundIndex,Category};
+        let index=SoundIndex::scan(Path::new(&args[1]))?;
+        for category in [Category::Fever,Category::Clear]{
+            println!("{category:?}");
+            for name in index.names(category){println!("  {name}: {}",index.events(category,name)?.join(", "));}
+        }
+        if index.skipped_packs>0{eprintln!("{} nonmatching or unreadable pack files skipped",index.skipped_packs);}
+        return Ok(());
+    }
+    if args.first().is_some_and(|a|a=="--expect-sounds"){
+        if args.len()!=3{return Err("Usage: --expect-sounds <synthetic Packs directory> <output.osk>".into());}
+        use respect2mania_unity_probe::sounds::{SoundIndex,Category};
+        let index=SoundIndex::scan(Path::new(&args[1]))?;
+        if index.names(Category::Fever)!=["default","alt"]||index.names(Category::Clear)!=["default"]||
+           index.events(Category::Clear,"default")?!=["maxcombo","perfect"]||
+           index.read(Category::Fever,"default","fever_start")?!=b"OggS\xff\x80"{
+            return Err("Synthetic sound index or exact payload mismatch".into());
+        }
+        let mut skin=respect2mania::osk::custom_skin(&[4],&Default::default(),false).map_err(|e|e.to_string())?;
+        index.add_to_skin(&mut skin,Some("default"),Some("default"))?;
+        respect2mania::osk::write_skin(&skin,Path::new(&args[2]),"Synthetic Ogg payload fixture","Respect2Mania").map_err(|e|e.to_string())?;
+        println!("PASS Fever/Clear pack index, exact binary TextAsset payload and OSK sound entries (not audio decoding)");return Ok(());
+    }
     if args.first().is_some_and(|a|a=="--note-export"){
         // All source files are discovered from the supplied local installation and selected catalog entry.
         // Original/custom note plus explicitly selected base Gear and effects.
-        if args.len()<4{return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr] [--judgement <name>] [--coolbomb <name>] [--combo <name>] [--gear <name>] [--decorations] [--animate-sides] [--left|--right|--bottom <follow|none|GearName>] [--compact-health] [--no-stage-lights] [--no-hit-explosions]".into());}
+        if args.len()<4{return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr] [--judgement <name>] [--coolbomb <name>] [--combo <name>] [--gear <name>] [--decorations] [--animate-sides] [--left|--right|--bottom <follow|none|GearName>] [--compact-health] [--fever-sound <preset>] [--clear-sound <preset>] [--no-stage-lights] [--no-hit-explosions]".into());}
         let install=respect2mania::steam::manual_installation(Path::new(&args[1])).map_err(|e|e.to_string())?;
         let name=args[2].to_str().ok_or("Note name must be UTF-8")?;
         let output=Path::new(&args[3]);
@@ -69,7 +94,8 @@ fn run()->Result<(),String>{
         let mut upscroll=false;let mut lr=false;let mut index=4;
         let mut gear=None;let mut decorations=false;let mut animate_sides=false;
         let mut decoration_choices=std::array::from_fn(|_|respect2mania_unity_probe::selection::DecorationChoice::Follow);
-        let mut native_health=true;let mut no_lights=false;let mut judgement=None;let mut coolbomb=None;let mut combo=None;let mut no_explosions=false;
+        let mut native_health=true;
+        let mut fever_sound=None;let mut clear_sound=None;let mut no_lights=false;let mut judgement=None;let mut coolbomb=None;let mut combo=None;let mut no_explosions=false;
         while index<args.len(){
             let arg=args[index].to_str().ok_or("Flag must be UTF-8")?;
             match arg {
@@ -79,6 +105,10 @@ fn run()->Result<(),String>{
                 "--decorations"=>decorations=true,
                 "--animate-sides"=>{decorations=true;animate_sides=true;},
                 "--compact-health"=>native_health=false,
+                "--fever-sound"|"--clear-sound"=>{
+                    index+=1;let value=args.get(index).and_then(|s|s.to_str()).ok_or("Missing sound preset")?.to_owned();
+                    if arg=="--fever-sound"{fever_sound=Some(value);}else{clear_sound=Some(value);}
+                },
                 "--left"|"--right"|"--bottom"=>{
                     index+=1;let value=args.get(index).and_then(|s|s.to_str()).ok_or("Missing decoration selection")?;
                     let slot=match arg{"--left"=>0,"--right"=>1,_=>2};
@@ -113,6 +143,11 @@ fn run()->Result<(),String>{
             judgement:judgement.clone(),coolbomb,combo:combo.clone(),hit_explosions:!no_explosions,
         };
         for warning in selection.apply(&mut store,&install.aa,&catalog,&mut skin)?{eprintln!("{warning}");}
+        if fever_sound.is_some()||clear_sound.is_some(){
+            use respect2mania_unity_probe::sounds::{SoundIndex,packs_for};
+            let index=SoundIndex::scan(&packs_for(&install.aa)?)?;
+            index.add_to_skin(&mut skin,fever_sound.as_deref(),clear_sound.as_deref())?;
+        }
         let title=respect2mania::layout::automatic_skin_name(gear.as_deref(),Some(name),judgement.as_deref(),combo.as_deref());
         let saved=respect2mania::osk::write_skin(&skin,output,&title,"DJMAX RESPECT V").map_err(|e|e.to_string())?;
         println!("{} (development export: notes, Gear, selected idle decorations and effects; advanced animations pending)",saved.display());return Ok(());

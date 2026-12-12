@@ -51,6 +51,8 @@ jobs:
           cargo +1.99.0 tree --manifest-path experiments/unity-probe/Cargo.toml --locked -e features > build/unity-probe-audit/features.txt
           python experiments/unity-probe/audit_api.py build/unity-probe-audit/metadata.json | tee build/unity-probe-audit/api.txt
           cp experiments/unity-probe/Cargo.lock build/unity-probe-audit/Cargo.lock
+      - name: Run isolated adapter unit tests
+        run: cargo +1.99.0 test --manifest-path experiments/unity-probe/Cargo.toml --locked --lib --target-dir build/unity-probe-target
       - name: Compile isolated object probe
         run: cargo +1.99.0 build --manifest-path experiments/unity-probe/Cargo.toml --locked --release --target-dir build/unity-probe-target
       - name: Synthetic object enumeration and size
@@ -73,6 +75,8 @@ jobs:
           "$binary" --expect-tight-sprite build/unity-probe-fixtures/tight-sprite.bundle build/unity-probe-audit/tight-sprite.png | tee build/unity-probe-audit/tight-test.txt
           "$binary" --expect-decorations build/unity-probe-fixtures/decoration-gear.bundle build/unity-probe-audit/decoration-fixture.osk | tee build/unity-probe-audit/decoration-test.txt
           python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/decoration-fixture.osk'); assert z.testzip() is None; assert 'mania-stage-bottom-0@2x.png' in z.namelist(); assert 'respect2mania/left/000.png' in z.namelist(); assert b'StageBottom: mania-stage-bottom' in z.read('skin.ini'); import json; hud=json.loads(z.read('MainHUDComponents.json')); assert any(c['Type']=='osu.Game.Skinning.LegacyHealthDisplay, osu.Game' and c['Rotation']==-90 for c in hud['DrawableInfo']['global'])"
+          "$binary" --expect-sounds build/unity-probe-fixtures/Packs build/unity-probe-audit/sound-fixture.osk | tee build/unity-probe-audit/sound-test.txt
+          python -c "import zipfile; z=zipfile.ZipFile('build/unity-probe-audit/sound-fixture.osk'); assert z.testzip() is None; assert z.read('respect2mania/sounds/fever_start.ogg') == bytes([79,103,103,83,255,128]); assert z.read('respect2mania/sounds/perfect.ogg') == bytes([79,103,103,83,253,2])"
           wc -c "$binary" | tee build/unity-probe-audit/object-binary-size.txt
           echo 'Object/texture bridge development only; not a complete app measurement.' >> build/unity-probe-audit/object-binary-size.txt
       - name: Preserve audit evidence
