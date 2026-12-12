@@ -235,3 +235,66 @@ font_pixels=bytes(channel for row in [20,10] for digit in range(10) for column i
 entries.append(obj("texture",28,texture_nodes,pack("<iiii",20,2,4,len(font_pixels))+font_pixels))
 (out / "combo-prefab.bundle").write_bytes(unityfs(entries))
 print("Synthetic combo prefab: 10 atlas glyphs")
+
+
+# Gear controller/transform fixture. Separate CABs exercise correct pointer owners.
+names=["container","root","root-tr","buttons","buttons-script","gear-controller","gear-script",
+       "idle","idle-tr","idle-renderer","active","active-tr","active-renderer","active-controller",
+       "beam","beam-tr","beam-renderer","beam-controller","line","line-tr","line-renderer",
+       "health","health-tr","health-renderer","hp","progress","sprite","texture"]
+cab_names={name:"CAB-gear-"+name for name in names}
+entries=[]
+def gear_transform(owner,game_object,children,position=(0,0),father=None):
+    nodes=[(0,"Transform","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject")
+    nodes+=vector_nodes(1,"m_Children",ptr_nodes(3,"Transform","data"))+ptr_nodes(1,"Transform","m_Father")
+    nodes+=vec_fields(1,"Vector3f","m_LocalPosition",["x","y","z"])
+    nodes+=vec_fields(1,"Vector3f","m_LocalScale",["x","y","z"])
+    nodes+=vec_fields(1,"Quaternionf","m_LocalRotation",["x","y","z","w"])
+    body=ptr(owner,game_object)+pack("<i",len(children))+b"".join(ptr(owner,c) for c in children)
+    body+=ptr(owner,father) if father else pack("<iq",0,0)
+    body+=pack("<10f",*position,0,1,1,1,0,0,0,1)
+    return obj(owner,4,nodes,body)
+def gear_renderer(owner,go_name,size,colour=(1,1,1,1)):
+    nodes=[(0,"SpriteRenderer","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject")+ptr_nodes(1,"Sprite","m_Sprite")
+    nodes+=scalar(1,"int","m_FlipX")+scalar(1,"int","m_FlipY")+scalar(1,"int","m_DrawMode")
+    nodes+=vec_fields(1,"Vector2f","m_Size",["x","y"])+vec_fields(1,"ColorRGBA","m_Color",["r","g","b","a"])
+    body=ptr(owner,go_name)+ptr(owner,"sprite")+pack("<3i6f",0,0,1,*size,*colour)
+    return obj(owner,212,nodes,body)
+def controller_owner(owner,go_name):
+    return obj(owner,114,[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject"),ptr(owner,go_name))
+entries.append(obj("container",142,container_nodes,pack("<i",1)+string_bytes("Assets/Fixture/Gear.prefab")+ptr("container","root")))
+entries.append(go("root","Root",["root-tr","buttons","gear-controller"]))
+children=["idle-tr","active-tr","beam-tr","line-tr","health-tr"]
+entries.append(gear_transform("root-tr","root",children))
+for name,label,position,renderer_size in [
+    ("idle","btn",(0,-350),(80,40)),("active","btnhit",(0,-350),(82,42)),
+    ("beam","Beam",(0,-240),(20,120)),("line","JudgmentLine",(0,-214),(480,4)),
+    ("health","Health",(0,0),(120,5))]:
+    # Deliberately keep animator controller pointers out of the GameObject's component
+    # list; Gear's named bindings point to them directly, as in the legacy reader.
+    entries.append(go(name,label,[name+"-tr",name+"-renderer"]))
+    entries.append(gear_transform(name+"-tr",name,[],position,"root-tr"))
+    entries.append(gear_renderer(name+"-renderer",name,renderer_size))
+entries.append(controller_owner("active-controller","active"))
+entries.append(controller_owner("beam-controller","beam"))
+entries.append(obj("buttons-script",115,[(0,"MonoScript","Base",-1,0)]+string_nodes(1,"m_ClassName"),string_bytes("SteamGearButtonsController")))
+buttons_nodes=[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"MonoScript","m_Script")
+row=[(3,"TrackButton","data",44,0)]+scalar(4,"int","m_keyMode")+scalar(4,"int","m_trackId")
+row+=ptr_nodes(4,"GameObject","m_btnDefault")+ptr_nodes(4,"MonoBehaviour","m_btnPressAnim")+ptr_nodes(4,"MonoBehaviour","m_keyPressBarAnim")
+buttons_nodes+=vector_nodes(1,"m_trackButtons",row)
+tracks=[(mode,track) for mode,track_list in [(4,range(3,7)),(5,range(3,8)),(6,range(3,9)),(8,[10,3,4,5,6,7,8,11])] for track in track_list]
+buttons_body=ptr("buttons","buttons-script")+pack("<i",len(tracks))
+for mode,track in tracks:
+    buttons_body+=pack("<ii",mode,track)+ptr("buttons","idle")+ptr("buttons","active-controller")+ptr("buttons","beam-controller")
+entries.append(obj("buttons",114,buttons_nodes,buttons_body))
+entries.append(obj("gear-script",115,[(0,"MonoScript","Base",-1,0)]+string_nodes(1,"m_ClassName"),string_bytes("SteamGearControllerV2")))
+nodes=[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"MonoScript","m_Script")+ptr_nodes(1,"MonoBehaviour","m_hp")
+entries.append(obj("gear-controller",114,nodes,ptr("gear-controller","gear-script")+ptr("gear-controller","hp")))
+nodes=[(0,"MonoBehaviour","Base",-1,0)]+scalar(1,"int","m_Enabled")+ptr_nodes(1,"MonoBehaviour","m_spriteProgressBar")
+entries.append(obj("hp",114,nodes,pack("<i",1)+ptr("hp","progress")))
+entries.append(obj("progress",114,[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"SpriteRenderer","m_spriteBar"),ptr("progress","health-renderer")))
+sprite_body=pack("<11f",0,0,2,2,0,0,0,0,0.5,0.5,100)+ptr("sprite","texture")+pack("<6fI",0,0,2,2,0,0,2)
+entries.append(obj("sprite",213,sprite_nodes,sprite_body))
+entries.append(obj("texture",28,texture_nodes,pack("<iiii",2,2,4,len(pixel_data))+pixel_data))
+(out/"gear-prefab.bundle").write_bytes(unityfs(entries))
+print("Synthetic Gear prefab: authored transforms, button bindings, beam and health")

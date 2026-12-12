@@ -1,7 +1,7 @@
 //! Read-only DJMAX prefab and original note adapter. No game assets are written or redistributed.
 use crate::{AssetStore,ObjectId,get_int};
 use respect2mania::{catalog::Asset,layout::source_lanes,note_design::Lane,original_notes::{self,SourceLanes},sprite::{self,BottomRect,SpriteImage,UnpackTransform}};
-use image::RgbaImage;
+use image::{RgbaImage,imageops};
 use std::{collections::{BTreeSet,HashMap,HashSet},path::Path,sync::Arc};
 use unity_asset_binary::object::UnityObject;
 use unity_asset_core::UnityValue;
@@ -434,5 +434,199 @@ impl AssetStore{
         }
         if result.len()!=10{return Err("Combo font atlas missing decimal digits".into());}
         Ok(result)
+    }
+}
+
+
+// Gear extraction. The original renderer's world pose is needed for keycap projection.
+// Native dynamic decoration layers and health HUD positioning are handled separately.
+use respect2mania::gear::{self,Affine,Gear,KeyArt,KeyBeam,KeyPair,KeyPose};
+fn boolean(v:&UnityValue)->Result<bool,String>{
+    v.as_bool().or_else(||v.as_i64().map(|n|n!=0)).ok_or_else(||"Invalid bool field".into())
+}
+fn rgba(v:&UnityValue)->Result<[u8;4],String>{
+    Ok(vector(v,["r","g","b","a"])?.map(|n|(n.clamp(0.0,1.0)*255.0).round_ties_even()as u8))
+}
+fn tint(img:&mut RgbaImage,colour:[u8;4]){
+    if colour==[255;4]{return;}
+    for pixel in img.pixels_mut(){for (channel,multiplier) in pixel.0.iter_mut().zip(colour){*channel=(u16::from(*channel)*u16::from(multiplier)/255)as u8;}}
+}
+impl AssetStore{
+    fn components_of(&mut self,id:ObjectId)->Result<Vec<ObjectId>,String>{
+        if self.class_id(id)?!=1{return Err("Expected GameObject".into());}
+        let object=self.read(id)?;
+        array(property(&object,"m_Component")?)?.iter().map(|row|self.resolve_value(id.cab,component_pointer(row)?))
+            .filter_map(|r|match r{Ok(Some(id))=>Some(Ok(id)),Ok(None)=>None,Err(e)=>Some(Err(e))}).collect()
+    }
+    fn owner(&mut self,component:ObjectId)->Result<ObjectId,String>{
+        let obj=self.read(component)?;
+        required(self.resolve_value(component.cab,property(&obj,"m_GameObject")?)?,"component owner")
+    }
+    fn transform_of(&mut self,component:ObjectId)->Result<ObjectId,String>{
+        let owner=self.owner(component)?;
+        for id in self.components_of(owner)?{if matches!(self.class_id(id)?,4|224){return Ok(id);}}
+        Err("Renderer has no Transform".into())
+    }
+    fn world_matrix(&mut self,mut id:ObjectId)->Result<Affine,String>{
+        let mut result=Affine::IDENTITY;let mut seen=HashSet::new();
+        loop{
+            if !seen.insert(id)||seen.len()>256{return Err("Cyclic or excessive Transform ancestry".into());}
+            if !matches!(self.class_id(id)?,4|224){return Err("Invalid Transform class".into());}
+            let object=self.read(id)?;
+            let position=vector(property(&object,"m_LocalPosition")?,["x","y"])?;
+            let scale=vector(property(&object,"m_LocalScale")?,["x","y"])?;
+            let rotation=vector(property(&object,"m_LocalRotation")?,["x","y","z","w"])?;
+            let local=Affine::from_pose(position,scale,rotation).map_err(|e|e.to_string())?;
+            result=local.compose(result);
+            let Some(parent)=self.resolve_value(id.cab,property(&object,"m_Father")?)? else{break;};
+            id=parent;
+        }
+        Ok(result)
+    }
+    fn renderer_sprite(&mut self,renderer:ObjectId)->Result<Option<(SpriteImage,[f64;2],[u8;4])>,String>{
+        let obj=self.read(renderer)?;
+        if obj.class_id()!=212{return Err("Expected SpriteRenderer".into());}
+        let Some(id)=self.resolve_value(renderer.cab,property(&obj,"m_Sprite")?)? else{return Ok(None)};
+        let flip_x=boolean(property(&obj,"m_FlipX")?)?;
+        let flip_y=boolean(property(&obj,"m_FlipY")?)?;
+        let sprite=self.decode_sprite(id,flip_x,flip_y)?;
+        let draw_mode=property(&obj,"m_DrawMode")?.as_i64().ok_or("Invalid SpriteRenderer draw mode")?;
+        let size=if draw_mode!=0{vector(property(&obj,"m_Size")?,["x","y"])?}
+        else{[f64::from(sprite.image.width())/sprite.pixels_per_unit,f64::from(sprite.image.height())/sprite.pixels_per_unit]};
+        let colour=rgba(property(&obj,"m_Color")?)?;
+        Ok(Some((sprite,size,colour)))
+    }
+    fn gear_art(&mut self,root:ObjectId,names:&[&str])->Result<Option<KeyArt>,String>{
+        let mut best=None;let mut rank=usize::MAX;
+        for node in self.walk_gameobjects(root)?{
+            let leaf=node.path.last().map(String::as_str).unwrap_or("");
+            let r=names.iter().position(|name|name.eq_ignore_ascii_case(leaf)).unwrap_or(names.len());
+            if r>=rank{continue;}
+            for component in node.components{
+                if self.class_id(component)?!=212{continue;}
+                let object=self.read(component)?;
+                if self.resolve_value(component.cab,property(&object,"m_Sprite")?)?.is_some(){
+                    best=Some(component);rank=r;break;
+                }
+            }
+        }
+        let Some(renderer)=best else{return Ok(None)};
+        let Some((sprite,size,_))=self.renderer_sprite(renderer)? else{return Ok(None)};
+        let transform=self.transform_of(renderer)?;
+        let matrix=self.world_matrix(transform)?;
+        let pose=KeyPose::from_sprite(matrix,size,sprite.pivot).map_err(|e|e.to_string())?;
+        Ok(Some(KeyArt{image:Arc::new(sprite.image),pose:Some(pose)}))
+    }
+    fn read_gear_beam(&mut self,component:ObjectId)->Result<Option<KeyBeam>,String>{
+        let owner=self.owner(component)?;
+        let mut renderer=None;let mut transform=None;
+        for id in self.components_of(owner)?{
+            match self.class_id(id)?{212 if renderer.is_none()=>renderer=Some(id),4|224 if transform.is_none()=>transform=Some(id),_=>{}}
+        }
+        let Some(renderer)=renderer else{return Ok(None)};
+        let Some((sprite,size,colour))=self.renderer_sprite(renderer)? else{return Ok(None)};
+        let transform=self.read(transform.ok_or("Gear beam has no Transform")?)?;
+        let position=vector(property(&transform,"m_LocalPosition")?,["x","y"])?;
+        let scale=vector(property(&transform,"m_LocalScale")?,["x","y"])?;
+        let height=size[1]*scale[1].abs();
+        let pixels=(height*gear::SOURCE_SCALE*gear::LEGACY_SCALE).round_ties_even().max(1.0);
+        if !pixels.is_finite()||pixels>8192.0||u64::from(sprite.image.width())*pixels as u64>16_777_216{return Err("Gear beam image size outside budget".into());}
+        let image=imageops::resize(&sprite.image,sprite.image.width(),pixels as u32,imageops::FilterType::Lanczos3);
+        let bottom=position[1]-height*sprite.pivot[1];
+        let offset=((gear::HIT_Y-bottom)*gear::SOURCE_SCALE).round_ties_even();
+        if !offset.is_finite()||offset.abs()>1_000_000.0{return Err("Invalid Gear beam offset".into());}
+        Ok(Some(KeyBeam{image:Arc::new(image),offset:offset as i32,colour}))
+    }
+    fn extract_gear_health(&mut self,controller:ObjectId)->Result<Option<Arc<RgbaImage>>,String>{
+        let object=self.read(controller)?;
+        let Some(value)=object.get("m_hp")else{return Ok(None)};
+        let Some(hp)=self.resolve_value(controller.cab,value)? else{return Ok(None)};
+        let data=self.read(hp)?;
+        if !boolean(property(&data,"m_Enabled")?)?{return Ok(None);}
+        let Some(progress)=self.resolve_value(hp.cab,property(&data,"m_spriteProgressBar")?)? else{return Ok(None)};
+        let data=self.read(progress)?;
+        let Some(renderer)=self.resolve_value(progress.cab,property(&data,"m_spriteBar")?)? else{return Ok(None)};
+        let Some((mut sprite,_,colour))=self.renderer_sprite(renderer)? else{return Ok(None)};
+        tint(&mut sprite.image,colour);Ok(Some(Arc::new(sprite.image)))
+    }
+    pub fn extract_gear(&mut self,root:ObjectId,modes:&[usize],lr:bool)->Result<Gear,String>{
+        if modes.is_empty(){return Err("No Gear target modes".into());}
+        let mut required_modes=BTreeSet::new();
+        for &mode in modes{for (source,_) in source_lanes(mode,lr).ok_or("Invalid Gear target mode")?{required_modes.insert(source);}}
+        let mut gear=Gear::default();let mut controller=None;
+        let nodes=self.walk_gameobjects(root)?;
+        for node in nodes{
+            let leaf=node.path.last().map(String::as_str).unwrap_or("");
+            if leaf.eq_ignore_ascii_case("judgmentline")&&gear.line.is_none(){
+                if let Some(id)=self.first_sprite(&node.components)?{
+                    let art=self.decode_sprite_art(id)?;
+                    gear.line=Some(Arc::new(original_notes::resized(&art.image,768).map_err(|e|e.to_string())?));
+                }
+            }
+            if node.path.len()>=2&&node.path[node.path.len()-2]=="BgPanel"&&leaf=="BG"{
+                if let Some(id)=self.first_sprite(&node.components)?{
+                    let art=self.decode_sprite_art(id)?;
+                    gear.colour=gear::background_colour(&art.image).map_err(|e|e.to_string())?;
+                }
+            }
+            if controller.is_none()||node.path.len()==1{
+                for &component in &node.components{
+                    match self.script_name(component)?.as_deref(){
+                        Some("SteamGearButtonsController")=>controller=Some(component),
+                        Some("SteamGearControllerV2")=>gear.health=self.extract_gear_health(component)?,
+                        _=>{}
+                    }
+                }
+            }
+        }
+        let controller=controller.ok_or("SteamGearButtonsController not found")?;
+        let object=self.read(controller)?;
+        let rows=array(property(&object,"m_trackButtons")?)?;
+        let mut by_track=HashMap::new();
+        for row in rows{
+            let key=(get_int(row,"m_keyMode")?,get_int(row,"m_trackId")?);
+            if by_track.insert(key,row).is_some(){return Err("Duplicate Gear track binding".into());}
+        }
+        let mut cap_cache=HashMap::<(ObjectId,bool),Option<KeyArt>>::new();
+        let mut beam_cache=HashMap::<ObjectId,Option<KeyBeam>>::new();
+        for mode in required_modes{
+            let tracks:&[i64]=match mode{
+                4=>&[3,4,5,6],5=>&[3,4,5,6,7],6=>&[3,4,5,6,7,8],8=>&[10,3,4,5,6,7,8,11],
+                _=>return Err("Unsupported Gear source mode".into()),
+            };
+            let mut keys=vec![];
+            for &track in tracks{
+                let Some(row)=by_track.get(&(mode as i64,track))else{keys.push(KeyPair::default());continue;};
+                let mut pointer=|name:&str|->Result<Option<ObjectId>,String>{
+                    if let Some(value)=row.as_object().and_then(|v|v.get(name)){self.resolve_value(controller.cab,value)}
+                    else{Ok(None)}
+                };
+                let idle=pointer("m_btnDefault")?;
+                let active=pointer("m_btnPressAnim")?;
+                let beam=pointer("m_keyPressBarAnim")?;
+                let active=active.map(|id|self.owner(id)).transpose()?;
+                let mut pair=KeyPair::default();
+                for (root,down) in [(idle,false),(active,true)]{
+                    let Some(root)=root else{continue;};
+                    let key=(root,down);
+                    let art=if let Some(art)=cap_cache.get(&key){art.clone()}else{
+                        let art=self.gear_art(root,if down{&["btn","hit","btnhit"]}else{&["btn","btndeco"]})?;
+                        cap_cache.insert(key,art.clone());art
+                    };
+                    if down{pair.down=art;}else{pair.idle=art;}
+                }
+                if pair.idle.is_none()&&pair.down.is_none(){
+                    let blank=KeyArt{image:Arc::new(RgbaImage::new(16,16)),pose:None};pair.idle=Some(blank.clone());pair.down=Some(blank);
+                }
+                if let Some(beam)=beam{
+                    pair.beam=if let Some(art)=beam_cache.get(&beam){art.clone()}else{
+                        let art=self.read_gear_beam(beam)?;beam_cache.insert(beam,art.clone());art
+                    };
+                }
+                keys.push(pair);
+            }
+            gear.keys.insert(mode,keys);
+        }
+        Ok(gear)
     }
 }

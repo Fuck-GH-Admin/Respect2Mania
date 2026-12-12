@@ -101,6 +101,23 @@ fn run()->Result<(),String>{
         let saved=respect2mania::osk::write_skin(&skin,output,&title,"DJMAX RESPECT V").map_err(|e|e.to_string())?;
         println!("{} (development export: notes and explicitly selected effects; Gear pending)",saved.display());return Ok(());
     }
+    if args.first().is_some_and(|a|a=="--expect-gear"){
+        if args.len()!=3{return Err("Usage: --expect-gear <synthetic bundle> <output.osk>".into());}
+        let bundle=Path::new(&args[1]);let mut store=AssetStore::new();store.add_bundle(bundle)?;
+        let cabs=store.bundle_cabs(bundle)?;
+        let root=store.find_container(&cabs,"Assets/Fixture/Gear.prefab")?;
+        let modes=(1..=10).collect::<Vec<_>>();
+        let gear=store.extract_gear(root,&modes,true)?;
+        let pair=&gear.keys[&4][0];
+        let pose=pair.idle.as_ref().and_then(|a|a.pose).ok_or("Fixture keycap pose missing")?;
+        if (pose.center_y+350.0).abs()>0.001||pair.down.is_none()||pair.beam.is_none()||gear.health.is_none()||gear.line.is_none(){
+            return Err("Gear fixture binding or pose mismatch".into());
+        }
+        let mut skin=respect2mania::osk::custom_skin(&modes,&Default::default(),false).map_err(|e|e.to_string())?;
+        respect2mania::gear::apply_gear(&mut skin,&gear,true,true).map_err(|e|e.to_string())?;
+        respect2mania::osk::write_skin(&skin,Path::new(&args[2]),"Synthetic Gear fixture","Respect2Mania").map_err(|e|e.to_string())?;
+        println!("PASS Gear controller, authored keycaps, beam, judgment line, health and OSK");return Ok(());
+    }
     if args.first().is_some_and(|a|a=="--expect-combo"){
         if args.len()!=3{return Err("Usage: --expect-combo <synthetic bundle> <output.osk>".into());}
         let bundle=Path::new(&args[1]);let mut store=AssetStore::new();store.add_bundle(bundle)?;

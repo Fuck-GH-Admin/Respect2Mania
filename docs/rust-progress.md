@@ -257,3 +257,10 @@
 - 迁移 Unity 2D 仿射变换、Quaternion Z 旋转、Sprite pivot 世界包围盒、1K–10K / 8B LR Gear 源轨道映射。区分缺失按键、明确无 cap 的透明按键、idle/down 与原坐标。
 - 迁移原版背景平均色、轨道暗化（用户逐列配色仍优先）、hit line SD/@2x、按键原坐标投影、共享 beam 纹理与逐列 tint、缺失/关闭光效透明替代、紧凑血条 strip 与 scorebar-colour/bg 输出。遵循 converter.py 的固定 HitPosition、LEGACY_SCALE 与 fallback。原生血条 HUD/饰件布局和完整原版动态效果仍未实现。
 - 新增 Gear 转换核心的合成测试：世界坐标、轨道映射、按键投影、光效、血条和 OSK 字段/文件；不引入新依赖。本轮 CI 待回执，真实 Prefab 提取和实机客户端尚待验证。
+
+## R23 — Gear Prefab 资产提取
+
+- 接入 SteamGearButtonsController m_trackButtons；按真实 source 模式、TrackID 解析 idle/down/beam，保留已记录 capless 与缺失轨道差异。SpriteRenderer 的世界坐标通过 Transform 父链合成，支持 pivot、renderer size、镜像、Sprite 图集路径。
+- 读取原版 JudgmentLine、BgPanel/BG 色彩、SteamGearControllerV2 → HP → progress bar → SpriteRenderer 血条，提取颜色和素材；源血条位置及动画反馈尚未接入最终 HUD。
+- 复用核心 gear::apply_gear。新增 --expect-gear 端到端合成 Prefab 测试，验证按键状态、原坐标、beam、判定线、血条及 1K–10K OSK 文件和配置。新增 fixture 不含游戏资产。R23 CI 待回执。
+- 未引入新依赖；GUI/CLI 的实际 Gear 选择、侧/底饰件及原生 HUD 待下一阶段。真实 DJMAX 资源兼容性须按本机清单验收。
