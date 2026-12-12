@@ -60,14 +60,16 @@ fn run()->Result<(),String>{
     if args.first().is_some_and(|a|a=="--note-export"){
         // All source files are discovered from the supplied local installation and selected catalog entry.
         // Original/custom note plus explicitly selected base Gear and effects.
-        if args.len()<4{return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr] [--judgement <name>] [--coolbomb <name>] [--combo <name>] [--gear <name>] [--decorations] [--animate-sides] [--no-stage-lights] [--no-hit-explosions]".into());}
+        if args.len()<4{return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr] [--judgement <name>] [--coolbomb <name>] [--combo <name>] [--gear <name>] [--decorations] [--animate-sides] [--left|--right|--bottom <follow|none|GearName>] [--compact-health] [--no-stage-lights] [--no-hit-explosions]".into());}
         let install=respect2mania::steam::manual_installation(Path::new(&args[1])).map_err(|e|e.to_string())?;
         let name=args[2].to_str().ok_or("Note name must be UTF-8")?;
         let output=Path::new(&args[3]);
         let mut store=AssetStore::new();
         let mut modes=vec![4,5,6,8];let mut design=respect2mania::note_design::NoteDesign::default();
         let mut upscroll=false;let mut lr=false;let mut index=4;
-        let mut gear=None;let mut decorations=false;let mut animate_sides=false;let mut no_lights=false;let mut judgement=None;let mut coolbomb=None;let mut combo=None;let mut no_explosions=false;
+        let mut gear=None;let mut decorations=false;let mut animate_sides=false;
+        let mut decoration_choices=std::array::from_fn(|_|respect2mania_unity_probe::selection::DecorationChoice::Follow);
+        let mut native_health=true;let mut no_lights=false;let mut judgement=None;let mut coolbomb=None;let mut combo=None;let mut no_explosions=false;
         while index<args.len(){
             let arg=args[index].to_str().ok_or("Flag must be UTF-8")?;
             match arg {
@@ -76,6 +78,12 @@ fn run()->Result<(),String>{
                 "--no-stage-lights"=>no_lights=true,
                 "--decorations"=>decorations=true,
                 "--animate-sides"=>{decorations=true;animate_sides=true;},
+                "--compact-health"=>native_health=false,
+                "--left"|"--right"|"--bottom"=>{
+                    index+=1;let value=args.get(index).and_then(|s|s.to_str()).ok_or("Missing decoration selection")?;
+                    let slot=match arg{"--left"=>0,"--right"=>1,_=>2};
+                    decoration_choices[slot]=respect2mania_unity_probe::selection::DecorationChoice::parse(value);decorations=true;
+                },
                 "--gear"|"--judgement"|"--coolbomb"|"--combo"=>{
                     index+=1;
                     let value=args.get(index).and_then(|s|s.to_str()).ok_or("Missing component name")?.to_owned();
@@ -101,7 +109,7 @@ fn run()->Result<(),String>{
             respect2mania::osk::original_note_skin(&sources,&modes,&design,upscroll,lr)
         }.map_err(|e|e.to_string())?;
         let selection=respect2mania_unity_probe::selection::Components{
-            gear:gear.clone(),djmax_8k_lr:lr,stage_lights:!no_lights,decorations,animate_sides,
+            gear:gear.clone(),djmax_8k_lr:lr,stage_lights:!no_lights,decorations,animate_sides,decoration_choices,native_health,
             judgement:judgement.clone(),coolbomb,combo:combo.clone(),hit_explosions:!no_explosions,
         };
         for warning in selection.apply(&mut store,&install.aa,&catalog,&mut skin)?{eprintln!("{warning}");}

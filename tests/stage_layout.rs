@@ -58,3 +58,16 @@ fn native_health_geometry_and_hud_fallback(){
     assert!(!compact.extra.contains_key("MainHUDComponents.json"));
     assert_eq!(compact.images["scorebar-colour@2x.png"].width(),176);
 }
+
+
+#[test]
+fn independently_selected_decoration_without_base_gear(){
+    let decos=Decorations::from([(Slot::Right,seq(Slot::Right,16,40,0,false)),(Slot::Bottom,seq(Slot::Bottom,16,10,0,false))]);
+    let mut skin=custom_skin(&[1,4],&Default::default(),false).unwrap();
+    stage_layout::apply_optional_gear(&mut skin,None,&decos,false,false,false,false,true).unwrap();
+    assert!(skin.encoded_images.contains_key("mania-stage-right-44w.png"));
+    assert!(skin.rows[0].1.iter().any(|(k,v)|k=="HitPosition"&&v=="335"));
+    assert!(!skin.images.keys().any(|n|n.starts_with("gear-")));
+    assert!(!skin.extra.contains_key("MainHUDComponents.json"));
+    assert!(skin.images.contains_key("mania-stage-light-clear.png"));
+}

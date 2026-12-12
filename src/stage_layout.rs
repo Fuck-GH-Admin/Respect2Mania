@@ -189,7 +189,15 @@ pub fn apply(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,stage_lights:b
     apply_with_health(skin,gear,decos,lr,stage_lights,animate_sides,upscroll,true)
 }
 pub fn apply_with_health(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,stage_lights:bool,animate_sides:bool,upscroll:bool,native_health:bool)->io::Result<Vec<String>>{
-    if decos.is_empty(){return gear::apply_gear(skin,gear,lr,stage_lights);}
+    apply_optional_gear(skin,Some(gear),decos,lr,stage_lights,animate_sides,upscroll,native_health)
+}
+/// Allow independently selected decorations without inventing a base Gear.
+pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,lr:bool,stage_lights:bool,animate_sides:bool,upscroll:bool,native_health:bool)->io::Result<Vec<String>>{
+    if decos.is_empty(){
+        return if let Some(gear)=gear{gear::apply_gear(skin,gear,lr,stage_lights)}else{
+            if !stage_lights{gear::disable_stage_lights(skin);}Ok(vec![])
+        };
+    }
     for (&slot,seq) in decos{
         if seq.slot!=slot||seq.frames.is_empty()||!seq.fps.is_finite()||seq.fps<=0.0||seq.pixel_ratio!=2||!seq.bounds.valid(){
             return Err(invalid("Invalid baked decoration sequence"));
@@ -217,15 +225,16 @@ pub fn apply_with_health(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,st
         }
     }
     let modes=skin.rows.iter().map(|(mode,_)|*mode).collect::<Vec<_>>();
-    let hint=gear.line.as_ref().is_some_and(|img|decoration::alpha_bounds(img).is_some());
-    let dimmed=gear.colour.map(|n|(f64::from(n)*0.48).round_ties_even()as u8);
+    let hint=gear.and_then(|g|g.line.as_ref()).is_some_and(|img|decoration::alpha_bounds(img).is_some());
+    let fill=gear.map_or([0,0,0,0],|g|{let c=g.colour.map(|n|(f64::from(n)*0.48).round_ties_even()as u8);[c[0],c[1],c[2],255]});
     let mut backdrops=BTreeMap::new();
     let mut layouts=HashMap::<Layout,(String,Option<Arc<RgbaImage>>)>::new();
     let mut side_names=std::collections::HashSet::new();
     for mode in modes{
         let widths=column_widths(mode).ok_or_else(||invalid("Invalid decoration mode"))?;
         let width=widths.iter().sum::<u32>();let gear_width=width.max(216);
-        let key=gear::key_band(gear,mode,lr,hint,source_scale)?;
+        let key=gear.map(|g|gear::key_band(g,mode,lr,hint,source_scale)).transpose()?.flatten();
+        if gear.is_none()&&footer.is_some(){row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,"HitPosition",&FIXED_HIT_POSITION.to_string());}
         let footer_layout=footer.map(|d|->io::Result<_>{
             let w=dim(d.bounds.width()*source_scale)?.max(1);
             let h=dim(d.bounds.height()*source_scale)?.max(1);
@@ -254,16 +263,21 @@ pub fn apply_with_health(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,st
                 let image=if let Some(seq)=static_sides.get(&slot){
                     let art=seq.frames[0].decode()?;
                     let mut image=canvas(art.width()+amount,art.height())?;
-                    if amount>0{image=RgbaImage::from_pixel(image.width(),image.height(),Rgba([dimmed[0],dimmed[1],dimmed[2],255]));}
+                    if amount>0{image=RgbaImage::from_pixel(image.width(),image.height(),Rgba(fill));}
                     imageops::replace(&mut image,&art,if slot==Slot::Left{0}else{i64::from(amount)},0);image
-                }else if amount>0{RgbaImage::from_pixel(amount,2,Rgba([dimmed[0],dimmed[1],dimmed[2],255]))}
+                }else if amount>0{RgbaImage::from_pixel(amount,2,Rgba(fill))}
                 else{RgbaImage::new(1,1)};
                 store(skin,&prefix,&[Arc::new(PackedFrame::encode(&image)?)],60.0,true)?;
             }
             row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,key,&prefix);
         }
     }
-    let warnings=gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)?;
-    if native_health{gear::add_native_health(skin,gear,decos,source_scale,source_bottom,upscroll)?;}
-    Ok(warnings)
+    if let Some(gear)=gear{
+        let warnings=gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)?;
+        if native_health{gear::add_native_health(skin,gear,decos,source_scale,source_bottom,upscroll)?;}
+        Ok(warnings)
+    }else{
+        if !stage_lights{gear::disable_stage_lights(skin);}
+        Ok(vec![])
+    }
 }
