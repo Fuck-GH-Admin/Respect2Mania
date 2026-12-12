@@ -41,16 +41,20 @@ jobs:
           if [[ ! -f rust-audio/Cargo.lock ]]; then cargo +1.99.0 generate-lockfile --manifest-path rust-audio/Cargo.toml; fi
           cp rust-audio/Cargo.lock build/audio-audit/Cargo.lock
           cargo +1.99.0 tree --manifest-path rust-audio/Cargo.toml --locked -e features > build/audio-audit/features.txt
+          python rust-audio/tests/make_fixture.py build/audio-audit/stereo.ogg
+          cargo +1.99.0 test --locked --manifest-path rust-audio/Cargo.toml --lib --target-dir build/audio-target
           cargo +1.99.0 build --release --locked --manifest-path rust-audio/Cargo.toml --target-dir build/audio-target
           production=build/audio-target/release/respect2mania-audio
           if [[ "$RUNNER_OS" == Windows ]]; then production="$production.exe"; fi
           "$production" --version
+          "$production" --decode-probe build/audio-audit/stereo.ogg | tee build/audio-audit/decode-test.txt
           wc -c "$production" | tee build/audio-audit/production-size.txt
           if "$production" --null-probe; then echo 'Production unexpectedly accepted null probe'; exit 1; fi
           cargo +1.99.0 build --release --locked --manifest-path rust-audio/Cargo.toml --features null-probe --target-dir build/audio-null-target
           test_binary=build/audio-null-target/release/respect2mania-audio
           if [[ "$RUNNER_OS" == Windows ]]; then test_binary="$test_binary.exe"; fi
           "$test_binary" --null-probe | tee build/audio-audit/callback-test.txt
+          "$test_binary" --null-clip-probe build/audio-audit/stereo.ogg | tee build/audio-audit/clip-test.txt
           wc -c "$test_binary" | tee build/audio-audit/null-probe-size.txt
           echo 'Null backend only proves callback scheduling, not real hardware playback.' > build/audio-audit/scope.txt
       - name: Preserve evidence
