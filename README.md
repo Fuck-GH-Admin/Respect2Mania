@@ -81,9 +81,9 @@ OSK 预览的「下落」和「上滚」也决定导出的舞台布置。上滚�
 
 各键数共用同宽的外框和统一的纵向投影。导出按场景中饰件的实际范围取样，带普通和 `@2x` 贴图，同布局的键数共用一组帧。超长循环若因双分辨率贴图需要使用 ZIP64，导出会以普通分辨率保留全部帧。Gear 的光柱沿用原精灵和逐列颜色，原版只靠光柱反馈的轨道使用透明键帽。节拍饰件以 120 BPM 为导出参考。混搭时会对齐各子动画的循环接缝，长周期动态侧饰需要较多编号帧。 [饰件播放与取样](docs/谱面播放与皮肤导出.md#用原版控制器决定导出取样)
 
-「OSK 预览」按 osu!lazer 的舞台图层、贴图尺寸和 `HitPosition` 绘制。下落的音符以前缘到达判定线为击键提示。选用 Gear 时，判定高度按 DJMAX 可见画面投影，底饰和键数不会改变它。窄轨道居中。键帽保留原始形状和高低错落，只有宽度超过轨道的素材才等比缩小。切换键数、方向或皮肤时，旧画面会保留到新素材就绪。
+「OSK 预览」按 osu!lazer 的舞台图层、贴图尺寸和 `HitPosition` 绘制。下落的音符以前缘到达判定线为击键提示。选用 Gear 时，判定高度按 DJMAX 可见画面投影，底饰和键数不会改变它。窄轨道居中。4K 的键帽和键光对准各列中心。键帽保留原始形状和高低错落，只有宽度超过轨道的素材才等比缩小。切换键数、方向或皮肤时，旧画面会保留到新素材就绪。
 
-「Gear 原位血条（lazer）」默认开启。OSK 预览和 osu!lazer 都把实时填充放进所选 Gear 的原血槽，Bus 保留左侧竖条，Arcaea 保留双侧轨。拆开饰件后如果换掉了血槽所在饰件，导出会用所选 Gear 的原填充图显示传统血条。给 osu!stable 导出时关闭此选项，命令行用 `--legacy-health`。血量增减继续由 osu!mania 计算。 [lazer 血条实现](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game/Skinning/LegacyHealthDisplay.cs) · [osu! 血条规范](https://osu.ppy.sh/wiki/en/Skinning/Interface#scorebar)
+「Gear 原位血条（lazer）」默认开启。osu!lazer 会把实时填充放进所选 Gear 的原血槽。拆开饰件后如果换掉血槽所在饰件，导出会使用传统血条。给 osu!stable 导出时关闭此选项，或在命令行加 `--legacy-health`。stable 使用舞台右下的血条锚点，工作台会把所选 Gear 的填充贴图和底槽一起排在饰件右侧。两种设置都可以在 OSK 预览查看，血量由 osu!mania 计算。 [lazer 血条实现](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game/Skinning/LegacyHealthDisplay.cs) · [osu! 血条规范](https://osu.ppy.sh/wiki/en/Skinning/Interface#scorebar)
 
 在「OSK 预览」里用键数下拉菜单选 1K–10K。点「试玩」，用舞台下方显示的 osu!lazer 默认键位打一段有短键、长键和变速的测试谱。可以设置滚动方向和速度，按 Esc 结束。末尾显示上一次有效击键或松手的早晚偏差。「保存对照谱」将同一谱面和音频写成 `.osz`，可与导出的 `.osk` 一起放进独立 osu!lazer。对照时选择同样的键数、方向、速度和键位，并把规则设为无模组。工作台采用该谱的 OD 5 判定窗，音频输出的延迟还取决于本机设备。 [独立 osu!lazer](#独立-osulazer-测试客户端)
 

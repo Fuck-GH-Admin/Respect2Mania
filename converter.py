@@ -34,6 +34,7 @@ COLUMN_WIDTHS = {1: (44,), 2: (54, 54), 3: (43, 44, 43), 4: (54,)*4, 5: (43, 43,
                  10: (22, 21, 22, 21, 22, 22, 21, 22, 21, 22)}
 LEGACY_SCALE = 1.6
 LEGACY_STAGE_HEIGHT = 480
+STABLE_HEALTH_SCALE = .7
 STAGE_BAKE_FPS = 20
 LEGACY_STAGE_FPS = 60
 STAGE_LOOP_BUDGET = LEGACY_STAGE_FPS * 60
@@ -363,6 +364,7 @@ class Skin:
     preview_layout: tuple | None = None
     preview_key_backdrop: Image.Image | None = None
     health_hud: HealthHUD | None = None
+    stable_health: bool = False
 
     def ini(self, name, author):
         def single_line(value):
@@ -589,8 +591,9 @@ class Converter:
                 else:
                     skin.warnings.append(f"{name} 在{label}没有可导出的饰件。")
         progress("整理 osu!mania 素材")
-        if skin.gear and skin.gear.health_placement:
-            native_health = native_health and matching_slots.issuperset(skin.gear.health_placement.slots)
+        if (skin.gear and skin.gear.health_placement
+                and not matching_slots.issuperset(skin.gear.health_placement.slots)):
+            skin.gear = replace(skin.gear, health_placement=None)
         populate(skin, modes, animate_sides=animate_sides, upscroll=upscroll,
                  hit_explosions=hit_explosions, stage_lights=stage_lights, djmax_8k_lr=djmax_8k_lr,
                  native_health=native_health, note_design=note_design, preview=preview,
@@ -1026,7 +1029,7 @@ def scale_key_cap(image, ratio):
     return image.resize(size, Image.Resampling.LANCZOS)
 
 
-def project_key_cap(image, pose, lane_width, band, source_scale, lane_center=None, backdrop=None):
+def project_key_cap(image, pose, lane_width, band, source_scale, key_axis=None, backdrop=None):
     width = round(lane_width * LEGACY_SCALE)
     top, bottom = band
     height = round((bottom-top)*LEGACY_SCALE)
@@ -1040,9 +1043,9 @@ def project_key_cap(image, pose, lane_width, band, source_scale, lane_center=Non
         size = tuple(max(1, round(value*scale*LEGACY_SCALE)) for value in (native_width, native_height))
         y = (540-center_y) * source_scale - top
         x = (width-size[0])//2
-        if lane_center is not None:
-            native_x = center_x * sum(COLUMN_WIDTHS[4]) / 480
-            x = max(0, min(width-size[0], x+round((native_x-lane_center)*LEGACY_SCALE)))
+        if key_axis is not None:
+            art_offset = (center_x-key_axis) * sum(COLUMN_WIDTHS[4]) / 480
+            x = max(0, min(width-size[0], x+round(art_offset*LEGACY_SCALE)))
         area.alpha_composite(image.resize(size, Image.Resampling.LANCZOS),
                              (x, round(y*LEGACY_SCALE-size[1]/2)))
     return area
@@ -1099,15 +1102,16 @@ def compact_health_strip(source):
     return strip.crop(strip.getbbox())
 
 
-def put_gear_health(skin, source, *, preview=False):
+def put_gear_health(skin, source, *, padding=0, preview=False):
     # Some authored fills contain two rails with hundreds of transparent rows between them.
     source = compact_health_strip(source)
     width = min(156, max(88, round(source.width*LEGACY_STAGE_HEIGHT/1080)))
     height = min(13, max(4, round(source.height*width/source.width)))
     fill = source.resize((2*width, 2*height), Image.Resampling.LANCZOS)
-    bg = Image.new("RGBA", (2*(width+10), 2*(height+20)))
+    bg = Image.new("RGBA", (2*(width+10), 2*(padding+height+20)))
     dim = ImageEnhance.Brightness(fill).enhance(.24)
-    bg.paste(dim, (10, 32))
+    bg.paste(dim, (10, 2*(padding+16)))
+    fill = ImageOps.expand(fill, (0, 2*padding, 0, 0)) if padding else fill
     put_stage_frames(skin, "scorebar-bg", Effect([bg], 60, pixel_ratio=2), preview=preview)
     put_stage_frames(skin, "scorebar-colour", Effect([fill], 60, pixel_ratio=2), preview=preview)
 
@@ -1283,10 +1287,11 @@ def populate(skin, modes, *, animate_sides=False, upscroll=False, hit_explosions
                                   if effect.source_bounds)))
     source_scale = LEGACY_STAGE_HEIGHT / (540 - source_bottom)
     bottom = skin.decorations.get("bottom")
-    if skin.gear and skin.gear.health is not None:
-        if not native_health or not put_gear_health_at_source(skin, source_scale, source_bottom, upscroll,
-                                                              preview=preview):
-            put_gear_health(skin, skin.gear.health, preview=preview)
+    health = skin.gear.health if skin.gear else None
+    skin.stable_health = health is not None and not native_health
+    if health is not None and native_health:
+        if not put_gear_health_at_source(skin, source_scale, source_bottom, upscroll, preview=preview):
+            put_gear_health(skin, health, preview=preview)
     move_footer_band = bool(upscroll and bottom and bottom.source_bounds)
     for slot, effect in skin.decorations.items():
         if slot != "bottom":
@@ -1310,6 +1315,7 @@ def populate(skin, modes, *, animate_sides=False, upscroll=False, hit_explosions
     foregrounds = {}
     side_names = {}
     light_names = {}
+    stable_health_margin = 0
     reuse_foreground = (preview and previous_preview and skin.decorations.keys() == previous_preview.decorations.keys()
                         and all(previous_preview.decorations[slot] is effect for slot, effect in skin.decorations.items()))
     for mode in modes:
@@ -1450,18 +1456,25 @@ def populate(skin, modes, *, animate_sides=False, upscroll=False, hit_explosions
             offset = 0
             for index, (idle, active) in enumerate(keys):
                 width = widths[index]
-                lane_center = offset+(width-stage_width)/2 if mode in (4, 5, 6) else None
+                lane_center = offset+(width-stage_width)/2
                 local = (backdrop.crop((offset*backdrop.width//stage_width, 0,
                                        (offset+width)*backdrop.width//stage_width, backdrop.height)) if backdrop else None)
                 offset += width
                 row[f"Colour{index + 1}"] = ",".join(map(str, column_colour))
                 if key_area:
                     idle_pose, active_pose = poses[index]
-                    idle_image = project_key_cap(idle, idle_pose, width, key_area[1:], source_scale, lane_center, local)
+                    key_axis = None
+                    if mode == 4 and (rest := idle_pose or active_pose):
+                        # Some 4B caps are grouped closer together than the note lanes.
+                        # Match the osu! beam axis and keep the press motion around it.
+                        key_axis = rest[3]
+                    elif mode in (5, 6):
+                        key_axis = lane_center * 480 / sum(COLUMN_WIDTHS[4])
+                    idle_image = project_key_cap(idle, idle_pose, width, key_area[1:], source_scale, key_axis, local)
                     row[f"KeyImage{index}"] = put(skin, f"gear-{mode}k-key{index}", idle_image)
                     row[f"KeyImage{index}D"] = (put(skin, f"gear-{mode}k-key{index}d",
                                                     project_key_cap(active, active_pose, width, key_area[1:],
-                                                                    source_scale, lane_center, local))
+                                                                    source_scale, key_axis, local))
                                                  if active is not None else row[f"KeyImage{index}"])
                 elif idle is not None or active is not None:
                     if idle is not None and idle.getbbox():
@@ -1528,11 +1541,27 @@ def populate(skin, modes, *, animate_sides=False, upscroll=False, hit_explosions
                     put_stage_frames(skin, prefix, effect, preview=preview)
                     side_names[prefix] = True
                 row[f"Stage{slot.title()}"] = prefix
+        if skin.stable_health:
+            foreground = skin.stage_foregrounds.get(mode)
+            if foreground is not None:
+                stable_health_margin = max(stable_health_margin,
+                                           (foreground.frames[0].width/foreground.pixel_ratio-stage_width)/2)
+            if right := row.get("StageRight"):
+                if hd := skin.images.get(f"{right}@2x.png"):
+                    stable_health_margin = max(stable_health_margin, hd.width/(2*LEGACY_SCALE))
+                elif sd := skin.images.get(f"{right}.png"):
+                    stable_health_margin = max(stable_health_margin, sd.width/LEGACY_SCALE)
         if note_design:
             for index, track in enumerate(note_design.for_mode(mode), 1):
                 if track.track_colour is not None:
                     row[f"Colour{index}"] = ",".join(map(str, (*track.track_colour, 255)))
         skin.rows[mode] = row
+
+    if skin.stable_health:
+        # Stable rotates the scorebar at the stage's right edge. Padding across
+        # the fill moves it outside the foreground without changing drain length.
+        padding = max(0, ceil((stable_health_margin+4)*LEGACY_SCALE/STABLE_HEALTH_SCALE)-16)
+        put_gear_health(skin, health, padding=padding, preview=preview)
 
     if not skin.images:
         raise ValueError("没有找到可导出的素材。")

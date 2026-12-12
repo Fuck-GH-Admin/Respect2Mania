@@ -726,7 +726,7 @@ class Studio(QMainWindow):
             check.toggled.connect(lambda _: self.target_view.isChecked() and self.queue_preview())
             lighting.addWidget(check)
         self.native_health = QCheckBox("Gear 原位血条（lazer）")
-        self.native_health.setToolTip("把实时血量放进 Gear 自带的血槽。给 osu!stable 导出时可关闭。")
+        self.native_health.setToolTip("lazer 将血条放进 Gear 原槽。关闭后为 osu!stable 在舞台右下导出独立血条。")
         self.native_health.setChecked(True)
         self.native_health.toggled.connect(lambda _: self.target_view.isChecked() and self.queue_preview())
         column.addLayout(lighting)
@@ -1125,7 +1125,7 @@ class Studio(QMainWindow):
 
     def change_preview_view(self, export_view):
         self.stage.stop_practice()
-        self.preview_title.setText("osu!lazer 导出预览" if export_view else "DJMAX 原版预览")
+        self.preview_title.setText("OSK 导出预览" if export_view else "DJMAX 原版预览")
         self.target_view.setText("返回原版预览" if export_view else "OSK 预览")
         if export_view:
             self.demo.setChecked(False)

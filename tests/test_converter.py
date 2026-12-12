@@ -306,6 +306,21 @@ class NotesTest(unittest.TestCase):
             previews.append(first.tobytes())
         self.assertEqual(*previews)
 
+    def test_four_key_caps_share_the_lane_axis_in_both_states(self):
+        idle = Image.new("RGBA", (64, 22), "red")
+        pressed = Image.new("RGBA", (64, 22), "lime")
+        skin = Skin(gear=Gear({4: [(idle, pressed)]*4}, None, (0, 0, 0), key_layout={
+            4: [((64, 22, -280, x), (64, 22, -280, x)) for x in (-140, -48, 48, 140)],
+        }))
+        populate(skin, (4,))
+        row = skin.rows[4]
+        self.assertEqual(row["ColumnWidth"], "54,54,54,54")
+        for index in range(4):
+            for state in ("", "D"):
+                key = skin.images[f'{row[f"KeyImage{index}{state}"]}.png']
+                left, _, right, _ = key.getbbox()
+                self.assertLessEqual(abs(left + right - key.width), 1)
+
     def test_composited_gear_cannot_cover_the_judgement_line(self):
         rail = Effect([Image.new("RGBA", (256, 480), "blue")], 60)
         for upscroll, y in ((False, 335), (True, 145)):
@@ -363,7 +378,13 @@ class NotesTest(unittest.TestCase):
         legacy = Skin(gear=gear, decorations=decorations)
         populate(legacy, (1,), native_health=False)
         self.assertIsNone(legacy.health_hud)
-        self.assertEqual(legacy.images["scorebar-colour.png"].size, (156, 8))
+        self.assertTrue(legacy.stable_health)
+        fill = legacy.images["scorebar-colour@2x.png"]
+        self.assertEqual(fill.crop(fill.getbbox()).size, (312, 16))
+        left, top, right, bottom = fill.getbbox()
+        self.assertGreater(top, 0)
+        self.assertEqual(legacy.images["scorebar-bg@2x.png"].getbbox(),
+                         (left+10, top+32, right+10, bottom+32))
 
     def test_upscroll_wraps_the_health_drawable_with_its_original_side(self):
         fill = Image.new("RGBA", (360, 20), "cyan")

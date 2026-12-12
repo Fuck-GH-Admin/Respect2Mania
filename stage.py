@@ -14,7 +14,7 @@ from PIL import Image, ImageChops, ImageFilter, ImageOps
 from background import BackgroundVideo
 from converter import (COLUMN_WIDTHS, LEGACY_SCALE, LEGACY_STAGE_FPS, LEGACY_STAGE_HEIGHT, MANIA_MARKER_FPS,
                        MANIA_HOLD_BODY_FRAME_MS, OSU_COMBO_POSITION, OSU_LIGHTING_SPAN, SIDE_TRACKS, PackedStageFrame,
-                       stage_frame_count)
+                       STABLE_HEALTH_SCALE, stage_frame_count)
 from judgement import JUDGEMENT_VISIBLE_SECONDS
 from mania_preview import DEFAULT_SPEED, KEY_LABELS, MEASURE_MS, RESULT_ASSETS, PracticeState, practice_chart
 from preview_demo import (
@@ -1231,7 +1231,7 @@ class PreviewStage(QWidget):
             self.sprite(painter, image, QRectF(x-width/2, hit-height/2, width, height), stretch=True)
         painter.restore()
 
-    def paint_osu_health(self, painter, screen, scale):
+    def paint_osu_health(self, painter, screen, field, scale):
         bg, density = self.osk_texture("scorebar-bg")
         fill, fill_density = self.osk_texture("scorebar-colour")
         if bg is None or fill is None:
@@ -1248,14 +1248,19 @@ class PreviewStage(QWidget):
                 self.sprite(painter, fill, QRectF(0, 0, width, height), stretch=True)
                 painter.restore()
             return
-        x, y = screen.left(), screen.top()
-        texture_scale = scale / LEGACY_SCALE
-        self.sprite(painter, bg, QRectF(x, y, bg.width*texture_scale/density, bg.height*texture_scale/density),
-                    stretch=True)
-        rect = QRectF(x+3*scale, y+10*scale, fill.width*texture_scale/fill_density,
-                      fill.height*texture_scale/fill_density)
         painter.save()
-        painter.setClipRect(rect.adjusted(0, 0, -rect.width()*(1-health), 0))
+        texture_scale = scale / LEGACY_SCALE
+        if self.skin.stable_health:
+            painter.translate(field.right(), field.bottom())
+            painter.rotate(-90)
+            texture_scale *= STABLE_HEALTH_SCALE
+        else:
+            painter.translate(screen.left(), screen.top())
+        self.sprite(painter, bg, QRectF(0, 0, bg.width*texture_scale/density, bg.height*texture_scale/density),
+                    stretch=True)
+        rect = QRectF(5*texture_scale, 16*texture_scale, fill.width*texture_scale/fill_density,
+                      fill.height*texture_scale/fill_density)
+        painter.setClipRect(rect.adjusted(0, 0, -rect.width()*(1-health), 0), Qt.ClipOperation.IntersectClip)
         self.sprite(painter, fill, rect, stretch=True)
         painter.restore()
 
@@ -1413,7 +1418,7 @@ class PreviewStage(QWidget):
             self.sprite(painter, skin.coolbomb.frames[self.frame], QRectF(center-span/2, y-span/2, span, span))
             painter.restore()
         self.paint_osu_combo(painter, field)
-        self.paint_osu_health(painter, screen, scale)
+        self.paint_osu_health(painter, screen, field, scale)
         painter.restore()
         font = QFont(painter.font())
         font.setPointSize(9)
