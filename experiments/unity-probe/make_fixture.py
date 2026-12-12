@@ -244,7 +244,7 @@ names=["container","root","root-tr","buttons","buttons-script","gear-controller"
        "health","health-tr","health-renderer","hp","progress","sprite","texture"]
 cab_names={name:"CAB-gear-"+name for name in names}
 entries=[]
-def gear_transform(owner,game_object,children,position=(0,0),father=None):
+def gear_transform(owner,game_object,children,position=(0,0),father=None,scale=(1,1,1)):
     nodes=[(0,"Transform","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject")
     nodes+=vector_nodes(1,"m_Children",ptr_nodes(3,"Transform","data"))+ptr_nodes(1,"Transform","m_Father")
     nodes+=vec_fields(1,"Vector3f","m_LocalPosition",["x","y","z"])
@@ -252,13 +252,14 @@ def gear_transform(owner,game_object,children,position=(0,0),father=None):
     nodes+=vec_fields(1,"Quaternionf","m_LocalRotation",["x","y","z","w"])
     body=ptr(owner,game_object)+pack("<i",len(children))+b"".join(ptr(owner,c) for c in children)
     body+=ptr(owner,father) if father else pack("<iq",0,0)
-    body+=pack("<10f",*position,0,1,1,1,0,0,0,1)
+    body+=pack("<10f",*position,0,*scale,0,0,0,1)
     return obj(owner,4,nodes,body)
-def gear_renderer(owner,go_name,size,colour=(1,1,1,1)):
+def gear_renderer(owner,go_name,size,colour=(1,1,1,1),mask_mode=0,order=0):
     nodes=[(0,"SpriteRenderer","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject")+ptr_nodes(1,"Sprite","m_Sprite")
     nodes+=scalar(1,"int","m_FlipX")+scalar(1,"int","m_FlipY")+scalar(1,"int","m_DrawMode")
     nodes+=vec_fields(1,"Vector2f","m_Size",["x","y"])+vec_fields(1,"ColorRGBA","m_Color",["r","g","b","a"])
-    body=ptr(owner,go_name)+ptr(owner,"sprite")+pack("<3i6f",0,0,1,*size,*colour)
+    nodes+=scalar(1,"int","m_MaskInteraction")+scalar(1,"int","m_SortingOrder")
+    body=ptr(owner,go_name)+ptr(owner,"sprite")+pack("<3i6f2i",0,0,1,*size,*colour,mask_mode,order)
     return obj(owner,212,nodes,body)
 def controller_owner(owner,go_name):
     return obj(owner,114,[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject"),ptr(owner,go_name))
@@ -336,16 +337,16 @@ print("Synthetic tight Sprite: position/UV streams and triangle index buffer")
 # Add an independent idle decoration hierarchy to the previously generated Gear fixture.
 # Existing CAB external reference indices remain unchanged (new names are appended).
 names=gear_names+["panel","panel-tr","left","left-tr","left-renderer","left-animator","anim-script",
-                  "bottom","bottom-tr","bottom-renderer","sprite-green","texture-green"]
+                  "bottom","bottom-tr","bottom-renderer","sprite-green","texture-green","mask-go","mask-tr","mask"]
 cab_names={name:"CAB-gear-"+name for name in names}
 entries=[entry for entry in gear_entries if entry[0] not in (cab_names["container"],cab_names["root-tr"])]
 entries.append(obj("container",142,container_nodes,pack("<i",1)+string_bytes("Assets/Fixture/DecorationGear.prefab")+ptr("container","root")))
 entries.append(gear_transform("root-tr","root",["idle-tr","active-tr","beam-tr","line-tr","health-tr","panel-tr"]))
 entries.append(go("panel","GearPanel",["panel-tr"]))
-entries.append(gear_transform("panel-tr","panel",["left-tr","bottom-tr"],(0,0),"root-tr"))
+entries.append(gear_transform("panel-tr","panel",["left-tr","bottom-tr","mask-tr"],(0,0),"root-tr"))
 entries.append(go("left","GearLeft",["left-tr","left-renderer","left-animator"]))
 entries.append(gear_transform("left-tr","left",[],(-245,0),"panel-tr"))
-entries.append(gear_renderer("left-renderer","left",(60,200)))
+entries.append(gear_renderer("left-renderer","left",(60,200),mask_mode=1,order=5))
 entries.append(go("bottom","Bottom",["bottom-tr","bottom-renderer"]))
 entries.append(gear_transform("bottom-tr","bottom",[],(0,-425),"panel-tr"))
 entries.append(gear_renderer("bottom-renderer","bottom",(500,100)))
@@ -360,5 +361,12 @@ sprite_body=pack("<11f",0,0,2,2,0,0,0,0,0.5,0.5,100)+ptr("sprite-green","texture
 entries.append(obj("sprite-green",213,sprite_nodes,sprite_body))
 green=bytes([0,255,0,255]*4)
 entries.append(obj("texture-green",28,texture_nodes,pack("<iiii",2,2,4,len(green))+green))
+entries.append(go("mask-go","DecoMask",["mask-tr","mask"]))
+entries.append(gear_transform("mask-tr","mask-go",[],(-242.5,0),"panel-tr",scale=(1750,7500,1)))
+mask_nodes=[(0,"SpriteMask","Base",-1,0)]+ptr_nodes(1,"GameObject","m_GameObject")+ptr_nodes(1,"Sprite","m_Sprite")
+mask_nodes+=scalar(1,"int","m_Enabled")+scalar(1,"float","m_MaskAlphaCutoff")+scalar(1,"int","m_IsCustomRangeActive")
+mask_nodes+=scalar(1,"int","m_BackSortingOrder")+scalar(1,"int","m_FrontSortingOrder")
+mask_body=ptr("mask","mask-go")+ptr("mask","sprite-green")+pack("<if3i",1,0.5,1,4,5)
+entries.append(obj("mask",331,mask_nodes,mask_body))
 (out/"decoration-gear.bundle").write_bytes(unityfs(entries))
 print("Synthetic Gear decoration prefab: overlapping side, looping SpriteAnimator and footer")
