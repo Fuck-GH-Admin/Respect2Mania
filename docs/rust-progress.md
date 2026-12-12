@@ -294,3 +294,10 @@
 - 新增不依赖 Qt/wgpu 的 CPU 合成器，供 Gear 左/右/底饰件、源预览和动态判定烘焙复用。以 Unity 世界坐标与 authored pivot、仿射逆变换计算像素，使用 premultiplied RGBA 双线性采样、颜色 tint、alpha、稳定排序、SourceOver/Plus 混合。
 - 支持九切片边框、裁剪底部、与 viewport 对齐的正/反遮罩；按层包围盒限制 raster 工作及画布预算。未引入额外图像/3D/GUI 库。
 - 新增坐标/旋转、透明边缘、颜色叠加、九切片及遮罩测试。此模块是可用渲染基础，不代表所有 DJMAX shader、AnimationClip 或真实饰件提取已经完成。R27 CI 待回执。
+
+## R28 — 饰件分类、参考节拍循环与有界 PNG 烘焙
+
+- R26 Unity/texture probes 48931685364 双平台全通过，实际通过 SpriteRenderData 的两个 vertex stream、索引与 UV 路径生成紧密 Sprite PNG；核心测试 48931685374 双平台成功。R27 Linux 38 项核心测试通过，Windows 最终回执待补。
+- 迁移 source_decoration_slot 的路径、控件排除和世界坐标判定；原版左右/底部区域使用 120 BPM 参考周期。按最长循环与 60 秒预算选择共同周期，拟合各动画循环，遵循 Python 20fps / 180 frame / 长循环至少 6fps 取样政策。
+- 调用 R27 合成器烘焙静态/自动循环 SpriteAnimator 和节拍透明度。逐帧编码 PNG，按相同帧状态共享 Arc，记录 alpha bounds、源 viewport、左右 overlap 和密度，避免将整个舞台动画解压保留在 RAM。
+- Skin writer 增加可共享的预编码 PNG 流，保持 Stored ZIP 和路径/重名检查；不增加依赖。新增合成分类、循环、动态帧、透明度和预编码 ZIP 测试。此阶段未接入实际 Gear SpriteAnimator 字段和 StageBottom 叠加；完整 AnimationClip/Shader/Mask 绑定仍待实现。

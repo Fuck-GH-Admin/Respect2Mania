@@ -19,6 +19,8 @@ pub struct Skin {
     pub rows: Vec<(usize,Vec<(String,String)>)>,
     pub images: BTreeMap<String,Arc<RgbaImage>>,
     pub extra: BTreeMap<String,Vec<u8>>,
+    /// Pre-encoded PNGs from long stage bakes. Shared across animation aliases.
+    pub encoded_images: BTreeMap<String,Arc<Vec<u8>>>,
     pub combo_overlap: Option<i32>,
 }
 impl Skin {
@@ -118,7 +120,7 @@ fn safe_entry(name:&str)->bool{
     name.split('/').all(|part|!part.is_empty()&&part!="."&&part!="..")
 }
 pub fn write_archive<W:Write+Seek>(skin:&Skin,stream:W,name:&str,author:&str)->io::Result<W>{
-    if skin.images.is_empty(){return Err(invalid("没有可导出的素材。"));}
+    if skin.images.is_empty()&&skin.encoded_images.is_empty(){return Err(invalid("没有可导出的素材。"));}
     let mut used=HashSet::from(["skin.ini".to_owned()]);
     let mut modes=HashSet::new();
     for (keys,row) in &skin.rows{
@@ -126,7 +128,7 @@ pub fn write_archive<W:Write+Seek>(skin:&Skin,stream:W,name:&str,author:&str)->i
             return Err(invalid("无效 skin.ini 配置。"));
         }
     }
-    for name in skin.images.keys().chain(skin.extra.keys()){
+    for name in skin.images.keys().chain(skin.extra.keys()).chain(skin.encoded_images.keys()){
         if !safe_entry(name)||!used.insert(name.to_ascii_lowercase()){return Err(invalid("无效或重复的归档文件名。"));}
     }
     let mut zip=ZipWriter::new(stream);
@@ -150,6 +152,13 @@ pub fn write_archive<W:Write+Seek>(skin:&Skin,stream:W,name:&str,author:&str)->i
         let remaining=counts.get_mut(&key).expect("image counted");
         *remaining-=1;
         if *remaining==0{encoded.remove(&key);}
+    }
+    for (filename,data) in &skin.encoded_images{
+        if !filename.to_ascii_lowercase().ends_with(".png")||!data.starts_with(b"\x89PNG\r\n\x1a\n"){
+            return Err(invalid("Invalid pre-encoded skin PNG"));
+        }
+        zip.start_file(filename,options.large_file(data.len() as u64>=0x7fff_ffff)).map_err(zip_error)?;
+        zip.write_all(data.as_slice())?;
     }
     for (filename,data) in &skin.extra{
         zip.start_file(filename,options.large_file(data.len() as u64>=0x7fff_ffff)).map_err(zip_error)?;
