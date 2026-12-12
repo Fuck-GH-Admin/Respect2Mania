@@ -270,3 +270,9 @@
 - 修正 R22 首次 CI 的 E0502 借用错误（先由输入图像取得宽度，再写入 canvas），不是更改 Gear 算法。R22 初次 core/GUI CI 48930923651 / 48930923654 失败；不能算作测试通过。
 - Gear 加入共享 Components，CLI --gear / --no-stage-lights，允许 NoteCustom 或原版音符与 Gear、判定、Coolbomb、连击混搭。GUI 选择/清除 Gear，独立舞台光效开关，并按原版 note 的固定 8B LR 配置保持 Gear 映射一致；自定义音符使用当前 LR 开关。
 - 真实输出与 Gear 基础素材提取一致；Gear 暂只在导出路径生效，动态饰件、源位置血条 HUD 和 Gear 的完整预览仍未迁移。R24 CI 待回执；没有新增 runtime 依赖。
+
+## R25 — 紧密 Sprite 网格像素核心
+
+- 实现 Unity 2019+ 顶点流（16-byte stream alignment、按 channel/stride/offset）、Float32/Float16 与必要整数归一化、16-bit sprite index buffer 和 submesh 的 triangles/triangle strip/quads/baseVertex。
+- 以 Sprite 本地平面坐标、pixels-per-unit、UV 重建透明 RGBA；支持无 UV 时的网格 polygon mask。拒绝非法/退化/超预算或非平面几何，不以未经裁切的图集矩形冒充紧密 Sprite。使用已有 image，不引入通用 Mesh 或 3D 引擎。
+- 新增多 stream、半精度、截断/越界、UV 三角形与透明 mask 的合成测试。此阶段为像素核心；下一阶段接入 SpriteRenderData/TypeTree。Qt/Pillow 三角边界像素的实机差分仍待测，CI 待回执。

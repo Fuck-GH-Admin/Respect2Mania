@@ -14,3 +14,4 @@ pub mod audio_mix;
 pub mod original_notes;
 pub mod skin_effects;
 pub mod gear;
+pub mod sprite_mesh;
