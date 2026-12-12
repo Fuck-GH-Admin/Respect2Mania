@@ -296,6 +296,8 @@ entries.append(obj("progress",114,[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,
 sprite_body=pack("<11f",0,0,2,2,0,0,0,0,0.5,0.5,100)+ptr("sprite","texture")+pack("<6fI",0,0,2,2,0,0,2)
 entries.append(obj("sprite",213,sprite_nodes,sprite_body))
 entries.append(obj("texture",28,texture_nodes,pack("<iiii",2,2,4,len(pixel_data))+pixel_data))
+gear_entries=entries.copy()
+gear_names=names.copy()
 (out/"gear-prefab.bundle").write_bytes(unityfs(entries))
 print("Synthetic Gear prefab: authored transforms, button bindings, beam and health")
 
@@ -329,3 +331,34 @@ pixel_data_tight=bytes(c for y in reversed(range(4)) for x in range(4) for c in 
 entries.append(obj("texture",28,texture_nodes,pack("<iiii",4,4,4,len(pixel_data_tight))+pixel_data_tight))
 (out/"tight-sprite.bundle").write_bytes(unityfs(entries))
 print("Synthetic tight Sprite: position/UV streams and triangle index buffer")
+
+
+# Add an independent idle decoration hierarchy to the previously generated Gear fixture.
+# Existing CAB external reference indices remain unchanged (new names are appended).
+names=gear_names+["panel","panel-tr","left","left-tr","left-renderer","left-animator","anim-script",
+                  "bottom","bottom-tr","bottom-renderer","sprite-green","texture-green"]
+cab_names={name:"CAB-gear-"+name for name in names}
+entries=[entry for entry in gear_entries if entry[0] not in (cab_names["container"],cab_names["root-tr"])]
+entries.append(obj("container",142,container_nodes,pack("<i",1)+string_bytes("Assets/Fixture/DecorationGear.prefab")+ptr("container","root")))
+entries.append(gear_transform("root-tr","root",["idle-tr","active-tr","beam-tr","line-tr","health-tr","panel-tr"]))
+entries.append(go("panel","GearPanel",["panel-tr"]))
+entries.append(gear_transform("panel-tr","panel",["left-tr","bottom-tr"],(0,0),"root-tr"))
+entries.append(go("left","GearLeft",["left-tr","left-renderer","left-animator"]))
+entries.append(gear_transform("left-tr","left",[],(-245,0),"panel-tr"))
+entries.append(gear_renderer("left-renderer","left",(60,200)))
+entries.append(go("bottom","Bottom",["bottom-tr","bottom-renderer"]))
+entries.append(gear_transform("bottom-tr","bottom",[],(0,-425),"panel-tr"))
+entries.append(gear_renderer("bottom-renderer","bottom",(500,100)))
+entries.append(obj("anim-script",115,[(0,"MonoScript","Base",-1,0)]+string_nodes(1,"m_ClassName"),string_bytes("SpriteAnimator")))
+anim_nodes=[(0,"MonoBehaviour","Base",-1,0)]+ptr_nodes(1,"MonoScript","m_Script")+ptr_nodes(1,"SpriteRenderer","m_targetSprite")
+anim_nodes+=scalar(1,"int","m_playAutomatically")+scalar(1,"int","m_looping")+scalar(1,"float","m_fps")
+anim_nodes+=vector_nodes(1,"m_sprites",ptr_nodes(3,"Sprite","data"))
+anim_body=ptr("left-animator","anim-script")+ptr("left-animator","left-renderer")+pack("<iifi",1,1,10,2)
+anim_body+=ptr("left-animator","sprite")+ptr("left-animator","sprite-green")
+entries.append(obj("left-animator",114,anim_nodes,anim_body))
+sprite_body=pack("<11f",0,0,2,2,0,0,0,0,0.5,0.5,100)+ptr("sprite-green","texture-green")+pack("<6fI",0,0,2,2,0,0,2)
+entries.append(obj("sprite-green",213,sprite_nodes,sprite_body))
+green=bytes([0,255,0,255]*4)
+entries.append(obj("texture-green",28,texture_nodes,pack("<iiii",2,2,4,len(green))+green))
+(out/"decoration-gear.bundle").write_bytes(unityfs(entries))
+print("Synthetic Gear decoration prefab: overlapping side, looping SpriteAnimator and footer")

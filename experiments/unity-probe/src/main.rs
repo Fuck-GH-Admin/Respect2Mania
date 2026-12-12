@@ -120,6 +120,23 @@ fn run()->Result<(),String>{
         image::codecs::png::PngEncoder::new(file).write_image(sprite.image.as_raw(),4,4,image::ExtendedColorType::Rgba8).map_err(|e|e.to_string())?;
         println!("PASS tight Sprite embedded vertex streams, submesh indices and UV reconstruction");return Ok(());
     }
+    if args.first().is_some_and(|a|a=="--expect-decorations"){
+        if args.len()!=3{return Err("Usage: --expect-decorations <synthetic bundle> <output.osk>".into());}
+        let bundle=Path::new(&args[1]);let mut store=AssetStore::new();store.add_bundle(bundle)?;
+        let cabs=store.bundle_cabs(bundle)?;
+        let root=store.find_container(&cabs,"Assets/Fixture/DecorationGear.prefab")?;
+        let modes=vec![4];
+        let gear=store.extract_gear(root,&modes,false)?;
+        let (decos,warnings)=store.extract_idle_decorations(root)?;
+        use respect2mania::decoration::Slot;
+        if decos.len()!=2||decos[&Slot::Left].frames.len()<2||decos[&Slot::Left].overlap==0||!warnings.is_empty(){
+            return Err(format!("Decoration fixture failed: slots={} warnings={warnings:?}",decos.len()));
+        }
+        let mut skin=respect2mania::osk::custom_skin(&modes,&Default::default(),false).map_err(|e|e.to_string())?;
+        respect2mania::stage_layout::apply(&mut skin,&gear,&decos,false,true,true,false).map_err(|e|e.to_string())?;
+        respect2mania::osk::write_skin(&skin,Path::new(&args[2]),"Synthetic decoration fixture","Respect2Mania").map_err(|e|e.to_string())?;
+        println!("PASS authored Gear slots, SpriteAnimator loop, side overlap, footer, stage layout and OSK");return Ok(());
+    }
     if args.first().is_some_and(|a|a=="--expect-gear"){
         if args.len()!=3{return Err("Usage: --expect-gear <synthetic bundle> <output.osk>".into());}
         let bundle=Path::new(&args[1]);let mut store=AssetStore::new();store.add_bundle(bundle)?;
