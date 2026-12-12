@@ -307,3 +307,13 @@
 - 迁移 authored side width / overlap、窄轨道 inset、底部饰件 padding、上下滚 wrap 和 StageBottom 前景合成；公共循环按照 R28 周期拟合与 60fps 素材重采样。静态侧边用 StageLeft/Right，重叠或启用侧边动画时与 footer 合成 StageBottom。
 - 保留 2x/普通 PNG、原版 side 动画额外文件、相同布局与帧的 Arc 复用；单层只解码当前 PNG，受压缩帧预算限制。保留第一帧 key backdrop，按列裁切投影到按键图，并在前景中移除按键/判定线区域，避免覆盖；Gear 源 scale 随最底饰件修正。
 - 修复 R28 still 模式不应保留首个可见帧之前的透明帧。新增 Stage 布局测试（合成：左右/底、窄轨道、上下滚、动画和接缝）。无新增依赖。此阶段仍需 Unity 真实饰件/动画绑定，未宣称所有原版动态效果兼容。CI 待回执。
+
+## R25–R30 实测与中断回执
+
+- R25/R26 core 48931546508 / 48931685374 双平台成功；Unity probes 48931685364 双平台紧密 Sprite 顶点流、索引、UV 重建与 PNG 输出成功。真实资源的网格布局、TPK 和像素差分仍待本机验收。
+- R27 core 48931851359 双平台 38 项成功，GUI 48931851332 成功；R28 core 48932135909 双平台 41 项成功，Unity 48932135997 与 GUI 48932135892 成功。
+- R29 core 48932399956 失败：stage_layout 的动画 fixture 使用两个 60fps 源帧，20fps 烘焙只采样一次，无法满足多帧断言。R29 Unity 48932399945 与 GUI 48932399980 最终成功。
+- R30 08ea2798500fec888e20cc658442d2683d611ed6fad39bbd5f4048df9f8245f0 仅修正测试 fixture 的动画帧率为 20fps；没有改变生产采样。新 core CI 48932879921 正在运行，不能提前宣称通过。
+- 实际 Gear idle SpriteAnimator/beat-opacity/slot 绑定、CLI/GUI 饰件选项与端到端 prefab fixture 的后续整合未成功提交（本轮工具调用额度限制）；不得将 R28/R29 通用烘焙/布局核心当作原版饰件已完成。继续开发时先确认 R30 CI，再分批提交真实绑定与测试。
+- main 不合并，未发布发行包；目前合成 fixture 和开发二进制并非实际 DJMAX 或最终 <=10,000,000 B 包体验收。
+- Evidence: https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48931685364 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48932135909 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48932399956 ; https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48932879921
