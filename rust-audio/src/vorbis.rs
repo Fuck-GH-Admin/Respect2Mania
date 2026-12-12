@@ -1,7 +1,7 @@
 //! Bounded, memory-only Vorbis I decode from the pinned miniaudio extras source.
 use std::{ffi::{c_int,c_void},ptr::NonNull};
 const MAX_INPUT:usize=64*1024*1024;
-const MAX_SAMPLES:usize=32*1024*1024; // 64 MiB signed PCM
+pub(crate) const MAX_SAMPLES:usize=32*1024*1024; // 64 MiB signed PCM
 unsafe extern "C"{
     fn r2m_vorbis_open(data:*const u8,size:c_int,channels:*mut u32,rate:*mut u32,error:*mut c_int)->*mut c_void;
     fn r2m_vorbis_read(handle:*mut c_void,channels:c_int,pcm:*mut i16,samples:c_int)->c_int;

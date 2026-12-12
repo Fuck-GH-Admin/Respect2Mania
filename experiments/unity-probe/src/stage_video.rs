@@ -1,5 +1,5 @@
 //! Locate the installed stage videos by their container addresses.
-use crate::{AssetStore, get_int, local_pack_files, sounds::packs_for};
+use crate::{AssetStore, ObjectId, get_int, local_pack_files, sounds::packs_for};
 use std::path::Path;
 use unity_asset_core::UnityValue;
 
@@ -7,6 +7,24 @@ use unity_asset_core::UnityValue;
 pub enum StageVideo {
     Background,
     Failure,
+}
+
+pub struct FailureAudio {
+    pub effect: Option<Vec<u8>>,
+    pub music: Option<Vec<u8>>,
+}
+
+pub fn read_failure_audio(aa: &Path, tpk: Option<&Path>) -> Result<FailureAudio, String> {
+    let [effect, music] = read_assets(
+        aa,
+        tpk,
+        [
+            "assets/bundledatas/defaultsound/se_gameover.bytes",
+            "assets/bundledatas/defaultsound/bgm_gameover.bytes",
+        ],
+        AssetStore::sound_payload,
+    )?;
+    Ok(FailureAudio { effect, music })
 }
 
 impl StageVideo {
@@ -18,21 +36,7 @@ impl StageVideo {
     }
 
     pub fn read(self, aa: &Path, tpk: Option<&Path>) -> Result<Vec<u8>, String> {
-        let files = local_pack_files(&packs_for(aa)?)?;
-        let mut schema = AssetStore::new();
-        if let Some(tpk) = tpk {
-            schema.load_tpk(tpk)?;
-        }
-        for file in files {
-            let mut store = AssetStore::new();
-            store.registry = schema.registry.clone();
-            if store.add_bundle(&file).is_err() {
-                continue;
-            }
-            let cabs = store.bundle_cabs(&file)?;
-            let Ok(clip) = store.find_container(&cabs, self.address()) else {
-                continue;
-            };
+        let [video] = read_assets(aa, tpk, [self.address()], |store, clip| {
             let object = store.read(clip)?;
             if object.class_id() != 329 {
                 return Err("Stage video is not a Unity VideoClip".into());
@@ -56,11 +60,41 @@ impl StageVideo {
             if !matches {
                 return Err("Stage video has an unexpected container".into());
             }
-            return Ok(bytes);
-        }
-        Err(format!(
-            "VideoClip not found in local packs: {}",
-            self.address()
-        ))
+            Ok(bytes)
+        })?;
+        video.ok_or_else(|| format!("VideoClip not found in local packs: {}", self.address()))
     }
+}
+
+fn read_assets<const N: usize>(
+    aa: &Path,
+    tpk: Option<&Path>,
+    addresses: [&str; N],
+    read: impl Fn(&mut AssetStore, ObjectId) -> Result<Vec<u8>, String>,
+) -> Result<[Option<Vec<u8>>; N], String> {
+    let files = local_pack_files(&packs_for(aa)?)?;
+    let mut schema = AssetStore::new();
+    if let Some(tpk) = tpk {
+        schema.load_tpk(tpk)?;
+    }
+    let mut data = std::array::from_fn(|_| None);
+    for file in files {
+        let mut store = AssetStore::new();
+        store.registry = schema.registry.clone();
+        if store.add_bundle(&file).is_err() {
+            continue;
+        }
+        let cabs = store.bundle_cabs(&file)?;
+        for (address, bytes) in addresses.iter().zip(&mut data) {
+            if bytes.is_none() {
+                if let Ok(asset) = store.find_container(&cabs, address) {
+                    *bytes = Some(read(&mut store, asset)?);
+                }
+            }
+        }
+        if data.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    Ok(data)
 }

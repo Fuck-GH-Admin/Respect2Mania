@@ -1,15 +1,25 @@
 //! Video decoding stays off the UI thread. Only one frame request can be in flight.
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
+#[cfg(feature = "audio")]
+use respect2mania_audio::{FailureSound, Playback};
 use respect2mania_unity_probe::stage_video::StageVideo;
 use respect2mania_video::{Frame, Video};
+#[cfg(feature = "audio")]
+use std::sync::Arc;
 use std::{
     path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
 };
 
+struct MediaInfo {
+    duration: f64,
+    #[cfg(feature = "audio")]
+    sound: Result<Option<Arc<FailureSound>>, String>,
+}
+
 enum Update {
-    Ready(f64),
+    Ready(MediaInfo),
     Frame(u64, Option<Frame>),
     Error(String),
 }
@@ -27,10 +37,28 @@ pub struct MediaPreview {
     generation: u64,
     waiting: bool,
     error: Option<String>,
+    scrubbing: Option<bool>,
+    autoplay: bool,
+    #[cfg(feature = "audio")]
+    sound: Option<Arc<FailureSound>>,
+    #[cfg(feature = "audio")]
+    sound_enabled: bool,
+    #[cfg(feature = "audio")]
+    sound_error: Option<String>,
+    #[cfg(feature = "audio")]
+    playback: Option<Playback>,
 }
 
 impl MediaPreview {
-    pub fn start(ctx: Context, aa: PathBuf, schema: Option<PathBuf>, kind: StageVideo) -> Self {
+    pub fn start(
+        ctx: Context,
+        aa: PathBuf,
+        schema: Option<PathBuf>,
+        kind: StageVideo,
+        sound_enabled: bool,
+    ) -> Self {
+        #[cfg(not(feature = "audio"))]
+        let _ = sound_enabled;
         let (updates_tx, updates) = mpsc::channel();
         let (requests, requests_rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
@@ -44,7 +72,22 @@ impl MediaPreview {
             let result = (|| -> Result<(), String> {
                 let input = kind.read(&aa, schema.as_deref())?;
                 let mut video = Video::open(input)?;
-                if !send(Update::Ready(video.duration_ms())) {
+                #[cfg(feature = "audio")]
+                let sound = if kind == StageVideo::Failure {
+                    use respect2mania_unity_probe::stage_video::read_failure_audio;
+                    read_failure_audio(&aa, schema.as_deref()).and_then(|audio| {
+                        FailureSound::decode(audio.effect.as_deref(), audio.music.as_deref())
+                            .map(|sound| sound.map(Arc::new))
+                    })
+                } else {
+                    Ok(None)
+                };
+                let info = MediaInfo {
+                    duration: video.duration_ms(),
+                    #[cfg(feature = "audio")]
+                    sound,
+                };
+                if !send(Update::Ready(info)) {
                     return Ok(());
                 }
                 while let Ok((generation, position)) = requests_rx.recv() {
@@ -72,6 +115,16 @@ impl MediaPreview {
             generation: 0,
             waiting: false,
             error: None,
+            scrubbing: None,
+            autoplay: true,
+            #[cfg(feature = "audio")]
+            sound: None,
+            #[cfg(feature = "audio")]
+            sound_enabled,
+            #[cfg(feature = "audio")]
+            sound_error: None,
+            #[cfg(feature = "audio")]
+            playback: None,
         }
     }
 
@@ -82,9 +135,16 @@ impl MediaPreview {
     fn poll(&mut self, ctx: &Context) {
         loop {
             match self.updates.try_recv() {
-                Ok(Update::Ready(duration)) => {
-                    self.duration = duration;
-                    self.anchor = Some(Instant::now());
+                Ok(Update::Ready(info)) => {
+                    self.duration = info.duration;
+                    #[cfg(feature = "audio")]
+                    match info.sound {
+                        Ok(sound) => self.sound = sound,
+                        Err(error) => self.sound_error = Some(error),
+                    }
+                    if self.autoplay {
+                        self.play_at(0.0);
+                    }
                 }
                 Ok(Update::Frame(generation, frame)) => {
                     self.waiting = false;
@@ -109,20 +169,30 @@ impl MediaPreview {
                 }
                 Ok(Update::Error(error)) => {
                     self.error = Some(error);
-                    self.anchor = None;
+                    self.pause();
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.error
                         .get_or_insert_with(|| "Video preview worker exited".into());
-                    self.anchor = None;
+                    self.pause();
                     break;
                 }
             }
         }
     }
 
-    fn current_position(&self, now: Instant) -> f64 {
+    fn current_position(&mut self, now: Instant) -> f64 {
+        #[cfg(feature = "audio")]
+        if let Some(audio) = &mut self.playback {
+            match audio.time_ms() {
+                Ok(position) => return position.min(self.duration),
+                Err(error) => {
+                    self.playback = None;
+                    self.sound_error = Some(error);
+                }
+            }
+        }
         let elapsed = self
             .anchor
             .map_or(0.0, |anchor| (now - anchor).as_secs_f64() * 1000.0);
@@ -134,13 +204,51 @@ impl MediaPreview {
         }
     }
 
+    pub fn pause(&mut self) {
+        self.autoplay = false;
+        if self.anchor.is_some() {
+            let position = self.current_position(Instant::now());
+            self.pause_at(position);
+        }
+    }
+
+    fn pause_at(&mut self, position: f64) {
+        self.position = position;
+        self.anchor = None;
+        #[cfg(feature = "audio")]
+        {
+            self.playback = None;
+        }
+    }
+
+    fn play_at(&mut self, position: f64) {
+        self.pause_at(position);
+        #[cfg(feature = "audio")]
+        if self.sound_enabled && position < self.duration {
+            if let Some(sound) = &self.sound {
+                match Playback::failure(sound.clone(), position, self.duration) {
+                    Ok(audio) => {
+                        self.sound_error = None;
+                        self.playback = Some(audio);
+                    }
+                    Err(error) => self.sound_error = Some(error),
+                }
+            }
+        }
+        self.anchor = Some(Instant::now());
+    }
+
+    #[cfg(feature = "audio")]
+    pub fn sound_playing(&self) -> bool {
+        self.playback.is_some()
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.poll(ui.ctx());
         let now = Instant::now();
         let mut position = self.current_position(now);
         if position >= self.duration && self.anchor.is_some() {
-            self.position = position;
-            self.anchor = None;
+            self.pause_at(position);
         }
         ui.horizontal(|ui| {
             let ready = self.duration > 0.0 && self.error.is_none();
@@ -150,29 +258,56 @@ impl MediaPreview {
                 "Play"
             };
             if ui.add_enabled(ready, egui::Button::new(action)).clicked() {
-                if self.anchor.take().is_some() {
-                    self.position = position;
+                if self.anchor.is_some() {
+                    self.pause_at(position);
                 } else {
                     if position >= self.duration {
                         position = 0.0;
                     }
-                    self.position = position;
-                    self.anchor = Some(now);
+                    self.play_at(position);
                 }
             }
             let mut seconds = position / 1000.0;
-            if ui
-                .add_enabled(
-                    ready,
-                    egui::Slider::new(&mut seconds, 0.0..=self.duration / 1000.0).suffix(" s"),
-                )
-                .changed()
-            {
+            let slider = ui.add_enabled(
+                ready,
+                egui::Slider::new(&mut seconds, 0.0..=self.duration / 1000.0).suffix(" s"),
+            );
+            if slider.drag_started() {
+                self.scrubbing = Some(self.anchor.is_some());
+                self.pause_at(position);
+            }
+            if slider.changed() {
                 position = seconds * 1000.0;
-                self.position = position;
-                self.anchor = self.anchor.map(|_| now);
+                if self.anchor.is_some() && position < self.duration {
+                    self.play_at(position);
+                } else {
+                    self.pause_at(position);
+                }
                 self.requested = None;
                 self.generation = self.generation.wrapping_add(1);
+            }
+            if slider.drag_stopped()
+                && self.scrubbing.take() == Some(true)
+                && position < self.duration
+            {
+                self.play_at(position);
+            }
+            #[cfg(feature = "audio")]
+            if self.kind == StageVideo::Failure {
+                if ui
+                    .add_enabled(
+                        ready && self.sound.is_some(),
+                        egui::Checkbox::new(&mut self.sound_enabled, "Sound"),
+                    )
+                    .changed()
+                {
+                    if self.anchor.is_some() {
+                        self.play_at(position);
+                    }
+                }
+                if let Some(error) = &self.sound_error {
+                    ui.label("Sound unavailable").on_hover_text(error);
+                }
             }
             if let Some(error) = &self.error {
                 ui.colored_label(Color32::LIGHT_RED, error);

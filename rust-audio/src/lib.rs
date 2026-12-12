@@ -1,5 +1,7 @@
 //! Native playback device and restricted memory-only Ogg Vorbis decoder.
+mod failure;
 pub mod vorbis;
+pub use failure::FailureSound;
 pub use vorbis::{decode_vorbis,DecodedClip};
 use respect2mania::{audio_mix::{AudioClock,BlockPosition,PracticeMixer},practice::PracticeChart};
 use std::{ffi::{c_int,c_void},ptr::NonNull,sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering}},time::Instant};
@@ -56,6 +58,7 @@ impl Shared{
 enum Source{
     Practice(PracticeMixer),
     Clip{samples:Vec<i16>,channels:usize,offset:usize},
+    Failure { sound: Arc<FailureSound>, offset: usize, end: usize },
 }
 impl Source{
     fn render(&mut self,output:&mut[i16],hits:u64)->BlockPosition{
@@ -73,6 +76,16 @@ impl Source{
                 *offset=offset.saturating_add(frames);
                 BlockPosition{offset:start,frames}
             },
+            Self::Failure { sound, offset, end } => {
+                let start = *offset;
+                let frames = output.len() / 2;
+                let count = frames.min(end.saturating_sub(start));
+                let (active, tail) = output.split_at_mut(count * 2);
+                sound.mix_at(start, active);
+                tail.fill(0);
+                *offset = offset.saturating_add(frames);
+                BlockPosition { offset: start, frames }
+            }
         }
     }
 }
@@ -107,11 +120,24 @@ pub struct Playback{
     clock:AudioClock,
     rate:u32,
     duration_ms:Option<f64>,
+    start_ms: f64,
 }
 impl Playback{
     pub fn practice(chart:&PracticeChart)->Result<Self,String>{Self::open(Source::Practice(PracticeMixer::new(chart)),false,1,44100,None)}
     pub fn from_pcm(samples:Vec<i16>)->Result<Self,String>{Self::clip(DecodedClip::new(samples,1,44100)?)}
     pub fn clip(clip:DecodedClip)->Result<Self,String>{Self::open_clip(clip,false)}
+    pub fn failure(sound: Arc<FailureSound>, start_ms: f64, duration_ms: f64) -> Result<Self, String> {
+        if !start_ms.is_finite() || !duration_ms.is_finite() || start_ms < 0.0 || start_ms >= duration_ms {
+            return Err("Invalid failure audio start or duration".into());
+        }
+        let rate = failure::FAILURE_RATE;
+        let frame = |milliseconds| (milliseconds * f64::from(rate) / 1000.0) as usize;
+        let offset = frame(start_ms);
+        let source = Source::Failure { sound, offset, end: frame(duration_ms) };
+        let mut playback = Self::open(source, false, 2, rate, Some(duration_ms))?;
+        playback.start_ms = offset as f64 * 1000.0 / f64::from(rate);
+        Ok(playback)
+    }
     #[cfg(feature="null-probe")]
     pub fn test_null_clip(clip:DecodedClip)->Result<Self,String>{Self::open_clip(clip,true)}
     fn open_clip(clip:DecodedClip,null_probe:bool)->Result<Self,String>{
@@ -139,7 +165,7 @@ impl Playback{
             unsafe{r2m_audio_close(device.as_ptr());drop(Box::from_raw(state.as_ptr()));}
             return Err(format!("Audio device start failed ({result})"));
         }
-        Ok(Self{device,state,shared,clock:AudioClock::default(),rate,duration_ms})
+        Ok(Self{device,state,shared,clock:AudioClock::default(),rate,duration_ms,start_ms:0.0})
     }
     pub fn queue_hit(&self)->bool{
         if self.duration_ms.is_some(){return false;}
@@ -151,7 +177,7 @@ impl Playback{
             return Err("Audio device stopped or callback failed".into());
         }
         if let Some((block,callback_ms))=self.shared.snapshot(){self.clock.observe(block,callback_ms);}
-        Ok(self.clock.time_at_rate(self.shared.elapsed_us() as f64/1000.0,self.rate))
+        Ok(self.clock.time_at_rate(self.shared.elapsed_us() as f64/1000.0,self.rate).max(self.start_ms))
     }
 }
 impl Drop for Playback{

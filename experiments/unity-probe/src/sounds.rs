@@ -66,7 +66,7 @@ fn raw_text_script(data:&[u8],little:bool)->Result<&[u8],String>{
     data.get(start..end).ok_or("Truncated TextAsset script".into())
 }
 impl AssetStore{
-    fn sound_payload(&mut self,id:ObjectId)->Result<Vec<u8>,String>{
+    pub(crate) fn sound_payload(&mut self,id:ObjectId)->Result<Vec<u8>,String>{
         let file=self.load(id.cab)?;
         let object=file.find_object(id.path_id).ok_or("Missing sound TextAsset")?;
         if object.type_id!=49{return Err("Sound container entry is not TextAsset".into());}

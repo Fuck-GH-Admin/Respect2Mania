@@ -8,7 +8,7 @@
 | LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 待测；运行 scripts/verify_rust_catalog.py --binary <Rust开发二进制> --game <安装目录> --report <本地报告>，对照 Python 五类目录 |
 | LOCAL-03 | UnityFS 真实 bundle 目录/随机读 | 待测；--bundle-info <本地.bundle>，对照 bundle.py 的 Archive.entries；后续加入跨块数据 hash 差分 |
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 合成对象图/原版 note/effects/字体已运行；真实 Unity 脚本、TPK、SpriteAtlas、紧密网格/UV、BC7/ASTC 和实际像素差分待验收 |
-| LOCAL-05 | 视频和音频 | Linux 最小 FFmpeg 合成样本通过；双平台 miniaudio null 回调及 GUI 音频集成验证成功；真实音频输出、延迟、OGG、BGA/失败视频、Windows FFmpeg 与实际同步待验收 |
+| LOCAL-05 | 视频和音频 | Linux 实际 BGA、失败视频及原版 Ogg 已通过独立预览和音频回录；双平台 miniaudio null 回调通过；原版场景联动、物理设备延迟和 Windows 视频播放待验收 |
 | LOCAL-06 | OSK 与客户端兼容 | 自定义及合成原版音符、判定、Coolbomb、连击 OSK 可生成；真实游戏和完整 Gear/饰件未验收；85 套音符、1K–10K、动画、长键、颜色、血条、上下滚与 osu!stable/lazer 实际游玩待验收 |
 | LOCAL-07 | GUI 和性能 | 双平台构建及 Linux 原版/自定义/音频测试窗口通过；真实桌面中文、输入、完整预览、额外组件、硬件后端和性能待测 |
 | LOCAL-08 | 最终发行 | 实现未完成；完整 EXE/AppImage、干净系统离线运行、总包 <= 10,000,000 字节、许可证与依赖清单 |
@@ -99,4 +99,8 @@ Rust 工作台也读取导出使用的原版音符帧。短键与长键两端按
 
 Rust 开发工作台的 `video` 功能已接入两段实际游戏视频。工作台直接从本地 Steam 安装包查找和读取 VideoClip。对于约 547 MB 的 BGA CAB，只读其元数据和目标对象范围。两段视频读取的字节与 Python 基准一致。解码器使用内存输入，在后台按视频的时间戳取帧。Linux 验证了播放、暂停、拖动进度条、切换片段以及返回皮肤预览。Rust 测试同时检查了前寻、回寻和输出的 RGBA 画面。
 
-本机开发构建使用 `packaging/rust/ffmpeg-minimal-linux.sh` 准备裁剪后的共享库。设置 `FFMPEG_DIR` 为其安装前缀 `build/ffmpeg-probe/install`，保留原有 `MINIAUDIO_DIR`，以 `cargo +1.99.0 build --release --locked --features video --manifest-path rust-gui/Cargo.toml` 编译。Linux 开发启动时在 `LD_LIBRARY_PATH` 中加入 FFmpeg 安装前缀的 `lib`。`cc` 仅用于构建薄 C 接口，应用通过 Rust 管理所有权、时钟和界面，实际解码使用锁定版本的四个共享库。当前这两段视频有独立预览，失败音效、原版打歌场景联动和发行打包还需接入。
+本机开发构建使用 `packaging/rust/ffmpeg-minimal-linux.sh` 准备裁剪后的共享库。设置 `FFMPEG_DIR` 为其安装前缀 `build/ffmpeg-probe/install`，保留原有 `MINIAUDIO_DIR`，以 `cargo +1.99.0 build --release --locked --features video --manifest-path rust-gui/Cargo.toml` 编译。Linux 开发启动时在 `LD_LIBRARY_PATH` 中加入 FFmpeg 安装前缀的 `lib`。`cc` 构建 C 接口，应用通过 Rust 管理所有权、时钟和界面，视频解码使用锁定版本的四个共享库。
+
+启用音频的开发版直接从本地游戏包读取失败音效与配乐。两段 Ogg 与 Python 读出的原文件逐字节一致。失败音效从片头播放一次，配乐循环。视频跟随 44.1 kHz 双声道的音频时间轴。静音或输出设备不可用时，画面使用本机计时继续播放。
+
+在 Linux 上向隔离的 PipeWire 测试输出播放实际素材。监视器录到片头混音、暂停时 1.5 秒的静音，以及拖到 15.5 秒后恢复的配乐。恢复片段与原曲 15.55 秒处的波形吻合。截图和结果在本机 `test-results/rust-failure/`。此处验证到系统音频流，物理输出延迟、原版打歌场景联动及发行包继续验收。

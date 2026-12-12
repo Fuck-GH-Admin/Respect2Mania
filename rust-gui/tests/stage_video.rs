@@ -45,3 +45,29 @@ fn installed_videos_match_the_original_bytes_and_seek_on_their_own_clock() {
         assert!(video.frame_at(f64::NAN).is_err());
     }
 }
+
+#[cfg(feature = "audio")]
+#[test]
+#[ignore = "requires an installed game and the local media reference captures"]
+fn installed_failure_tracks_are_the_original_playable_ogg_files() {
+    use respect2mania_audio::FailureSound;
+    use respect2mania_unity_probe::stage_video::read_failure_audio;
+
+    let aa = PathBuf::from(std::env::var_os("R2M_DJMAX_AA").expect("R2M_DJMAX_AA"));
+    let reference =
+        PathBuf::from(std::env::var_os("R2M_MEDIA_REFERENCE").expect("R2M_MEDIA_REFERENCE"));
+    let source = read_failure_audio(&aa, None).unwrap();
+    let effect = source.effect.as_deref().unwrap();
+    let music = source.music.as_deref().unwrap();
+    assert_eq!(
+        effect,
+        std::fs::read(reference.join("failure-effect.ogg")).unwrap()
+    );
+    assert_eq!(
+        music,
+        std::fs::read(reference.join("failure-music.ogg")).unwrap()
+    );
+    assert!(FailureSound::decode(Some(effect), Some(music))
+        .unwrap()
+        .is_some());
+}

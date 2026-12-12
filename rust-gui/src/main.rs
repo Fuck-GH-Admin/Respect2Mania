@@ -244,6 +244,8 @@ impl Workbench {
         {
             let Some(index)=self.sound_index.clone()else{return};
             self.stop_practice();self.stop_audition();
+            #[cfg(feature = "video")]
+            if let Some(media) = &mut self.media { media.pause(); }
             let(send,recv)=mpsc::channel();self.audition_loading=Some(recv);
             self.status=format!("Decoding {name}: {event}…");
             std::thread::spawn(move||{
@@ -719,10 +721,12 @@ impl Workbench {
                 self.stage = None;
                 let schema = self.tpk.trim();
                 let schema = (!schema.is_empty()).then(|| PathBuf::from(schema));
-                self.media = Some(media_preview::MediaPreview::start(ui.ctx().clone(), aa, schema, kind));
+                self.media = Some(media_preview::MediaPreview::start(ui.ctx().clone(), aa, schema, kind, self.sound_enabled));
             }
             if let Some(media) = &mut self.media {
                 media.show(ui);
+                #[cfg(feature = "audio")]
+                if media.sound_playing() { self.stop_audition(); }
                 return;
             }
         }

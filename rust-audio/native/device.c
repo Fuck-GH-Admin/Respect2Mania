@@ -82,3 +82,10 @@ void r2m_audio_close(r2m_audio* audio) {
 int r2m_audio_is_started(r2m_audio* audio) {
     return audio && ma_device_is_started(&audio->device);
 }
+
+uint64_t r2m_audio_to_stereo_44100(const int16_t* input, uint64_t input_frames,
+                                  uint32_t channels, uint32_t rate,
+                                  int16_t* output, uint64_t output_frames) {
+    return ma_convert_frames(output, output_frames, ma_format_s16, 2, 44100,
+                             input, input_frames, ma_format_s16, channels, rate);
+}
