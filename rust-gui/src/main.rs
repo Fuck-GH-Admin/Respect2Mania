@@ -31,7 +31,7 @@ struct Workbench {
     original: Option<OriginalNotes>,
     components: Components,
     original_loading: Option<mpsc::Receiver<OriginalResult>>,
-    export_loading: Option<mpsc::Receiver<Result<PathBuf,String>>>,
+    export_loading: Option<mpsc::Receiver<Result<(PathBuf,Vec<String>),String>>>,
     tpk: String,
     load_lr: bool,
     loading: Option<mpsc::Receiver<LoadResult>>,
@@ -196,7 +196,7 @@ impl Workbench {
     fn poll_export(&mut self,ctx:&egui::Context){
         let Some(recv)=&self.export_loading else{return;};
         match recv.try_recv(){
-            Ok(result)=>{self.export_loading=None;self.status=match result{Ok(path)=>format!("Saved {}",path.display()),Err(error)=>format!("Export failed: {error}")};}
+            Ok(result)=>{self.export_loading=None;self.status=match result{Ok((path,warnings))=>if warnings.is_empty(){format!("Saved {}",path.display())}else{format!("Saved {} | {}",path.display(),warnings.join("; "))},Err(error)=>format!("Export failed: {error}")};}
             Err(mpsc::TryRecvError::Disconnected)=>{self.export_loading=None;self.status="Export worker stopped.".into();}
             Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(40)),
         }
@@ -261,25 +261,27 @@ impl Workbench {
         let (keys,upscroll,name)=(self.keys,self.upscroll,self.name.clone());
         let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status="Exporting…".into();
         std::thread::spawn(move||{
-            let result=(||->Result<PathBuf,String>{
+            let result=(||->Result<(PathBuf,Vec<String>),String>{
                 if chart {
                     let path=if path.is_dir(){path.join(format!("Respect2Mania {keys}K.osz"))}else{path.with_extension("osz")};
-                    return practice::write_practice_chart(&practice::practice_chart(keys).map_err(|e|e.to_string())?,&path).map_err(|e|e.to_string());
+                    return practice::write_practice_chart(&practice::practice_chart(keys).map_err(|e|e.to_string())?,&path).map(|path|(path,vec![])).map_err(|e|e.to_string());
                 }
                 let mut skin=if let Some(original)=original{
                     original_note_skin(&original.source,&modes,&design,upscroll,original.lr)
                 }else{custom_skin(&modes,&design,upscroll)}.map_err(|e|e.to_string())?;
+                let mut warnings=Vec::new();
                 if components.needs_assets(){
                     let aa=aa.as_deref().ok_or("Load the game catalog before exporting components")?;
                     let catalog=catalog.as_ref().ok_or("Game catalog missing")?;
                     let mut store=AssetStore::new();
                     if !tpk.is_empty(){store.load_tpk(Path::new(&tpk))?;}
-                    for warning in components.apply(&mut store,aa,catalog,&mut skin)?{eprintln!("{warning}");}
+                    warnings=components.apply(&mut store,aa,catalog,&mut skin)?;
+                    for warning in &warnings{eprintln!("{warning}");}
                 }else{
                     if !components.hit_explosions{respect2mania::skin_effects::disable_hit_explosions(&mut skin);}
                     if !components.stage_lights{respect2mania::gear::disable_stage_lights(&mut skin);}
                 }
-                write_skin(&skin,&path,&name,"Respect2Mania").map_err(|e|e.to_string())
+                write_skin(&skin,&path,&name,"Respect2Mania").map(|path|(path,warnings)).map_err(|e|e.to_string())
             })();
             let _=send.send(result);
         });
@@ -390,6 +392,11 @@ impl Workbench {
         }
         ui.checkbox(&mut self.components.hit_explosions,"Hit explosions");
         ui.checkbox(&mut self.components.stage_lights,"Stage lights");
+        ui.add_enabled_ui(self.components.gear.is_some(),|ui|{
+            ui.checkbox(&mut self.components.decorations,"Include idle decorations (development)");
+            ui.add_enabled(self.components.decorations,egui::Checkbox::new(&mut self.components.animate_sides,"Animate side decorations"));
+        });
+        if self.components.gear.is_none(){self.components.decorations=false;self.components.animate_sides=false;}
         ui.small("Additional components are extracted during export; not drawn in this preview yet.");
         ui.separator();
         ui.label("Export modes");
@@ -404,7 +411,7 @@ impl Workbench {
         if ui.add_enabled(ready,egui::Button::new("Export selected skin .osk")).clicked(){self.export(false);}
         if ui.add_enabled(ready,egui::Button::new("Export practice .osz")).clicked(){self.export(true);}
         if self.export_loading.is_some(){ui.spinner();}
-        ui.small("Notes, base Gear and effects export. Decorations, animated judgement baking and game media pending.");
+        ui.small("Notes, Gear and effects export; idle decorations are optional. Legacy clip/mask, full preview and game media pending.");
     }
     fn input(&mut self,ctx:&egui::Context) {
         if self.practice.is_none(){return;}
