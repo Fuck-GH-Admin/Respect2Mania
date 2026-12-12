@@ -1,0 +1,277 @@
+//! Gear artwork conversion, independent of serialized Unity objects.
+//! The native health-placement HUD and animated decoration layers are separate stages.
+use crate::{layout::{column_widths,source_lanes},osk::Skin};
+use image::{Rgba,RgbaImage,imageops::{self,FilterType}};
+use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
+
+pub const LEGACY_SCALE:f64=1.6;
+pub const STAGE_HEIGHT:u32=480;
+pub const SOURCE_SCALE:f64=480.0/1080.0;
+pub const HIT_Y:f64=-214.0;
+pub const FIXED_HIT_POSITION:u32=335;
+const MAX_PIXELS:u64=16_777_216;
+fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidInput,s)}
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct Affine(pub [f64;6]);
+impl Affine{
+    pub const IDENTITY:Self=Self([1.0,0.0,0.0,1.0,0.0,0.0]);
+    pub fn from_pose(position:[f64;2],scale:[f64;2],rotation:[f64;4])->io::Result<Self>{
+        if position.iter().chain(&scale).chain(&rotation).any(|v|!v.is_finite()){return Err(invalid("Non-finite transform"));}
+        let [x,y,z,w]=rotation;
+        let theta=(2.0*(w*z+x*y)).atan2(1.0-2.0*(y*y+z*z));
+        let (s,c)=theta.sin_cos();
+        Ok(Self([scale[0]*c,-scale[1]*s,scale[0]*s,scale[1]*c,position[0],position[1]]))
+    }
+    pub fn compose(self,child:Self)->Self{
+        let [a,b,c,d,x,y]=self.0;let [e,f,g,h,u,v]=child.0;
+        Self([a*e+b*g,a*f+b*h,c*e+d*g,c*f+d*h,a*u+b*v+x,c*u+d*v+y])
+    }
+    pub fn point(self,p:[f64;2])->[f64;2]{
+        let [a,b,c,d,x,y]=self.0;[a*p[0]+b*p[1]+x,c*p[0]+d*p[1]+y]
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct KeyPose{pub width:f64,pub height:f64,pub center_x:f64,pub center_y:f64}
+impl KeyPose{
+    pub fn from_sprite(matrix:Affine,size:[f64;2],pivot:[f64;2])->io::Result<Self>{
+        let [w,h]=size;
+        if matrix.0.iter().chain(&size).chain(&pivot).any(|v|!v.is_finite())||w<=0.0||h<=0.0{return Err(invalid("Invalid sprite pose"));}
+        let [a,b,c,d,_,_]=matrix.0;
+        let [center_x,center_y]=matrix.point([(0.5-pivot[0])*w,(0.5-pivot[1])*h]);
+        let result=Self{width:a.abs()*w+b.abs()*h,height:c.abs()*w+d.abs()*h,center_x,center_y};
+        if !result.valid(){return Err(invalid("Invalid projected sprite pose"));}Ok(result)
+    }
+    fn valid(self)->bool{
+        [self.width,self.height,self.center_x,self.center_y].iter().all(|v|v.is_finite()&&v.abs()<=1_000_000.0)&&self.width>0.0&&self.height>0.0
+    }
+}
+#[derive(Clone,Debug)]
+pub struct KeyArt{pub image:Arc<RgbaImage>,pub pose:Option<KeyPose>}
+#[derive(Clone,Debug,Default)]
+pub struct KeyPair{pub idle:Option<KeyArt>,pub down:Option<KeyArt>,pub beam:Option<KeyBeam>}
+#[derive(Clone,Debug)]
+pub struct KeyBeam{pub image:Arc<RgbaImage>,pub offset:i32,pub colour:[u8;4]}
+#[derive(Clone,Debug)]
+pub struct StageLight{pub image:Arc<RgbaImage>,pub offset:i32,pub colours:Vec<[u8;4]>}
+#[derive(Clone,Debug)]
+pub struct Gear{
+    /// Source modes 4B/5B/6B/8B; vectors retain missing tracks explicitly.
+    pub keys:BTreeMap<usize,Vec<KeyPair>>,
+    pub line:Option<Arc<RgbaImage>>,
+    pub colour:[u8;3],
+    pub health:Option<Arc<RgbaImage>>,
+}
+impl Default for Gear{
+    fn default()->Self{Self{keys:BTreeMap::new(),line:None,colour:[15,19,27],health:None}}
+}
+fn dim(n:f64)->io::Result<u32>{
+    if !n.is_finite()||n<0.0||n>8192.0{return Err(invalid("Gear image dimension outside budget"));}
+    Ok(n.round_ties_even()as u32)
+}
+fn size(w:u32,h:u32)->io::Result<()>{
+    if w==0||h==0||u64::from(w)*u64::from(h)>MAX_PIXELS{return Err(invalid("Gear image pixel budget exceeded"));}
+    Ok(())
+}
+fn bbox(img:&RgbaImage)->Option<[u32;4]>{
+    let(mut x0,mut y0,mut x1,mut y1)=(img.width(),img.height(),0,0);
+    for(x,y,p)in img.enumerate_pixels(){if p[3]!=0{x0=x0.min(x);y0=y0.min(y);x1=x1.max(x+1);y1=y1.max(y+1);}}
+    (x1>x0&&y1>y0).then_some([x0,y0,x1,y1])
+}
+pub fn background_colour(img:&RgbaImage)->io::Result<[u8;3]>{
+    size(img.width(),img.height())?;
+    let mut sum=[0u64;3];let mut alpha=0u64;let n=u64::from(img.width())*u64::from(img.height());
+    for p in img.pixels(){alpha+=u64::from(p[3]);for i in 0..3{sum[i]+=u64::from(p[i])*u64::from(p[3]);}}
+    if alpha==0{return Ok([15,19,27]);}
+    // Equivalent premultiplied average, apart from PIL's intermediate resize rounding.
+    Ok(std::array::from_fn(|i|(sum[i]as f64/(255.0*n as f64)).round_ties_even()as u8))
+}
+pub fn compact_hit_line(img:&RgbaImage)->io::Result<Option<RgbaImage>>{
+    let Some([x,y,r,b])=bbox(img)else{return Ok(None);};
+    let crop=imageops::crop_imm(img,x,y,r-x,b-y).to_image();
+    Ok(Some(imageops::resize(&crop,crop.width().min(432),5,FilterType::Lanczos3)))
+}
+pub fn compact_health_strip(img:&RgbaImage)->io::Result<RgbaImage>{
+    size(img.width(),img.height())?;
+    let coverage:Vec<u32>=img.rows().map(|row|row.filter(|p|p[3]>=32).count()as u32).collect();
+    let maximum=coverage.iter().copied().max().unwrap_or(0);
+    if maximum==0{return Ok(img.clone());}
+    let peak=coverage.iter().position(|&n|n==maximum).unwrap();
+    let(mut top,mut bottom)=(peak,peak+1);
+    while top>0&&coverage[top-1]*4>=maximum{top-=1;}
+    while bottom<coverage.len()&&coverage[bottom]*4>=maximum{bottom+=1;}
+    let strip=imageops::crop_imm(img,0,top as u32,img.width(),(bottom-top)as u32).to_image();
+    let [x,y,r,b]=bbox(&strip).ok_or_else(||invalid("Empty health strip"))?;
+    Ok(imageops::crop_imm(&strip,x,y,r-x,b-y).to_image())
+}
+fn put_hd(skin:&mut Skin,name:&str,hd:RgbaImage)->io::Result<()>{
+    size(hd.width(),hd.height())?;
+    let w=(f64::from(hd.width())/2.0).round_ties_even().max(1.0)as u32;
+    let h=(f64::from(hd.height())/2.0).round_ties_even().max(1.0)as u32;
+    let sd=imageops::resize(&hd,w,h,FilterType::Lanczos3);
+    skin.images.insert(format!("{name}.png"),Arc::new(sd));
+    skin.images.insert(format!("{name}@2x.png"),Arc::new(hd));Ok(())
+}
+pub fn add_health(skin:&mut Skin,img:&RgbaImage)->io::Result<()>{
+    let strip=compact_health_strip(img)?;
+    let w=(f64::from(strip.width())*SOURCE_SCALE).round_ties_even().clamp(88.0,156.0)as u32;
+    let h=(f64::from(strip.height())*f64::from(w)/f64::from(strip.width())).round_ties_even().clamp(4.0,13.0)as u32;
+    let fill=imageops::resize(&strip,2*w,2*h,FilterType::Lanczos3);
+    let dimmed=RgbaImage::from_fn(fill.width(),fill.height(),|x,y|{
+        let [r,g,b,a]=fill.get_pixel(x,y).0;
+        Rgba([(f64::from(r)*0.24)as u8,(f64::from(g)*0.24)as u8,(f64::from(b)*0.24)as u8,a])
+    });
+    let mut bg=RgbaImage::new(2*(w+10),2*(h+20));
+    imageops::replace(&mut bg,&dimmed,10,32);
+    put_hd(skin,"scorebar-bg",bg)?;put_hd(skin,"scorebar-colour",fill)
+}
+pub fn project_stage_light(beams:&[Option<KeyBeam>])->io::Result<Option<StageLight>>{
+    let present=beams.iter().flatten().collect::<Vec<_>>();
+    if present.is_empty(){return Ok(None);}
+    let mut profiles=HashMap::<*const RgbaImage,[f64;3]>::new();
+    for beam in &present{
+        let image=&beam.image;
+        size(image.width(),image.height())?;
+        let key=Arc::as_ptr(image);
+        profiles.entry(key).or_insert_with(||{
+            let n=f64::from(image.width())*f64::from(image.height());let mut sum=[0.0;3];
+            for p in image.pixels(){for i in 0..3{sum[i]+=(u32::from(p[i])*u32::from(p[3])/255)as f64;}}
+            sum.map(|s|s/n)
+        });
+    }
+    let profile=|b:&KeyBeam|profiles[&Arc::as_ptr(&b.image)];
+    let score=|b:&KeyBeam|profile(b).into_iter().fold(f64::INFINITY,f64::min);
+    let mut carrier=present[0];for beam in &present[1..]{if score(beam)>score(carrier){carrier=beam;}}
+    let reference=profile(carrier);
+    let colours=beams.iter().map(|beam|{
+        let Some(beam)=beam else{return [0,0,0,1]};
+        let measured=profile(beam);
+        let mut rgb=beam.colour;
+        for i in 0..3{if reference[i]>0.0{rgb[i]=(f64::from(rgb[i])*measured[i]/reference[i]).round_ties_even().clamp(0.0,255.0)as u8;}}
+        rgb[3]=rgb[3].max(1);rgb
+    }).collect();
+    let mut offsets=present.iter().map(|b|b.offset).collect::<Vec<_>>();offsets.sort_unstable();
+    let mid=offsets.len()/2;
+    let offset=if offsets.len()%2==1{offsets[mid]}else{((f64::from(offsets[mid-1])+f64::from(offsets[mid]))/2.0).round_ties_even()as i32};
+    Ok(Some(StageLight{image:carrier.image.clone(),offset,colours}))
+}
+pub fn project_key_cap(art:Option<&KeyArt>,lane_width:u32,top:u32,bottom:u32,lane_center:Option<f64>)->io::Result<RgbaImage>{
+    if lane_width<2||top>=bottom||bottom>STAGE_HEIGHT{return Err(invalid("Invalid key band"));}
+    let w=dim(f64::from(lane_width)*LEGACY_SCALE)?;
+    let h=dim(f64::from(STAGE_HEIGHT-top)*LEGACY_SCALE)?;
+    size(w,h)?;
+    let mut canvas=RgbaImage::new(w,h);
+    if let Some(art)=art{
+        if let Some(pose)=art.pose{
+            if !pose.valid(){return Err(invalid("Invalid key pose"));}
+            if bbox(&art.image).is_some(){
+                let scale=SOURCE_SCALE.min(f64::from(lane_width-1)/pose.width.max(1.0));
+                let pw=dim(pose.width*scale*LEGACY_SCALE)?.max(1);
+                let ph=dim(pose.height*scale*LEGACY_SCALE)?.max(1);size(pw,ph)?;
+                let y=((540.0-pose.center_y)*SOURCE_SCALE-f64::from(top))*LEGACY_SCALE-f64::from(ph)/2.0;
+                let mut x=(i64::from(w)-i64::from(pw)).div_euclid(2);
+                if let Some(center)=lane_center{
+                    x=(x+((pose.center_x*216.0/480.0-center)*LEGACY_SCALE).round_ties_even()as i64).clamp(0,i64::from(w.saturating_sub(pw)));
+                }
+                let pixels=imageops::resize(art.image.as_ref(),pw,ph,FilterType::Lanczos3);
+                imageops::overlay(&mut canvas,&pixels,x,y.round_ties_even()as i64);
+            }
+        }
+    }
+    Ok(canvas)
+}
+fn scale_key(image:&RgbaImage,ratio:f64)->io::Result<RgbaImage>{
+    let w=dim(f64::from(image.width())*ratio)?.max(1);
+    let h=dim(f64::from(image.height())*ratio)?.max(1);size(w,h)?;
+    Ok(if (w,h)==image.dimensions(){image.clone()}else{imageops::resize(image,w,h,FilterType::Lanczos3)})
+}
+fn fit_key(image:&RgbaImage,height:u32)->io::Result<RgbaImage>{
+    if image.height()<=height||height==0{return Ok(image.clone());}
+    let w=dim(f64::from(image.width())*f64::from(height)/f64::from(image.height()))?.max(1);
+    let art=imageops::resize(image,w,height,FilterType::Lanczos3);
+    let mut out=RgbaImage::new(image.width(),height);
+    imageops::replace(&mut out,&art,i64::from((out.width()-w)/2),0);Ok(out)
+}
+fn set(row:&mut Vec<(String,String)>,key:&str,value:impl ToString){
+    let value=value.to_string();if let Some((_,old))=row.iter_mut().find(|(k,_)|k==key){*old=value;}
+    else{row.push((key.to_owned(),value));}
+}
+fn has(row:&[(String,String)],key:&str)->bool{row.iter().any(|(k,_)|k==key)}
+fn rgba_string(rgb:[u8;4])->String{format!("{},{},{},{}",rgb[0],rgb[1],rgb[2],rgb[3])}
+impl Gear{
+    /// Match Python's authored source lanes, including explicit 8B L/R selection.
+    pub fn for_mode(&self,mode:usize,lr:bool)->io::Result<Vec<(usize,usize,&KeyPair)>>{
+        source_lanes(mode,lr).ok_or_else(||invalid("Unsupported Gear target mode"))?.into_iter().map(|(source,index)|{
+            let pair=self.keys.get(&source).and_then(|v|v.get(index)).ok_or_else(||invalid("Gear source lane absent"))?;
+            Ok((source,index,pair))
+        }).collect()
+    }
+}
+/// Add base Gear to an existing note/effect skin. Preserve explicit per-column custom colours.
+/// No dynamic decoration or native health HUD is implied by this operation.
+pub fn apply_gear(skin:&mut Skin,gear:&Gear,lr:bool,stage_lights:bool)->io::Result<Vec<String>>{
+    let mut warnings=Vec::new();
+    let hint=if let Some(image)=&gear.line{
+        if let Some(line)=compact_hit_line(image)?{put_hd(skin,"mania-stage-hint",line)?;true}else{false}
+    }else{false};
+    if let Some(health)=&gear.health{add_health(skin,health)?;}
+    let transparent=Arc::new(RgbaImage::new(16,16));
+    let colour=gear.colour.map(|v|(f64::from(v)*0.48).round_ties_even()as u8);
+    for (mode,row) in &mut skin.rows{
+        let mode=*mode;
+        let widths=column_widths(mode).ok_or_else(||invalid("Invalid Gear mode"))?;
+        let lanes=gear.for_mode(mode,lr)?;
+        let total=widths.iter().sum::<u32>();
+        set(row,"ColourColumnLine","255,255,255,70");
+        set(row,"HitPosition",FIXED_HIT_POSITION);
+        if hint{set(row,"StageHint","mania-stage-hint");}
+        let visible=lanes.iter().flat_map(|(_,_,pair)|[pair.idle.as_ref(),pair.down.as_ref()]).flatten().filter_map(|a|a.pose).collect::<Vec<_>>();
+        if visible.iter().any(|p|!p.valid()){return Err(invalid("Invalid authored Gear pose"));}
+        let band=if visible.is_empty(){None}else{
+            let top=visible.iter().map(|p|((540.0-p.center_y-p.height/2.0)*SOURCE_SCALE).trunc()).fold(f64::INFINITY,f64::min)
+                .max(f64::from(FIXED_HIT_POSITION)+if hint{2.0}else{0.0});
+            let bottom=visible.iter().map(|p|((540.0-p.center_y+p.height/2.0)*SOURCE_SCALE).ceil()).fold(f64::NEG_INFINITY,f64::max).min(480.0);
+            if bottom>top{Some((top as u32,bottom as u32))}else{None}
+        };
+        let cap_height=lanes.iter().flat_map(|(_,_,pair)|[pair.idle.as_ref(),pair.down.as_ref()]).flatten().filter(|a|bbox(&a.image).is_some()).map(|a|a.image.height()).max().unwrap_or(0);
+        let mut missing=0;let mut offset=0u32;
+        for (index,((source,source_index,pair),&width)) in lanes.iter().zip(widths).enumerate(){
+            let key=format!("Colour{}",index+1);
+            if !has(row,&key){set(row,&key,rgba_string([colour[0],colour[1],colour[2],255]));}
+            let center=if matches!(mode,4|5|6){Some(f64::from(offset)+(f64::from(width)-f64::from(total))/2.0)}else{None};
+            offset+=width;
+            let prefix=format!("gear-{mode}k-key{index}");
+            if pair.idle.is_none()&&pair.down.is_none()&&band.is_none(){missing+=1;continue;}
+            let source_width=column_widths(*source).ok_or_else(||invalid("Invalid source width"))?[*source_index];
+            let key_image=|art:Option<&KeyArt>|->io::Result<Arc<RgbaImage>>{
+                if let Some((top,bottom))=band{return project_key_cap(art,width,top,bottom,center).map(Arc::new);}
+                if let Some(art)=art{
+                    // Original Gear normally has a key_layout. Scale fallback is only used
+                    // for unposed input art, and retain cap height consistency.
+                    let image=if art.pose.is_none(){scale_key(&art.image,f64::from(width)/f64::from(source_width))?}else{art.image.as_ref().clone()};
+                    return fit_key(&image,cap_height).map(Arc::new);
+                }
+                Ok(transparent.clone())
+            };
+            skin.images.insert(format!("{prefix}.png"),key_image(pair.idle.as_ref())?);
+            set(row,&format!("KeyImage{index}"),&prefix);
+            if pair.down.is_some(){
+                let down=format!("{prefix}d");
+                skin.images.insert(format!("{down}.png"),key_image(pair.down.as_ref())?);
+                set(row,&format!("KeyImage{index}D"),down);
+            }else{set(row,&format!("KeyImage{index}D"),&prefix);}
+        }
+        if missing>0{warnings.push(format!("{mode}K: {missing} missing Gear tracks; osu! defaults used"));}
+        let light=if stage_lights{project_stage_light(&lanes.iter().map(|(_,_,p)|p.beam.clone()).collect::<Vec<_>>())?}else{None};
+        if let Some(light)=light{
+            let prefix=format!("mania-stage-light-{mode}k");
+            skin.images.insert(format!("{prefix}.png"),light.image);
+            set(row,"StageLight",prefix);set(row,"LightPosition",(FIXED_HIT_POSITION as i32+light.offset).clamp(0,STAGE_HEIGHT as i32));
+            for(index,colour)in light.colours.into_iter().enumerate(){set(row,&format!("ColourLight{}",index+1),rgba_string(colour));}
+        }else{
+            skin.images.insert("mania-stage-light-clear.png".into(),transparent.clone());
+            set(row,"StageLight","mania-stage-light-clear");set(row,"LightPosition",FIXED_HIT_POSITION);
+            for index in 1..=mode{set(row,&format!("ColourLight{index}"),"255,255,255,0");}
+        }
+    }
+    Ok(warnings)
+}

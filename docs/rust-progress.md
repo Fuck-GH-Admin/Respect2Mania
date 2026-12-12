@@ -250,3 +250,10 @@
   - texture (windows-latest): 198656 build/texture-probe-target/release/respect2mania-texture-probe.exe
 - CI 48864026571: gui (windows-latest) = in_progress；gui (ubuntu-22.04) = in_progress。https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/48864026571
 - R19 两平台 28 项核心测试、原版音符、静态判定、Coolbomb 合成资产图均通过（48863528633 / 48863528548）。R20 已观察到 Linux 28 项核心测试及完整连击字体 Prefab 验证成功；其他结果以本次回执为准。合成素材不替代真实游戏，字体包、客户端动画、真实声卡、视频和最终发行大小仍待验收。
+
+## R22 — Gear 基础转换与坐标核心
+
+- R20 GUI CI 48864026571 最终成功，正常构建 Windows 6,304,768 B / Linux 8,542,224 B，Linux 自定义、原版音符与独立 null 音频窗口 smoke 均通过。仅为开发二进制。
+- 迁移 Unity 2D 仿射变换、Quaternion Z 旋转、Sprite pivot 世界包围盒、1K–10K / 8B LR Gear 源轨道映射。区分缺失按键、明确无 cap 的透明按键、idle/down 与原坐标。
+- 迁移原版背景平均色、轨道暗化（用户逐列配色仍优先）、hit line SD/@2x、按键原坐标投影、共享 beam 纹理与逐列 tint、缺失/关闭光效透明替代、紧凑血条 strip 与 scorebar-colour/bg 输出。遵循 converter.py 的固定 HitPosition、LEGACY_SCALE 与 fallback。原生血条 HUD/饰件布局和完整原版动态效果仍未实现。
+- 新增 Gear 转换核心的合成测试：世界坐标、轨道映射、按键投影、光效、血条和 OSK 字段/文件；不引入新依赖。本轮 CI 待回执，真实 Prefab 提取和实机客户端尚待验证。
