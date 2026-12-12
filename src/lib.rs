@@ -15,3 +15,4 @@ pub mod original_notes;
 pub mod skin_effects;
 pub mod gear;
 pub mod sprite_mesh;
+pub mod scene_render;

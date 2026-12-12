@@ -288,3 +288,9 @@
 - R25 现代 mesh 解析接入实际 SpriteRenderData m_VertexData/m_Channels/m_DataSize/m_IndexBuffer/m_SubMeshes；依据 SerializedFile 的 Unity 版本及 endian 确定支持范围，沿用完整 atlas 和原版 UV/透明 mask 路径。
 - 新增 4x4 非对称纹理的紧密 Sprite fixture，使用两路 vertex stream、Float32 position、Float16 UV 与 16 位索引；通过真实 Sprite 适配器尝试输出 PNG 并核验透明区域。没有新依赖。
 - 旧 Unity 格式、非平面/特殊顶点布局和真实 SpriteAtlas/UV 的逐像素对照仍需实测；R26 CI 待回执。
+
+## R27 — 原生二维 Sprite 合成器
+
+- 新增不依赖 Qt/wgpu 的 CPU 合成器，供 Gear 左/右/底饰件、源预览和动态判定烘焙复用。以 Unity 世界坐标与 authored pivot、仿射逆变换计算像素，使用 premultiplied RGBA 双线性采样、颜色 tint、alpha、稳定排序、SourceOver/Plus 混合。
+- 支持九切片边框、裁剪底部、与 viewport 对齐的正/反遮罩；按层包围盒限制 raster 工作及画布预算。未引入额外图像/3D/GUI 库。
+- 新增坐标/旋转、透明边缘、颜色叠加、九切片及遮罩测试。此模块是可用渲染基础，不代表所有 DJMAX shader、AnimationClip 或真实饰件提取已经完成。R27 CI 待回执。
