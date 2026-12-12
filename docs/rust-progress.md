@@ -264,3 +264,9 @@
 - 读取原版 JudgmentLine、BgPanel/BG 色彩、SteamGearControllerV2 → HP → progress bar → SpriteRenderer 血条，提取颜色和素材；源血条位置及动画反馈尚未接入最终 HUD。
 - 复用核心 gear::apply_gear。新增 --expect-gear 端到端合成 Prefab 测试，验证按键状态、原坐标、beam、判定线、血条及 1K–10K OSK 文件和配置。新增 fixture 不含游戏资产。R23 CI 待回执。
 - 未引入新依赖；GUI/CLI 的实际 Gear 选择、侧/底饰件及原生 HUD 待下一阶段。真实 DJMAX 资源兼容性须按本机清单验收。
+
+## R24 — Gear 组件选择与首次编译修复
+
+- 修正 R22 首次 CI 的 E0502 借用错误（先由输入图像取得宽度，再写入 canvas），不是更改 Gear 算法。R22 初次 core/GUI CI 48930923651 / 48930923654 失败；不能算作测试通过。
+- Gear 加入共享 Components，CLI --gear / --no-stage-lights，允许 NoteCustom 或原版音符与 Gear、判定、Coolbomb、连击混搭。GUI 选择/清除 Gear，独立舞台光效开关，并按原版 note 的固定 8B LR 配置保持 Gear 映射一致；自定义音符使用当前 LR 开关。
+- 真实输出与 Gear 基础素材提取一致；Gear 暂只在导出路径生效，动态饰件、源位置血条 HUD 和 Gear 的完整预览仍未迁移。R24 CI 待回执；没有新增 runtime 依赖。

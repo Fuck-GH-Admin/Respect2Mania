@@ -59,24 +59,25 @@ fn run()->Result<(),String>{
     }
     if args.first().is_some_and(|a|a=="--note-export"){
         // All source files are discovered from the supplied local installation and selected catalog entry.
-        // This development command exports notes only.
-        if args.len()<4{return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr] [--judgement <name>] [--coolbomb <name>] [--combo <name>] [--no-hit-explosions]".into());}
+        // Original/custom note plus explicitly selected base Gear and effects.
+        if args.len()<4{return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr] [--judgement <name>] [--coolbomb <name>] [--combo <name>] [--gear <name>] [--no-stage-lights] [--no-hit-explosions]".into());}
         let install=respect2mania::steam::manual_installation(Path::new(&args[1])).map_err(|e|e.to_string())?;
         let name=args[2].to_str().ok_or("Note name must be UTF-8")?;
         let output=Path::new(&args[3]);
         let mut store=AssetStore::new();
         let mut modes=vec![4,5,6,8];let mut design=respect2mania::note_design::NoteDesign::default();
         let mut upscroll=false;let mut lr=false;let mut index=4;
-        let mut judgement=None;let mut coolbomb=None;let mut combo=None;let mut no_explosions=false;
+        let mut gear=None;let mut no_lights=false;let mut judgement=None;let mut coolbomb=None;let mut combo=None;let mut no_explosions=false;
         while index<args.len(){
             let arg=args[index].to_str().ok_or("Flag must be UTF-8")?;
             match arg {
                 "--upscroll"=>upscroll=true,
                 "--no-hit-explosions"=>no_explosions=true,
-                "--judgement"|"--coolbomb"|"--combo"=>{
+                "--no-stage-lights"=>no_lights=true,
+                "--gear"|"--judgement"|"--coolbomb"|"--combo"=>{
                     index+=1;
                     let value=args.get(index).and_then(|s|s.to_str()).ok_or("Missing component name")?.to_owned();
-                    match arg{"--judgement"=>judgement=Some(value),"--coolbomb"=>coolbomb=Some(value),_=>combo=Some(value)}
+                    match arg{"--gear"=>gear=Some(value),"--judgement"=>judgement=Some(value),"--coolbomb"=>coolbomb=Some(value),_=>combo=Some(value)}
                 },
                 "--djmax-8k-lr"=>lr=true,
                 "--tpk"=>{index+=1;store.load_tpk(Path::new(args.get(index).ok_or("Missing TPK path")?))?;},
@@ -89,17 +90,22 @@ fn run()->Result<(),String>{
         }
         design.validate().map_err(|e|e.to_string())?;
         let catalog=respect2mania::catalog::load_catalog(&install.aa).map_err(|e|e.to_string())?;
-        let asset=catalog["note"].iter().find(|a|a.name==name).ok_or("Selected original note was not found")?;
-        let root=store.load_prefab(&install.aa,asset)?;
-        let sources=store.extract_notes(root,&modes,lr)?;
-        let mut skin=respect2mania::osk::original_note_skin(&sources,&modes,&design,upscroll,lr).map_err(|e|e.to_string())?;
+        let mut skin=if name==respect2mania::catalog::CUSTOM_NOTE{
+            respect2mania::osk::custom_skin(&modes,&design,upscroll)
+        }else{
+            let asset=catalog["note"].iter().find(|a|a.name==name).ok_or("Selected original note was not found")?;
+            let root=store.load_prefab(&install.aa,asset)?;
+            let sources=store.extract_notes(root,&modes,lr)?;
+            respect2mania::osk::original_note_skin(&sources,&modes,&design,upscroll,lr)
+        }.map_err(|e|e.to_string())?;
         let selection=respect2mania_unity_probe::selection::Components{
+            gear:gear.clone(),djmax_8k_lr:lr,stage_lights:!no_lights,
             judgement:judgement.clone(),coolbomb,combo:combo.clone(),hit_explosions:!no_explosions,
         };
         for warning in selection.apply(&mut store,&install.aa,&catalog,&mut skin)?{eprintln!("{warning}");}
-        let title=respect2mania::layout::automatic_skin_name(None,Some(name),judgement.as_deref(),combo.as_deref());
+        let title=respect2mania::layout::automatic_skin_name(gear.as_deref(),Some(name),judgement.as_deref(),combo.as_deref());
         let saved=respect2mania::osk::write_skin(&skin,output,&title,"DJMAX RESPECT V").map_err(|e|e.to_string())?;
-        println!("{} (development export: notes and explicitly selected effects; Gear pending)",saved.display());return Ok(());
+        println!("{} (development export: notes, base Gear and selected effects; decorations pending)",saved.display());return Ok(());
     }
     if args.first().is_some_and(|a|a=="--expect-gear"){
         if args.len()!=3{return Err("Usage: --expect-gear <synthetic bundle> <output.osk>".into());}

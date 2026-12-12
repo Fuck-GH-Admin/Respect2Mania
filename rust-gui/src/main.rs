@@ -232,6 +232,7 @@ impl Workbench {
     fn select_export_component(&mut self){
         let Some(name)=self.selected_asset.clone()else{return;};
         match self.category{
+            "gear"=>self.components.gear=Some(name),
             "judgement"=>self.components.judgement=Some(name),
             "coolbomb"=>{self.components.coolbomb=Some(name);self.components.hit_explosions=true;},
             "combo"=>self.components.combo=Some(name),
@@ -241,7 +242,7 @@ impl Workbench {
     }
     fn update_default_name(&mut self){
         let note=self.original.as_ref().map(|o|o.name.as_str()).unwrap_or("NoteCustom");
-        self.name=respect2mania::layout::automatic_skin_name(None,Some(note),self.components.judgement.as_deref(),self.components.combo.as_deref());
+        self.name=respect2mania::layout::automatic_skin_name(self.components.gear.as_deref(),Some(note),self.components.judgement.as_deref(),self.components.combo.as_deref());
     }
     fn output_path(&self) -> Result<&Path,String> {
         let path = self.output.trim();
@@ -252,7 +253,10 @@ impl Workbench {
         let path=match self.output_path(){Ok(path)=>path.to_owned(),Err(error)=>{self.status=error;return;}};
         let modes:Vec<_>=self.modes.iter().enumerate().filter_map(|(i,on)|on.then_some(i+1)).collect();
         let original=self.original.clone();let design=self.design.clone();
-        let components=self.components.clone();let aa=self.aa.clone();
+        let mut components=self.components.clone();
+        // An original note already has a fixed source layout; custom notes may use the selected Gear LR option.
+        components.djmax_8k_lr=original.as_ref().map(|o|o.lr).unwrap_or(self.load_lr);
+        let aa=self.aa.clone();
         let catalog=self.catalog.clone();let tpk=self.tpk.trim().to_owned();
         let (keys,upscroll,name)=(self.keys,self.upscroll,self.name.clone());
         let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status="Exporting…".into();
@@ -271,7 +275,10 @@ impl Workbench {
                     let mut store=AssetStore::new();
                     if !tpk.is_empty(){store.load_tpk(Path::new(&tpk))?;}
                     for warning in components.apply(&mut store,aa,catalog,&mut skin)?{eprintln!("{warning}");}
-                }else if !components.hit_explosions{respect2mania::skin_effects::disable_hit_explosions(&mut skin);}
+                }else{
+                    if !components.hit_explosions{respect2mania::skin_effects::disable_hit_explosions(&mut skin);}
+                    if !components.stage_lights{respect2mania::gear::disable_stage_lights(&mut skin);}
+                }
                 write_skin(&skin,&path,&name,"Respect2Mania").map_err(|e|e.to_string())
             })();
             let _=send.send(result);
@@ -291,14 +298,14 @@ impl Workbench {
             if ui.selectable_label(self.category==key,label).clicked(){self.category=key;self.selected_asset=None;}
         }
         ui.text_edit_singleline(&mut self.search);
-        ui.small("Notes support preview; judgement, Coolbomb and combo support export. Gear pending.");
+        ui.small("Notes support preview. Base Gear, judgement, Coolbomb and combo support export.");
+        ui.label("Optional local TPK path");ui.text_edit_singleline(&mut self.tpk);
+        ui.checkbox(&mut self.load_lr,"Use DJMAX 8B L/R artwork (reload original notes to change)");
         if self.category=="note"{
-            ui.label("Optional local TPK path");ui.text_edit_singleline(&mut self.tpk);
-            ui.checkbox(&mut self.load_lr,"Load DJMAX 8B L/R artwork");
             let ready=self.selected_asset.is_some()&&self.loading.is_none()&&self.original_loading.is_none();
             if ui.add_enabled(ready,egui::Button::new("Load selected note")).clicked(){self.start_original();}
         }
-        if matches!(self.category,"judgement"|"coolbomb"|"combo"){
+        if matches!(self.category,"gear"|"judgement"|"coolbomb"|"combo"){
             if ui.add_enabled(self.selected_asset.is_some()&&self.loading.is_none(),egui::Button::new("Use selected component on export")).clicked(){self.select_export_component();}
         }
         if self.original_loading.is_some(){ui.spinner();}
@@ -372,8 +379,8 @@ impl Workbench {
         }
         ui.separator();
         ui.label("Additional export components");
-        for label in ["Judgement","Coolbomb","Combo"]{
-            let selected=match label{"Judgement"=>&mut self.components.judgement,"Coolbomb"=>&mut self.components.coolbomb,_=>&mut self.components.combo};
+        for label in ["Gear","Judgement","Coolbomb","Combo"]{
+            let selected=match label{"Gear"=>&mut self.components.gear,"Judgement"=>&mut self.components.judgement,"Coolbomb"=>&mut self.components.coolbomb,_=>&mut self.components.combo};
             let mut cleared=false;
             ui.horizontal(|ui|{
                 ui.label(format!("{label}: {}",selected.as_deref().unwrap_or("Default")));
@@ -382,6 +389,7 @@ impl Workbench {
             if cleared{self.update_default_name();}
         }
         ui.checkbox(&mut self.components.hit_explosions,"Hit explosions");
+        ui.checkbox(&mut self.components.stage_lights,"Stage lights");
         ui.small("Additional components are extracted during export; not drawn in this preview yet.");
         ui.separator();
         ui.label("Export modes");
@@ -393,10 +401,10 @@ impl Workbench {
         ui.label("Skin name");ui.text_edit_singleline(&mut self.name);
         ui.label("Output path / directory");ui.text_edit_singleline(&mut self.output);
         let ready=self.export_loading.is_none()&&self.original_loading.is_none();
-        if ui.add_enabled(ready,egui::Button::new("Export note .osk")).clicked(){self.export(false);}
+        if ui.add_enabled(ready,egui::Button::new("Export selected skin .osk")).clicked(){self.export(false);}
         if ui.add_enabled(ready,egui::Button::new("Export practice .osz")).clicked(){self.export(true);}
         if self.export_loading.is_some(){ui.spinner();}
-        ui.small("Note + selected effects export. Gear, animated judgement baking and game media pending.");
+        ui.small("Notes, base Gear and effects export. Decorations, animated judgement baking and game media pending.");
     }
     fn input(&mut self,ctx:&egui::Context) {
         if self.practice.is_none(){return;}
@@ -546,7 +554,7 @@ impl eframe::App for Workbench{
         self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);
         egui::TopBottomPanel::top("header").show(ctx,|ui|{
             ui.heading("Respect2Mania | Rust dev");
-            ui.small("Native development workbench — notes, judgement, Coolbomb and combo export; full game conversion pending.");
+            ui.small("Native development workbench — notes, base Gear, judgement, Coolbomb and combo export; full game conversion pending.");
         });
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{ui.label(&self.status);});
         egui::SidePanel::left("library").default_width(250.0).show(ctx,|ui|self.left(ui));

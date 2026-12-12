@@ -189,7 +189,7 @@ fn fit_key(image:&RgbaImage,height:u32)->io::Result<RgbaImage>{
     let w=dim(f64::from(image.width())*f64::from(height)/f64::from(image.height()))?.max(1);
     let art=imageops::resize(image,w,height,FilterType::Lanczos3);
     let mut out=RgbaImage::new(image.width(),height);
-    imageops::replace(&mut out,&art,i64::from((out.width()-w)/2),0);Ok(out)
+    imageops::replace(&mut out,&art,i64::from((image.width()-w)/2),0);Ok(out)
 }
 fn set(row:&mut Vec<(String,String)>,key:&str,value:impl ToString){
     let value=value.to_string();if let Some((_,old))=row.iter_mut().find(|(k,_)|k==key){*old=value;}
@@ -274,4 +274,14 @@ pub fn apply_gear(skin:&mut Skin,gear:&Gear,lr:bool,stage_lights:bool)->io::Resu
         }
     }
     Ok(warnings)
+}
+
+/// Explicitly disable the client's fallback stage-light texture, even without Gear selected.
+pub fn disable_stage_lights(skin:&mut Skin){
+    skin.images.insert("mania-stage-light-clear.png".into(),Arc::new(RgbaImage::new(16,16)));
+    for (mode,row) in &mut skin.rows{
+        let hit=row.iter().find(|(k,_)|k=="HitPosition").map(|(_,v)|v.clone()).unwrap_or_else(||"405".to_owned());
+        set(row,"StageLight","mania-stage-light-clear");set(row,"LightPosition",hit);
+        for index in 1..=*mode{set(row,&format!("ColourLight{index}"),"255,255,255,0");}
+    }
 }
