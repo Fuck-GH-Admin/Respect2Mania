@@ -221,3 +221,9 @@ Bus 4B 的五张 960×540 采样覆盖关闭、图标初始帧和三个粒子时
 音符、Gear、判定和连击列表按可见行在后台读取原版缩略图。Gear 优先使用安装中的 MiniGear 图，判定取 MAX，连击拼出原字形的 123。音符对 4B 普通轨的短键裁掉透明边缘，再按轮廓比例标记「球」「砖」或「球／砖」。搜索支持组件名称以及「球」「砖」、Ball、Brick。
 
 本机成功生成全部 232 张图，涵盖 85 套音符、92 套 Gear、26 套判定和 29 套连击。Summer 识别为球，Tradition 识别为砖。Linux 窗口验证了四类列表、名称过滤和音符形状过滤。无媒体构建、仅视频构建及 GUI smoke 通过。原素材缩略图与窗口截图位于 `test-results/rust-thumbnails/`。
+
+### 首次使用引导和工作台主题
+
+Rust 工作台使用 Material 3 的表面与主色角色，沿用项目的紫色系。五步引导直接使用当帧的控件位置，包含定位 DJMAX、选择组件、切换预览、勾选键数和保存 OSK。导出区域固定在右侧底部。引导可用鼠标操作，也支持 Tab、Shift+Tab、回车和 Esc。完成或跳过后在当前用户配置目录记录状态。Linux 使用 XDG 配置目录，Windows 使用用户的 AppData。顶部 `Getting started` 可以重开，`Manual` 打开带配图的 Rust 手册。 [Material 3 颜色角色](https://developer.android.com/develop/ui/compose/designsystems/material3#color-usage)
+
+Linux 以新配置实测首次出现、键盘上一步、跳过、重启后保持关闭、手动重开，并核对 900×540 窗口下的五处高亮。另从引导中操作 Steam 自动定位、选择本机 Summer、切换两个预览、勾选 2K 并写出 OSK。样包含 1285 个条目，CRC 检查通过，`skin.ini` 含 2K、4K、5K、6K 和 8K。60 项核心测试、GUI smoke、无媒体及仅视频构建均通过。截图、样包和日志位于 `test-results/rust-onboarding/`。

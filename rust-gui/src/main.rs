@@ -5,11 +5,14 @@ mod interlude_preview;
 mod opening_preview;
 mod original_stage;
 mod skin_library;
+mod onboarding;
+mod theme;
 #[cfg(feature = "video")]
 mod media_preview;
 
 use eframe::egui::{self, Color32, ColorImage, FontId, Key, Rect, TextureHandle, Vec2, pos2, vec2};
 use export_preview::{PreviewRequest, StagePreview};
+use onboarding::{Anchors, Guide, Step};
 #[cfg(feature = "video")]
 use respect2mania_unity_probe::stage_video::StageVideo;
 use respect2mania::{
@@ -107,6 +110,7 @@ struct Workbench {
     category: &'static str,
     selected_asset: Option<String>,
     skin_library: skin_library::SkinLibrary,
+    guide: Guide,
     design: NoteDesign,
     modes: [bool;10],
     keys: usize,
@@ -141,7 +145,7 @@ struct Workbench {
 }
 impl Workbench {
     fn new(cc: &eframe::CreationContext<'_>, smoke: Option<PathBuf>, fixture: Option<PathBuf>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        theme::apply(&cc.egui_ctx);
         // Use installed system fonts as fallbacks; never distribute a full CJK font.
         let candidates = [
             r"C:\Windows\Fonts\msyh.ttc",
@@ -165,7 +169,7 @@ impl Workbench {
         Self {
             game: String::new(), catalog: None, aa:None, original, components:Components::default(), sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
             tpk:String::new(),load_lr:false,loading: None, search: String::new(),
-            category: "note", selected_asset: None, skin_library: Default::default(), design: NoteDesign::default(),
+            category: "note", selected_asset: None, skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
             name: "Respect2Mania Custom".into(), output: String::new(),
             custom_name: false,
@@ -513,36 +517,66 @@ impl Workbench {
             let _=send.send(result);
         });
     }
-    fn left(&mut self,ui:&mut egui::Ui) {
+    fn left(&mut self, ui: &mut egui::Ui, step: Option<Step>) -> (Rect, Rect) {
         ui.heading("Local skin library");
-        ui.label("DJMAX / aa / Steam directory");
-        ui.text_edit_singleline(&mut self.game);
-        ui.horizontal(|ui|{
-            if ui.add_enabled(self.loading.is_none()&&self.original_loading.is_none(),egui::Button::new("Auto detect")).clicked(){self.start_load(true);}
-            if ui.add_enabled(self.loading.is_none()&&self.original_loading.is_none(),egui::Button::new("Load path")).clicked(){self.start_load(false);}
-        });
-        if self.loading.is_some(){ui.spinner();}
+        let locate = ui.add_enabled_ui(onboarding::allows(step, Step::Locate), |ui| {
+            ui.label("DJMAX / aa / Steam directory");
+            ui.text_edit_singleline(&mut self.game);
+            ui.horizontal(|ui| {
+                let ready = self.loading.is_none() && self.original_loading.is_none();
+                if ui.add_enabled(ready, egui::Button::new("Auto detect")).clicked() {
+                    self.start_load(true);
+                }
+                if ui.add_enabled(ready, egui::Button::new("Load path")).clicked() {
+                    self.start_load(false);
+                }
+            });
+            if self.loading.is_some() {
+                ui.spinner();
+            }
+        }).response.rect;
         ui.separator();
-        for (key,label) in [("note","Notes"),("gear","Gear"),("judgement","Judgement"),("coolbomb","Coolbomb"),("combo","Combo")] {
-            if ui.selectable_label(self.category==key,label).clicked(){self.category=key;self.selected_asset=None;}
-        }
-        let search_hint = if self.category == "note" { "Search name, 球 or 砖" } else { "Search skins" };
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(search_hint));
-        ui.label("Optional local TPK path");ui.text_edit_singleline(&mut self.tpk);
-        ui.checkbox(&mut self.load_lr,"Use DJMAX 8B L/R artwork (reload original notes to change)");
-        if self.category=="note"{
-            let ready=self.selected_asset.is_some()&&self.loading.is_none()&&self.original_loading.is_none();
-            if ui.add_enabled(ready,egui::Button::new("Load selected note")).clicked(){self.start_original();}
-        }
-        if matches!(self.category,"gear"|"judgement"|"coolbomb"|"combo"){
-            if ui.add_enabled(self.selected_asset.is_some()&&self.loading.is_none(),egui::Button::new("Use selected component")).clicked(){self.select_export_component();}
-        }
-        if self.original_loading.is_some(){ui.spinner();}
-        if ui.add_enabled(self.original_loading.is_none(),egui::Button::new("Use custom notes")).clicked(){self.use_custom();}
-        ui.label(match &self.original{Some(original)=>format!("Active: {}{}",original.name,if original.lr{" (8B L/R)"}else{""}),None=>"Active: custom notes".into()});
-        if let Some((catalog, aa)) = self.catalog.as_ref().zip(self.aa.as_deref()) {
-            self.skin_library.show(ui, aa, &self.tpk, &catalog[self.category], &mut self.selected_asset, &self.search, self.category);
-        } else { ui.small("Load your local game to browse its catalog."); }
+        ui.add_enabled_ui(step.is_none(), |ui| {
+            egui::CollapsingHeader::new("Advanced library options").show(ui, |ui| {
+                ui.label("Optional local TPK path");
+                ui.text_edit_singleline(&mut self.tpk);
+                ui.checkbox(&mut self.load_lr, "Use DJMAX 8B L/R artwork (reload original notes to change)");
+            });
+        });
+        let library = ui.add_enabled_ui(onboarding::allows(step, Step::Library), |ui| {
+            for (key, label) in [("note", "Notes"), ("gear", "Gear"), ("judgement", "Judgement"), ("coolbomb", "Coolbomb"), ("combo", "Combo")] {
+                if ui.selectable_label(self.category == key, label).clicked() {
+                    self.category = key;
+                    self.selected_asset = None;
+                }
+            }
+            let search_hint = if self.category == "note" { "Search name, 球 or 砖" } else { "Search skins" };
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(search_hint));
+            let ready = self.selected_asset.is_some() && self.loading.is_none() && self.original_loading.is_none();
+            if self.category == "note" {
+                if ui.add_enabled(ready, egui::Button::new("Load selected note")).clicked() {
+                    self.start_original();
+                }
+            } else if ui.add_enabled(ready, egui::Button::new("Use selected component")).clicked() {
+                self.select_export_component();
+            }
+            if self.original_loading.is_some() {
+                ui.spinner();
+            }
+            if ui.add_enabled(self.original_loading.is_none(), egui::Button::new("Use custom notes")).clicked() {
+                self.use_custom();
+            }
+            ui.label(match &self.original {
+                Some(original) => format!("Active: {}{}", original.name, if original.lr { " (8B L/R)" } else { "" }),
+                None => "Active: custom notes".into(),
+            });
+            if let Some((catalog, aa)) = self.catalog.as_ref().zip(self.aa.as_deref()) {
+                self.skin_library.show(ui, aa, &self.tpk, &catalog[self.category], &mut self.selected_asset, &self.search, self.category);
+            } else {
+                ui.small("Load your local game to browse its catalog.");
+            }
+        }).response.rect.intersect(ui.clip_rect());
+        (locate, library)
     }
     fn right(&mut self,ui:&mut egui::Ui) {
         ui.heading("Note export");
@@ -661,23 +695,42 @@ impl Workbench {
             if ui.button("Stop sound preview").clicked(){self.stop_audition();self.status="Sound preview stopped.".into();}
         }
         ui.small("Export preserves Ogg bytes; audition decodes local Vorbis to native-rate mono/stereo PCM.");
-        ui.separator();
-        ui.label("Export modes");
-        for group in 0..2 {
-            ui.horizontal(|ui|{
-                for i in group*5..group*5+5 { ui.checkbox(&mut self.modes[i],format!("{}K",i+1)); }
-            });
+    }
+
+    fn export_controls(&mut self, ui: &mut egui::Ui, step: Option<Step>) -> (Rect, Rect) {
+        let modes = ui.add_enabled_ui(onboarding::allows(step, Step::Modes), |ui| {
+            ui.label("Export modes");
+            for group in 0..2 {
+                ui.horizontal(|ui| {
+                    for i in group * 5..group * 5 + 5 {
+                        ui.checkbox(&mut self.modes[i], format!("{}K", i + 1));
+                    }
+                });
+            }
+        }).response.rect;
+        let export = ui.add_enabled_ui(onboarding::allows(step, Step::Export), |ui| {
+            ui.label("Skin name");
+            if ui.text_edit_singleline(&mut self.name).changed() {
+                self.custom_name = !self.name.trim().is_empty();
+                self.update_default_name();
+            }
+            ui.label("Output path / directory");
+            ui.text_edit_singleline(&mut self.output);
+            let ready = self.export_loading.is_none() && self.original_loading.is_none();
+            let width = ui.available_width();
+            let export = theme::action("Export selected skin .osk").min_size(vec2(width, 30.0));
+            if ui.add_enabled(ready, export).clicked() {
+                self.export(false);
+            }
+        }).response.rect;
+        let ready = self.export_loading.is_none() && self.original_loading.is_none() && step.is_none();
+        if ui.add_enabled(ready, egui::Button::new("Export practice .osz")).clicked() {
+            self.export(true);
         }
-        ui.label("Skin name");
-        if ui.text_edit_singleline(&mut self.name).changed() {
-            self.custom_name = !self.name.trim().is_empty();
-            self.update_default_name();
+        if self.export_loading.is_some() {
+            ui.spinner();
         }
-        ui.label("Output path / directory");ui.text_edit_singleline(&mut self.output);
-        let ready=self.export_loading.is_none()&&self.original_loading.is_none();
-        if ui.add_enabled(ready,egui::Button::new("Export selected skin .osk")).clicked(){self.export(false);}
-        if ui.add_enabled(ready,egui::Button::new("Export practice .osz")).clicked(){self.export(true);}
-        if self.export_loading.is_some(){ui.spinner();}
+        (modes, export)
     }
     fn input(&mut self,ctx:&egui::Context) {
         if self.practice.is_none(){return;}
@@ -709,10 +762,10 @@ impl Workbench {
         if time>f64::from(state.chart.duration)+500.0{self.stop_practice();}
         else{ctx.request_repaint_after(Duration::from_millis(8));}
     }
-    fn preview_panel(&mut self, ui: &mut egui::Ui) {
+    fn preview_panel(&mut self, ui: &mut egui::Ui, step: Option<Step>) -> Option<Rect> {
         #[cfg(feature = "video")]
         {
-            let enabled = self.aa.is_some() && self.loading.is_none();
+            let enabled = step.is_none() && self.aa.is_some() && self.loading.is_none();
             let active = self.media.as_ref().map(media_preview::MediaPreview::kind);
             let mut requested = None;
             ui.horizontal_wrapped(|ui| {
@@ -735,21 +788,26 @@ impl Workbench {
                 media.show(ui);
                 #[cfg(feature = "audio")]
                 if media.sound_playing() { self.stop_audition(); }
-                return;
+                return None;
             }
         }
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.show_original_gear, false, "OSK preview");
-            ui.selectable_value(&mut self.show_original_gear, true, "DJMAX preview");
+        let switcher = ui.add_enabled_ui(onboarding::allows(step, Step::Preview), |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.show_original_gear, false, "OSK preview");
+                ui.selectable_value(&mut self.show_original_gear, true, "DJMAX preview");
+            });
+        }).response.rect;
+        ui.add_enabled_ui(step.is_none(), |ui| {
+            if self.show_original_gear {
+                self.stop_practice();
+                self.stage = None;
+                self.preview_original_gear(ui);
+            } else {
+                self.original_gear = None;
+                self.preview(ui);
+            }
         });
-        if self.show_original_gear {
-            self.stop_practice();
-            self.stage = None;
-            self.preview_original_gear(ui);
-        } else {
-            self.original_gear = None;
-            self.preview(ui);
-        }
+        Some(switcher)
     }
 
     fn preview_original_gear(&mut self, ui: &mut egui::Ui) {
@@ -963,30 +1021,58 @@ fn label_key(label:&str)->Option<Key>{
 impl eframe::App for Workbench{
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);self.poll_sound_scan(ctx);self.poll_audition(ctx);
+        if let Some(Err(error)) = self.guide.keyboard(ctx) {
+            self.status = format!("Could not save guide completion: {error}");
+        }
         egui::TopBottomPanel::top("header").show(ctx,|ui|{
             ui.horizontal(|ui| {
                 ui.heading("Respect2Mania");
                 ui.label(concat!("v", env!("CARGO_PKG_VERSION"), " · Rust dev"));
+                let available = self.guide.step().is_none();
+                let guide = ui.add_enabled(available, egui::Button::new("Getting started"));
+                self.guide.restore_focus(&guide);
+                if guide.clicked() {
+                    self.stop_practice();
+                    self.stop_audition();
+                    self.original_gear = None;
+                    #[cfg(feature = "video")]
+                    { self.media = None; }
+                    self.guide.start(ctx);
+                }
                 let repo = respect2mania::layout::REPOSITORY_URL;
-                ui.hyperlink_to("User guide", format!("{repo}#readme"));
-                ui.hyperlink_to("GitHub", repo);
-                ui.hyperlink_to("Report an issue", format!("{repo}/issues"));
+                ui.add_enabled_ui(available, |ui| {
+                    ui.hyperlink_to("Manual", format!("{repo}/blob/dev/docs/rust-user-guide.md"));
+                    ui.hyperlink_to("GitHub", repo);
+                    ui.hyperlink_to("Report an issue", format!("{repo}/issues"));
+                });
             });
         });
+        let step = self.guide.step();
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{ui.label(&self.status);});
-        egui::SidePanel::left("library").default_width(250.0).show(ctx,|ui|self.left(ui));
-        egui::SidePanel::right("export").default_width(320.0).show(ctx,|ui|egui::ScrollArea::vertical().show(ui,|ui|self.right(ui)));
+        let (locate, library) = egui::SidePanel::left("library").default_width(250.0)
+            .show(ctx, |ui| self.left(ui, step)).inner;
+        let (modes, export) = egui::SidePanel::right("export").default_width(320.0).min_width(234.0)
+            .show(ctx, |ui| {
+                let footer = egui::TopBottomPanel::bottom("export controls").show_inside(ui, |ui| self.export_controls(ui, step));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_enabled_ui(step.is_none(), |ui| self.right(ui));
+                });
+                footer.inner
+            }).inner;
         #[cfg(feature = "video")]
         let show_stage = self.media.is_none();
         #[cfg(not(feature = "video"))]
         let show_stage = true;
         if show_stage && !self.show_original_gear {
             self.refresh_textures(ctx);
-            self.input(ctx);
+            if step.is_none() { self.input(ctx); }
             self.update_stage(ctx);
             self.animate_notes(ctx);
         }
-        egui::CentralPanel::default().show(ctx,|ui|self.preview_panel(ui));
+        let preview = egui::CentralPanel::default().show(ctx, |ui| self.preview_panel(ui, step)).inner;
+        if let Some(Err(error)) = self.guide.show(ctx, Anchors { locate, library, preview, modes, export }) {
+            self.status = format!("Could not save guide completion: {error}");
+        }
         self.finish_smoke(ctx);
     }
 }

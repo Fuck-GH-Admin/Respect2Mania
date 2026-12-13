@@ -606,23 +606,24 @@ impl OriginalStagePreview {
                 .map(|guide| (Arc::clone(guide), age))
         });
         let pointer_hit = self.pointer_hit(ui, rect, tracks);
-        let down = if self.demo.phase.is_some() || ui.ctx().wants_keyboard_input() {
-            0
-        } else {
-            ui.input(|input| {
-                if !input.focused {
-                    return 0;
-                }
-                keys.iter()
-                    .zip(tracks)
-                    .filter_map(|(key, &track)| {
-                        super::label_key(key)
-                            .filter(|&key| input.key_down(key))
-                            .map(|_| 1u16 << track)
-                    })
-                    .fold(0, |mask, track| mask | track)
-            })
-        };
+        let down =
+            if !ui.is_enabled() || self.demo.phase.is_some() || ui.ctx().wants_keyboard_input() {
+                0
+            } else {
+                ui.input(|input| {
+                    if !input.focused {
+                        return 0;
+                    }
+                    keys.iter()
+                        .zip(tracks)
+                        .filter_map(|(key, &track)| {
+                            super::label_key(key)
+                                .filter(|&key| input.key_down(key))
+                                .map(|_| 1u16 << track)
+                        })
+                        .fold(0, |mask, track| mask | track)
+                })
+            };
         let down = down | self.mouse_track.map_or(0, |track| 1 << track);
         let previous = self.keys.pressed();
         let elapsed = (now - clock).as_secs_f64();
@@ -734,6 +735,10 @@ impl OriginalStagePreview {
 
     fn pointer_hit(&mut self, ui: &egui::Ui, rect: Rect, tracks: &[u8]) -> Option<PointerHit> {
         use egui::PointerButton::{Primary, Secondary};
+        if !ui.is_enabled() {
+            self.mouse_track = None;
+            return None;
+        }
         let (position, held, left, right, mods) = ui.input(|input| {
             (
                 input.pointer.interact_pos(),
@@ -863,7 +868,8 @@ impl OriginalStagePreview {
                         Phase::Resuming { .. } => "Cancel resume",
                         _ => unreachable!(),
                     };
-                    let key = !ui.ctx().wants_keyboard_input()
+                    let key = ui.is_enabled()
+                        && !ui.ctx().wants_keyboard_input()
                         && ui.input(|input| input.key_pressed(egui::Key::Escape));
                     let waiting = matches!(phase, Phase::Paused { .. })
                         && options
