@@ -39,6 +39,7 @@ pub struct MediaPreview {
     error: Option<String>,
     scrubbing: Option<bool>,
     autoplay: bool,
+    looping: bool,
     #[cfg(feature = "audio")]
     sound: Option<Arc<FailureSound>>,
     #[cfg(feature = "audio")]
@@ -56,6 +57,27 @@ impl MediaPreview {
         schema: Option<PathBuf>,
         kind: StageVideo,
         sound_enabled: bool,
+    ) -> Self {
+        Self::open(ctx, aa, schema, kind, sound_enabled, true)
+    }
+
+    pub(crate) fn preload(
+        ctx: Context,
+        aa: PathBuf,
+        schema: Option<PathBuf>,
+        kind: StageVideo,
+        sound_enabled: bool,
+    ) -> Self {
+        Self::open(ctx, aa, schema, kind, sound_enabled, false)
+    }
+
+    fn open(
+        ctx: Context,
+        aa: PathBuf,
+        schema: Option<PathBuf>,
+        kind: StageVideo,
+        sound_enabled: bool,
+        autoplay: bool,
     ) -> Self {
         #[cfg(not(feature = "audio"))]
         let _ = sound_enabled;
@@ -116,7 +138,8 @@ impl MediaPreview {
             waiting: false,
             error: None,
             scrubbing: None,
-            autoplay: true,
+            autoplay,
+            looping: kind == StageVideo::Background || !autoplay,
             #[cfg(feature = "audio")]
             sound: None,
             #[cfg(feature = "audio")]
@@ -130,6 +153,37 @@ impl MediaPreview {
 
     pub fn kind(&self) -> StageVideo {
         self.kind
+    }
+
+    pub(crate) fn texture(&self) -> Option<&TextureHandle> {
+        self.texture.as_ref()
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(crate) fn follow_chart(&mut self, ctx: &Context, now: Instant, milliseconds: f64) {
+        self.poll(ctx);
+        if self.duration > 0.0 {
+            self.request_frame(ctx, now, milliseconds.rem_euclid(self.duration));
+        }
+    }
+
+    pub(crate) fn activate(&mut self) {
+        if self.autoplay {
+            return;
+        }
+        self.autoplay = true;
+        if self.duration > 0.0 && self.error.is_none() {
+            self.play_at(0.0);
+        }
+    }
+
+    pub(crate) fn advance(&mut self, ctx: &Context, now: Instant) {
+        self.poll(ctx);
+        let position = self.current_position(now);
+        self.request_frame(ctx, now, position);
     }
 
     fn poll(&mut self, ctx: &Context) {
@@ -186,7 +240,13 @@ impl MediaPreview {
         #[cfg(feature = "audio")]
         if let Some(audio) = &mut self.playback {
             match audio.time_ms() {
-                Ok(position) => return position.min(self.duration),
+                Ok(position) => {
+                    return if self.looping {
+                        position.rem_euclid(self.duration)
+                    } else {
+                        position.min(self.duration)
+                    };
+                }
                 Err(error) => {
                     self.playback = None;
                     self.sound_error = Some(error);
@@ -197,7 +257,7 @@ impl MediaPreview {
             .anchor
             .map_or(0.0, |anchor| (now - anchor).as_secs_f64() * 1000.0);
         let position = self.position + elapsed;
-        if self.kind == StageVideo::Background && self.anchor.is_some() && self.duration > 0.0 {
+        if self.looping && self.anchor.is_some() && self.duration > 0.0 {
             position.rem_euclid(self.duration)
         } else {
             position.min(self.duration)
@@ -226,7 +286,12 @@ impl MediaPreview {
         #[cfg(feature = "audio")]
         if self.sound_enabled && position < self.duration {
             if let Some(sound) = &self.sound {
-                match Playback::failure(sound.clone(), position, self.duration) {
+                let playback = if self.looping {
+                    Playback::loop_failure(sound.clone())
+                } else {
+                    Playback::failure(sound.clone(), position, self.duration)
+                };
+                match playback {
                     Ok(audio) => {
                         self.sound_error = None;
                         self.playback = Some(audio);
@@ -329,25 +394,27 @@ impl MediaPreview {
                 Color32::WHITE,
             );
         }
+        self.request_frame(ui.ctx(), now, position);
+    }
+
+    fn request_frame(&mut self, ctx: &Context, now: Instant, position: f64) {
         if self.duration == 0.0
             || self.error.is_some()
             || self.waiting
-            || ui.input(|input| input.viewport().minimized == Some(true))
+            || ctx.input(|input| input.viewport().minimized == Some(true))
         {
             return;
         }
-        if self.requested != Some(position)
-            && (self.requested.is_none() || now >= self.next_request)
-        {
+        let needs_frame = self.requested != Some(position);
+        if needs_frame && (self.requested.is_none() || now >= self.next_request) {
             if self.requests.try_send((self.generation, position)).is_ok() {
                 self.requested = Some(position);
                 self.next_request = now + Duration::from_millis(16);
                 self.waiting = true;
             }
         }
-        if self.anchor.is_some() {
-            ui.ctx()
-                .request_repaint_after(self.next_request.saturating_duration_since(now));
+        if self.anchor.is_some() || (needs_frame && !self.waiting) {
+            ctx.request_repaint_after(self.next_request.saturating_duration_since(now));
         }
     }
 }

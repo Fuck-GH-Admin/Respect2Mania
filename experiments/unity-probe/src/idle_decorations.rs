@@ -130,6 +130,7 @@ pub struct GearScene {
     gates: Vec<Option<KeyGate>>,
     channels: Vec<KeyChannel>,
     speed_art: HashMap<usize, SpeedDigits>,
+    backdrops: HashMap<usize, Backdrop>,
     health: Option<HealthGauge>,
     score_text: Vec<(usize, ScoreText)>,
 }
@@ -142,6 +143,20 @@ pub(super) struct GearFrame<'a> {
     pub health_changes: &'a [(f64, f64)],
     pub fever: FeverState,
     pub score: DemoScore,
+    pub transparency: u8,
+}
+
+#[derive(Clone, Copy)]
+enum Backdrop { Background, Cover }
+
+impl Backdrop {
+    fn opacity(self, transparency: u8) -> f64 {
+        let value = f64::from(transparency.min(100)) / 100.0;
+        match self {
+            Self::Background => (2.0 * (1.0 - value)).min(1.0),
+            Self::Cover => (1.0 - 2.0 * value).max(0.0),
+        }
+    }
 }
 
 impl GearScene {
@@ -174,13 +189,13 @@ impl GearScene {
     ) -> Result<RgbaImage, String> {
         let view = Viewport { bounds: Self::VIEW, width, height };
         let draws = self.draws(view, GearFrame {
-            elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: DemoScore::default(),
+            elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: DemoScore::default(), transparency: 0,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
 
     pub(super) fn draws(&self, view: Viewport, frame: GearFrame<'_>) -> Result<Vec<Draw>, String> {
-        let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score } = frame;
+        let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score, transparency } = frame;
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
         }
@@ -215,7 +230,13 @@ impl GearScene {
         }).collect();
         let layers = self.art.layers.iter().zip(&self.art.nodes).zip(&self.art.modes).enumerate()
             .filter_map(|(sprite, ((layer, &(index, resize)), &mode))| {
-                let mut layer = layer.authored_layer(elapsed, measure, poses[index], resize, ages[FEVER_START_EVENT])?;
+                let mut pose = poses[index];
+                if let Some(backdrop) = self.backdrops.get(&sprite) {
+                    let alpha = Some(backdrop.opacity(transparency));
+                    pose.style.alpha = alpha;
+                    pose.style.playing_alpha = alpha;
+                }
+                let mut layer = layer.authored_layer(elapsed, measure, pose, resize, ages[FEVER_START_EVENT])?;
                 if let Some(digits) = self.speed_art.get(&sprite) {
                     digits.update(&mut layer, speed_tenths, resize);
                 }
@@ -252,7 +273,7 @@ struct Bindings{
     forced_active: HashSet<ObjectId>, keys: HashMap<ObjectId, KeyGate>,
     channels: Vec<u8>,
     speed_fields: HashMap<ObjectId, u16>,
-    backdrops: HashSet<ObjectId>, initial_opacity: HashMap<ObjectId, u8>,
+    backdrops: HashMap<ObjectId, Backdrop>, initial_opacity: HashMap<ObjectId, u8>,
     health: Option<HealthBinding>,
     score_text: HashMap<ObjectId, ScoreText>,
     beat_rates:HashMap<ObjectId,f64>, beat_alpha:HashMap<ObjectId,BeatOpacity>,
@@ -386,7 +407,8 @@ impl AssetStore{
                         if let Some(ptr) = data.get(key) {
                             if let Some(renderer) = self.resolve_value(id.cab, ptr)? {
                                 if mode.is_some() && matches!(key, "m_backgroundSprite" | "m_backgroundCover") {
-                                    b.backdrops.insert(renderer);
+                                    let role = if key == "m_backgroundSprite" { Backdrop::Background } else { Backdrop::Cover };
+                                    b.backdrops.insert(renderer, role);
                                 } else {
                                     b.omitted.insert(renderer);
                                 }
@@ -564,6 +586,7 @@ impl AssetStore{
         let mut slots = BTreeMap::<Slot, SlotSource>::new();
         let mut art = SlotSource::default();
         let mut speed_art = HashMap::new();
+        let mut backdrops = HashMap::new();
         let mut health_sprite = None;
         let mut score_text = Vec::new();
         let mut masks = Vec::new();
@@ -594,8 +617,8 @@ impl AssetStore{
                 let object=self.read(renderer)?;
                 let Some(mut sprite) = self.source_sprite(renderer, &object, authored[index].world, None, &mut sprite_cache)? else { continue };
                 let source = if mode.is_some() {
-                    if b.backdrops.contains(&renderer) {
-                        sprite.base.colour[3] = 255;
+                    if let Some(&role) = b.backdrops.get(&renderer) {
+                        backdrops.insert(art.layers.len(), role);
                     } else if alpha.is_some() {
                         if let Some(&initial) = b.initial_opacity.get(&node.id) {
                             sprite.base.colour[3] = initial;
@@ -619,6 +642,6 @@ impl AssetStore{
             }
         }
         let health = b.health.map(|gauge| gauge.bind(&nodes, &motion, health_sprite));
-        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, health, score_text }, b.warnings.into_iter().collect()))
+        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text }, b.warnings.into_iter().collect()))
     }
 }

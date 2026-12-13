@@ -1,5 +1,7 @@
 //! Native GUI development workbench. Original note extraction uses the bounded asset adapter.
 mod export_preview;
+mod demo_playback;
+mod countdown_preview;
 mod original_stage;
 #[cfg(feature = "video")]
 mod media_preview;
@@ -120,7 +122,7 @@ struct Workbench {
     original_gear: Option<original_stage::OriginalStagePreview>,
     original_note_colours: respect2mania_unity_probe::prefab::NoteColours,
     original_preview_effects: respect2mania_unity_probe::prefab::PreviewEffects,
-    original_demo_profile: respect2mania::original_demo::DemoProfile,
+    original_demo_options: original_stage::DemoOptions,
     #[cfg(feature = "video")]
     media: Option<media_preview::MediaPreview>,
     speed: f64,
@@ -170,7 +172,7 @@ impl Workbench {
             show_original_gear: false, original_gear_mode: 4, original_gear_speed: 6.0, original_gear: None,
             original_note_colours: Default::default(),
             original_preview_effects: Default::default(),
-            original_demo_profile: Default::default(),
+            original_demo_options: Default::default(),
             #[cfg(feature = "video")]
             media: None,
             practice: None, sound_enabled:cfg!(feature="audio"), #[cfg(feature="audio")] audio:None,
@@ -787,7 +789,7 @@ impl Workbench {
             });
         }
         let fever_triggered = if let Some(original) = &mut self.original_gear {
-            original.show(ui, speed, &mut self.original_note_colours, &mut self.original_preview_effects, &mut self.original_demo_profile);
+            original.show(ui, speed, &mut self.original_note_colours, &mut self.original_preview_effects, &mut self.original_demo_options);
             original.take_fever_trigger()
         } else {
             ui.label("Load the DJMAX skin library.");

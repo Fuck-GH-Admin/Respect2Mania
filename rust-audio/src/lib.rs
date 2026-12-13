@@ -138,6 +138,10 @@ impl Playback{
         playback.start_ms = offset as f64 * 1000.0 / f64::from(rate);
         Ok(playback)
     }
+    pub fn loop_failure(sound: Arc<FailureSound>) -> Result<Self, String> {
+        let source = Source::Failure { sound, offset: 0, end: usize::MAX };
+        Self::open(source, false, 2, failure::FAILURE_RATE, None)
+    }
     #[cfg(feature="null-probe")]
     pub fn test_null_clip(clip:DecodedClip)->Result<Self,String>{Self::open_clip(clip,true)}
     fn open_clip(clip:DecodedClip,null_probe:bool)->Result<Self,String>{

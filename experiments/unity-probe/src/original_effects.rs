@@ -29,6 +29,7 @@ pub struct PreviewEffects {
     pub judgement_position: i8,
     pub fever: HudDisplay,
     pub fever_position: i8,
+    pub gear_transparency: u8,
 }
 
 impl Default for PreviewEffects {
@@ -39,6 +40,7 @@ impl Default for PreviewEffects {
             judgement_position: 0,
             fever: HudDisplay::Front,
             fever_position: 0,
+            gear_transparency: 0,
         }
     }
 }

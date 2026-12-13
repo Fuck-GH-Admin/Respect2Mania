@@ -1,4 +1,8 @@
 //! Interactive source-space preview of Gear and notes.
+use super::countdown_preview::{CountdownCache, CountdownPreview};
+use super::demo_playback::{DemoPlayback, FAILURE_REPLAY_DELAY, Phase};
+#[cfg(feature = "video")]
+use super::media_preview::MediaPreview;
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 use respect2mania::{
     catalog::Catalog,
@@ -24,6 +28,14 @@ use std::{
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const FRAME_SIZE: [usize; 2] = [768, 432];
 
+#[derive(Default)]
+pub struct DemoOptions {
+    profile: DemoProfile,
+    #[cfg(feature = "video")]
+    background_level: u8,
+    countdown: Option<CountdownCache>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub aa: PathBuf,
@@ -41,6 +53,8 @@ enum Update {
         release: Duration,
         visual_duration: Duration,
         demo_durations: Option<[f64; 4]>,
+        #[cfg(feature = "video")]
+        background_start: f64,
         has_fever: bool,
         has_fever_flash: bool,
         fever_release: Duration,
@@ -48,10 +62,17 @@ enum Update {
         warnings: Vec<String>,
     },
     Frame {
+        generation: u64,
         image: ColorImage,
         demo_fever_at: Option<f64>,
     },
     Failed(String),
+}
+
+struct FrameRequest {
+    state: StageFrame,
+    generation: u64,
+    pauses: Arc<Vec<f64>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,14 +90,15 @@ struct FrameSelection {
 pub struct OriginalStagePreview {
     pub request: Request,
     updates: mpsc::Receiver<Update>,
-    frames: mpsc::SyncSender<StageFrame>,
+    frames: mpsc::SyncSender<FrameRequest>,
     cancelled: Arc<AtomicBool>,
     texture: Option<TextureHandle>,
     clock: Option<Instant>,
     next_frame: Instant,
     keys: GearKeys,
     last_sample: Option<FrameSelection>,
-    demo_start: Option<Instant>,
+    demo: DemoPlayback,
+    generation: u64,
     demo_durations: Option<[f64; 4]>,
     has_fever: bool,
     has_fever_flash: bool,
@@ -91,6 +113,12 @@ pub struct OriginalStagePreview {
     animated: bool,
     warnings: Vec<String>,
     error: Option<String>,
+    #[cfg(feature = "video")]
+    background_start: f64,
+    #[cfg(feature = "video")]
+    background: Option<MediaPreview>,
+    #[cfg(feature = "video")]
+    failure: Option<MediaPreview>,
 }
 
 impl Drop for OriginalStagePreview {
@@ -191,10 +219,10 @@ impl OriginalStagePreview {
                         .with_fever(fever);
                     (stage, warnings, has_fever)
                 };
-                let render = |frame| {
+                let render = |frame: StageFrame, pauses: &[f64]| {
                     let [width, height] = FRAME_SIZE;
                     let (image, fever) =
-                        stage.frame_and_fever(width as u32, height as u32, frame)?;
+                        stage.frame_and_fever(width as u32, height as u32, frame, pauses)?;
                     let demo_fever_at = fever.transition_at.filter(|_| {
                         frame.demo_time.is_some() && frame.fever.level == 0 && fever.level != 0
                     });
@@ -213,6 +241,8 @@ impl OriginalStagePreview {
                     )
                     .unwrap_or_default(),
                     demo_durations: stage.demo_durations(),
+                    #[cfg(feature = "video")]
+                    background_start: stage.background_start(),
                     has_fever,
                     has_fever_flash: stage.has_fever_flash(),
                     fever_release: Duration::try_from_secs_f64(
@@ -224,26 +254,35 @@ impl OriginalStagePreview {
                     .unwrap_or_default(),
                     visual_duration: Duration::try_from_secs_f64(stage.visual_duration())
                         .unwrap_or_default(),
-                    frame: render(StageFrame {
-                        elapsed: 0.0,
-                        demo_time: None,
-                        demo_profile: DemoProfile::Mixed,
-                        keys: GearKeys::default(),
-                        speed_tenths: speed,
-                        colours,
-                        effects,
-                        fever: FeverState::default(),
-                    })?
+                    frame: render(
+                        StageFrame {
+                            elapsed: 0.0,
+                            demo_time: None,
+                            demo_profile: DemoProfile::Mixed,
+                            keys: GearKeys::default(),
+                            speed_tenths: speed,
+                            colours,
+                            effects,
+                            fever: FeverState::default(),
+                        },
+                        &[],
+                    )?
                     .0,
                     warnings,
                 };
                 if update(message) {
-                    while let Ok(frame) = receive.recv() {
+                    while let Ok(FrameRequest {
+                        state,
+                        generation,
+                        pauses,
+                    }) = receive.recv()
+                    {
                         if stop.load(Ordering::Relaxed) {
                             break;
                         }
-                        let (image, demo_fever_at) = render(frame)?;
+                        let (image, demo_fever_at) = render(state, &pauses)?;
                         if !update(Update::Frame {
+                            generation,
                             image,
                             demo_fever_at,
                         }) {
@@ -269,7 +308,8 @@ impl OriginalStagePreview {
             next_frame: Instant::now(),
             keys: GearKeys::default(),
             last_sample: None,
-            demo_start: None,
+            demo: DemoPlayback::default(),
+            generation: 0,
             demo_durations: None,
             has_fever: false,
             has_fever_flash: false,
@@ -284,6 +324,12 @@ impl OriginalStagePreview {
             animated: false,
             warnings: Vec::new(),
             error: None,
+            #[cfg(feature = "video")]
+            background_start: 0.0,
+            #[cfg(feature = "video")]
+            background: None,
+            #[cfg(feature = "video")]
+            failure: None,
         })
     }
 
@@ -297,7 +343,7 @@ impl OriginalStagePreview {
         speed: u16,
         colours: &mut NoteColours,
         effects: &mut PreviewEffects,
-        profile: &mut DemoProfile,
+        options: &mut DemoOptions,
     ) {
         let now = Instant::now();
         while let Ok(update) = self.updates.try_recv() {
@@ -307,6 +353,8 @@ impl OriginalStagePreview {
                     release,
                     visual_duration,
                     demo_durations,
+                    #[cfg(feature = "video")]
+                    background_start,
                     has_fever,
                     has_fever_flash,
                     fever_release,
@@ -317,6 +365,10 @@ impl OriginalStagePreview {
                     self.release = release;
                     self.visual_duration = visual_duration;
                     self.demo_durations = demo_durations;
+                    #[cfg(feature = "video")]
+                    {
+                        self.background_start = background_start;
+                    }
                     self.has_fever = has_fever;
                     self.has_fever_flash = has_fever_flash;
                     self.fever_release = fever_release;
@@ -329,17 +381,22 @@ impl OriginalStagePreview {
                     ));
                 }
                 Update::Frame {
+                    generation,
                     image,
                     demo_fever_at,
                 } => {
                     self.waiting = false;
+                    if generation != self.generation {
+                        continue;
+                    }
                     if let Some(texture) = &mut self.texture {
                         texture.set(image, egui::TextureOptions::LINEAR);
                     }
-                    if let Some((start, when)) = self.demo_start.zip(demo_fever_at) {
-                        let age = (now - start).as_secs_f64() - when;
+                    if let Some((time, when)) = self.demo.position(now).zip(demo_fever_at) {
+                        let age = time - when;
                         if self.demo_fever_at != Some(when) && (0.0..0.2).contains(&age) {
-                            self.fever_triggered = true;
+                            self.fever_triggered =
+                                matches!(self.demo.phase, Some(Phase::Playing { .. }));
                         }
                         self.demo_fever_at = Some(when);
                     }
@@ -351,7 +408,23 @@ impl OriginalStagePreview {
             }
         }
 
-        self.controls(ui, now, colours, profile);
+        if self.clock.is_some() {
+            if options
+                .countdown
+                .as_ref()
+                .is_none_or(|cache| !cache.matches(&self.request.aa, &self.request.schema))
+            {
+                options.countdown = Some(CountdownCache::load(
+                    ui.ctx(),
+                    &self.request.aa,
+                    &self.request.schema,
+                ));
+            }
+            if let Some(cache) = &mut options.countdown {
+                cache.poll(ui.ctx());
+            }
+        }
+        self.controls(ui, now, colours, options);
         if self.request.judgement.is_some() {
             hud_controls(
                 ui,
@@ -370,16 +443,11 @@ impl OriginalStagePreview {
                 -5..=9,
             );
         }
+        #[cfg(feature = "video")]
+        self.media_controls(ui, effects, options, now);
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(16, 19, 28));
-        if let Some(texture) = &self.texture {
-            let size = texture.size_vec2();
-            let scale = (rect.width() / size.x).min(rect.height() / size.y);
-            let field = Rect::from_center_size(rect.center(), size * scale);
-            painter.rect_filled(field, 0.0, Color32::from_rgb(12, 16, 26));
-            super::export_preview::paint(&painter, texture, field, false, Color32::WHITE);
-        }
+        self.paint_stage(&painter, rect, options, now);
         if let Some(text) = self
             .error
             .as_deref()
@@ -403,7 +471,7 @@ impl OriginalStagePreview {
         let keys =
             respect2mania::practice::key_labels(self.request.mode).expect("supported Gear mode");
         let tracks = button_tracks(self.request.mode).expect("supported mode");
-        let demo_time = self.demo_start.map(|start| (now - start).as_secs_f64());
+        let demo_time = self.demo.position(now);
         let down = if demo_time.is_some() || ui.ctx().wants_keyboard_input() {
             0
         } else {
@@ -442,13 +510,18 @@ impl OriginalStagePreview {
             demo_playing: demo_time.is_some(),
             effects: *effects,
             fever_level: self.fever.level,
-            demo_profile: *profile,
+            demo_profile: options.profile,
         };
-        let playing = self.animated
-            || sample.pressed != 0
-            || sample.effects_playing
-            || sample.demo_playing
-            || sample.fever_level > 0;
+        let playing = match self.demo.phase {
+            Some(Phase::Playing { .. }) => true,
+            Some(_) => false,
+            None => {
+                self.animated
+                    || sample.pressed != 0
+                    || sample.effects_playing
+                    || sample.fever_level > 0
+            }
+        };
         if self.waiting || ui.input(|input| input.viewport().minimized == Some(true)) {
             return;
         }
@@ -456,14 +529,22 @@ impl OriginalStagePreview {
             let frame = StageFrame {
                 elapsed,
                 demo_time,
-                demo_profile: *profile,
+                demo_profile: options.profile,
                 keys: self.keys,
                 speed_tenths: speed,
                 colours: *colours,
                 effects: *effects,
                 fever: self.fever,
             };
-            if self.frames.try_send(frame).is_err() {
+            if self
+                .frames
+                .try_send(FrameRequest {
+                    state: frame,
+                    generation: self.generation,
+                    pauses: self.demo.pauses.clone(),
+                })
+                .is_err()
+            {
                 self.error = Some("Original stage preview worker exited".into());
                 self.clock = None;
                 return;
@@ -483,21 +564,23 @@ impl OriginalStagePreview {
         ui: &mut egui::Ui,
         now: Instant,
         colours: &mut NoteColours,
-        profile: &mut DemoProfile,
+        options: &mut DemoOptions,
     ) {
+        let profile = &mut options.profile;
         let duration = self
             .demo_durations
             .map(|durations| durations[*profile as usize]);
-        if self
-            .demo_start
-            .zip(duration)
-            .is_some_and(|(start, duration)| (now - start).as_secs_f64() >= duration + 0.5)
-        {
-            self.demo_start = None;
+        if let Some(duration) = duration {
+            if self
+                .demo
+                .advance(now, duration, *profile == DemoProfile::Failure)
+            {
+                self.refresh_frame();
+            }
         }
         ui.horizontal_wrapped(|ui| {
-            let playing = self.demo_start.is_some();
-            let label = if playing { "Stop demo" } else { "Play demo" };
+            let active = self.demo.phase.is_some();
+            let label = if active { "Stop demo" } else { "Play demo" };
             if ui
                 .add_enabled(
                     duration.is_some() && self.error.is_none(),
@@ -505,8 +588,11 @@ impl OriginalStagePreview {
                 )
                 .clicked()
             {
-                self.demo_start = (!playing).then_some(now);
-                self.demo_fever_at = None;
+                if active {
+                    self.stop_demo();
+                } else {
+                    self.start_demo(now);
+                }
             }
             if duration.is_some() {
                 let before = *profile;
@@ -518,12 +604,55 @@ impl OriginalStagePreview {
                             ui.selectable_value(profile, choice, name);
                         }
                     });
-                if *profile != before && playing {
-                    self.demo_start = Some(now);
-                    self.demo_fever_at = None;
+                if *profile != before && self.demo.phase.is_some() {
+                    self.start_demo(now);
                 }
             }
-            if !playing && self.has_fever {
+            match self.demo.phase {
+                Some(Phase::Failed { since, .. }) => {
+                    let delay =
+                        FAILURE_REPLAY_DELAY.saturating_sub(now.saturating_duration_since(since));
+                    if !delay.is_zero() {
+                        ui.ctx().request_repaint_after(delay);
+                    }
+                    if ui
+                        .add_enabled(delay.is_zero(), egui::Button::new("Replay demo"))
+                        .clicked()
+                    {
+                        self.start_demo(now);
+                    }
+                }
+                Some(phase) => {
+                    let label = match phase {
+                        Phase::Playing { .. } => "Pause",
+                        Phase::Paused { .. } => "Resume",
+                        Phase::Resuming { .. } => "Cancel resume",
+                        Phase::Failed { .. } => unreachable!(),
+                    };
+                    let key = !ui.ctx().wants_keyboard_input()
+                        && ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    let waiting = matches!(phase, Phase::Paused { .. })
+                        && options
+                            .countdown
+                            .as_ref()
+                            .is_some_and(CountdownCache::pending);
+                    let pressed =
+                        ui.add_enabled(!waiting, egui::Button::new(label)).clicked() || key;
+                    let countdown = options
+                        .countdown
+                        .as_ref()
+                        .and_then(CountdownCache::preview)
+                        .map_or(Duration::ZERO, CountdownPreview::duration);
+                    if !waiting && pressed && self.demo.toggle_pause(now, countdown) {
+                        self.refresh_frame();
+                    }
+                    if waiting {
+                        ui.spinner();
+                    }
+                }
+                None => {}
+            }
+            if self.demo.phase.is_none() && self.has_fever {
                 let caption = match self.fever.level {
                     0 => "Fever".to_owned(),
                     6 => "Fever ×5 flash".to_owned(),
@@ -584,6 +713,183 @@ impl OriginalStagePreview {
                 }
             }
         });
+    }
+
+    fn refresh_frame(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.last_sample = None;
+    }
+
+    fn start_demo(&mut self, now: Instant) {
+        self.stop_demo();
+        self.demo.start(now);
+    }
+
+    fn stop_demo(&mut self) {
+        self.demo.stop();
+        self.refresh_frame();
+        self.demo_fever_at = None;
+        self.fever_triggered = false;
+        #[cfg(feature = "video")]
+        {
+            self.background = None;
+            self.failure = None;
+        }
+    }
+
+    fn paint_stage(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        options: &DemoOptions,
+        now: Instant,
+    ) {
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(16, 19, 28));
+        let size = egui::vec2(FRAME_SIZE[0] as f32, FRAME_SIZE[1] as f32);
+        let scale = (rect.width() / size.x).min(rect.height() / size.y);
+        let field = Rect::from_center_size(rect.center(), size * scale);
+        painter.rect_filled(field, 0.0, Color32::from_rgb(12, 16, 26));
+        let paint =
+            |texture, color| super::export_preview::paint(painter, texture, field, false, color);
+        #[cfg(feature = "video")]
+        {
+            if let Some(Phase::Failed { .. }) = self.demo.phase {
+                if let Some(failure) = &self.failure {
+                    if let Some(texture) = failure.texture() {
+                        paint(texture, Color32::WHITE);
+                    } else {
+                        let label = if failure.error().is_some() {
+                            "Failure video unavailable"
+                        } else {
+                            "Loading failure video…"
+                        };
+                        painter.text(
+                            field.center(),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            egui::FontId::proportional(14.0),
+                            Color32::LIGHT_GRAY,
+                        );
+                    }
+                    return;
+                }
+            }
+            if options.background_level > 0 {
+                if let Some(position) = self.demo.position(now) {
+                    painter.rect_filled(field, 0.0, Color32::BLACK);
+                    if position >= self.background_start {
+                        if let Some(texture) =
+                            self.background.as_ref().and_then(MediaPreview::texture)
+                        {
+                            let brightness = (u16::from(options.background_level) * 255 / 4) as u8;
+                            paint(texture, Color32::from_gray(brightness));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(texture) = &self.texture {
+            paint(texture, Color32::WHITE);
+        }
+        if let Some(Phase::Resuming { since, .. }) = self.demo.phase {
+            if let Some(countdown) = options.countdown.as_ref().and_then(CountdownCache::preview) {
+                countdown.paint(
+                    painter,
+                    field,
+                    now.saturating_duration_since(since).as_secs_f64(),
+                );
+                painter.ctx().request_repaint_after(FRAME_INTERVAL);
+                return;
+            }
+        }
+        let message = match self.demo.phase {
+            Some(Phase::Paused { .. } | Phase::Resuming { .. }) => Some("Paused"),
+            Some(Phase::Failed { .. }) => Some("Stage failed"),
+            _ => None,
+        };
+        if let Some(message) = message {
+            painter.rect_filled(field, 0.0, Color32::from_rgba_unmultiplied(12, 16, 26, 150));
+            painter.text(
+                field.center(),
+                egui::Align2::CENTER_CENTER,
+                message,
+                egui::FontId::proportional(14.0),
+                Color32::WHITE,
+            );
+        }
+    }
+
+    #[cfg(feature = "video")]
+    fn media_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        effects: &mut PreviewEffects,
+        options: &mut DemoOptions,
+        now: Instant,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            let labels = ["Off", "1/4", "2/4", "3/4", "4/4"];
+            egui::ComboBox::from_label("BGA")
+                .selected_text(labels[usize::from(options.background_level)])
+                .show_ui(ui, |ui| {
+                    for (level, label) in labels.into_iter().enumerate() {
+                        ui.selectable_value(&mut options.background_level, level as u8, label);
+                    }
+                });
+            ui.add(
+                egui::DragValue::new(&mut effects.gear_transparency)
+                    .range(0..=100)
+                    .suffix("% Gear transparency"),
+            );
+            let media_error = self
+                .background
+                .as_ref()
+                .and_then(MediaPreview::error)
+                .or_else(|| self.failure.as_ref().and_then(MediaPreview::error));
+            if let Some(error) = media_error {
+                ui.label("Video unavailable").on_hover_text(error);
+            }
+        });
+
+        use respect2mania_unity_probe::stage_video::StageVideo;
+        let Some(position) = self.demo.position(now) else {
+            self.background = None;
+            self.failure = None;
+            return;
+        };
+        let request = &self.request;
+        let preload = |kind, audio| {
+            MediaPreview::preload(
+                ui.ctx().clone(),
+                request.aa.clone(),
+                (!request.schema.is_empty()).then(|| PathBuf::from(&request.schema)),
+                kind,
+                audio,
+            )
+        };
+
+        if options.profile == DemoProfile::Failure {
+            self.failure
+                .get_or_insert_with(|| preload(StageVideo::Failure, true));
+        }
+        if matches!(self.demo.phase, Some(Phase::Failed { .. })) {
+            self.background = None;
+            if let Some(failure) = &mut self.failure {
+                failure.activate();
+                failure.advance(ui.ctx(), now);
+            }
+        } else if options.background_level > 0 {
+            let background = self
+                .background
+                .get_or_insert_with(|| preload(StageVideo::Background, false));
+            background.follow_chart(
+                ui.ctx(),
+                now,
+                (position - self.background_start).max(0.0) * 1000.0,
+            );
+        } else {
+            self.background = None;
+        }
     }
 }
 

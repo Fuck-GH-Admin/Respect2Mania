@@ -421,11 +421,7 @@ impl AssetStore{
         let materials=array(property(&renderer_object,"m_Materials")?)?;
         let first=materials.first().ok_or("Combo renderer has no material")?;
         let material=required(self.resolve_value(renderer.cab,first)?,"Combo material")?;
-        let material_object=self.read(material)?;
-        let envs=field(property(&material_object,"m_SavedProperties")?,"m_TexEnvs")?;
-        let slot=if let Some(map)=envs.as_object(){map.get("_MainTex")}
-            else{pairs(envs)?.into_iter().find_map(|(k,v)|(k.as_str()==Some("_MainTex")).then_some(v))}.ok_or("Combo material missing _MainTex")?;
-        let texture=required(self.resolve_value(material.cab,field(slot,"m_Texture")?)?,"Combo font texture")?;
+        let texture=self.material_main_texture(material)?;
         let atlas=self.decode_texture(texture)?;
         let scale=number(property(&mesh_object,"m_CharacterSize")?)?*number(property(&font_object,"m_PixelScale")?)?;
         if !scale.is_finite()||scale<=0.0{return Err("Invalid combo font scale".into());}
@@ -454,6 +450,14 @@ impl AssetStore{
             if result.insert(character_value,glyph).is_some(){return Err("Duplicate bitmap font character".into());}
         }
         Ok(result)
+    }
+
+    fn material_main_texture(&mut self, material:ObjectId)->Result<ObjectId,String>{
+        let material_object=self.read(material)?;
+        let envs=field(property(&material_object,"m_SavedProperties")?,"m_TexEnvs")?;
+        let slot=if let Some(map)=envs.as_object(){map.get("_MainTex")}
+            else{pairs(envs)?.into_iter().find_map(|(k,v)|(k.as_str()==Some("_MainTex")).then_some(v))}.ok_or("Material missing _MainTex")?;
+        required(self.resolve_value(material.cab,field(slot,"m_Texture")?)?,"Material main texture")
     }
 }
 
@@ -705,3 +709,6 @@ pub use original_effects::{HudDisplay, PreviewEffects, SourceCoolbombs, SourceJu
 #[path = "original_fever.rs"]
 mod original_fever;
 pub use original_fever::SourceFever;
+#[path = "stage_interlude.rs"]
+mod stage_interlude;
+pub use stage_interlude::{CountdownArt, CountdownPose, ResumeCountdown};

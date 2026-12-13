@@ -505,12 +505,24 @@ impl DemoChart {
     }
 
     pub fn fever(&self, time: f64, initial_level: u8) -> FeverState {
+        self.fever_with_pauses(time, initial_level, &[])
+    }
+
+    pub fn fever_with_pauses(&self, time: f64, initial_level: u8, pauses: &[f64]) -> FeverState {
         let automatic = initial_level == 0;
         let mut state = FeverState::default();
         state.select(initial_level, 0.0);
         let mut charge = 0;
+        let mut pauses = pauses
+            .iter()
+            .copied()
+            .take_while(|&when| when <= time)
+            .peekable();
         let mut hits = self.hits(time).iter().peekable();
         while let Some(hit) = hits.next() {
+            while pauses.peek().is_some_and(|&when| when < hit.when) {
+                state.select(0, pauses.next().expect("pending pause"));
+            }
             if hit.grade == 0 {
                 state.select(0, hit.when);
             } else if automatic && hit.grade >= 60 {
@@ -523,8 +535,15 @@ impl DemoChart {
                 state.gear_transition_at = Some(hit.when);
             }
         }
+        for when in pauses {
+            state.select(0, when);
+        }
         state.progress = f64::from(charge) / f64::from(FEVER_FULL_CHARGE);
         state
+    }
+
+    pub fn background_start(&self) -> f64 {
+        self.clock.time_at(96.0)
     }
 
     /// A displayed speed of 1.0 stores ten speed units. The original

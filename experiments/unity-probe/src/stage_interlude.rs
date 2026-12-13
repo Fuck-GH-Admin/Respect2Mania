@@ -1,0 +1,317 @@
+//! Resume countdown animation and its original NGUI sprites.
+use super::{legacy_clips::read_keys, *};
+use respect2mania::unity_curves::{self, Keyframe};
+use unity_asset_binary::reader::BinaryReader;
+use unity_asset_binary::typetree::{
+    CompositeTypeTreeRegistry, InMemoryTypeTreeRegistry, TypeTree, TypeTreeNode,
+};
+
+const COUNTDOWN_SPRITES: [&str; 5] = [
+    "continue_1",
+    "continue_2",
+    "continue_3",
+    "continue_bg",
+    "continue_ring",
+];
+
+pub struct CountdownArt {
+    pub digits: [RgbaImage; 3],
+    pub background: RgbaImage,
+    pub ring: RgbaImage,
+}
+
+struct DigitCurves {
+    active: Vec<Keyframe>,
+    width: Vec<Keyframe>,
+    height: Vec<Keyframe>,
+}
+
+pub struct ResumeCountdown {
+    pub art: CountdownArt,
+    digits: [DigitCurves; 3],
+    ring: Vec<Keyframe>,
+    background: Vec<Keyframe>,
+    duration: f64,
+}
+
+pub struct CountdownPose {
+    pub digit: Option<(usize, [f64; 2])>,
+    pub ring_fill: f64,
+    pub background_opacity: f64,
+}
+
+impl ResumeCountdown {
+    pub fn duration(&self) -> f64 {
+        self.duration
+    }
+
+    pub fn pose(&self, elapsed: f64) -> CountdownPose {
+        let sample =
+            |keys: &[Keyframe], step| unity_curves::sample(keys, elapsed, step).unwrap_or(0.0);
+        let digit = self
+            .digits
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, curves)| {
+                (sample(&curves.active, true) >= 0.5).then(|| {
+                    (
+                        index,
+                        [sample(&curves.width, false), sample(&curves.height, false)],
+                    )
+                })
+            });
+        CountdownPose {
+            digit,
+            ring_fill: sample(&self.ring, false).clamp(0.0, 1.0),
+            background_opacity: sample(&self.background, false).clamp(0.0, 1.0),
+        }
+    }
+}
+
+impl AssetStore {
+    pub fn load_resume_countdown(
+        aa: &Path,
+        schema: Option<&Path>,
+    ) -> Result<ResumeCountdown, String> {
+        let data = aa
+            .ancestors()
+            .nth(2)
+            .ok_or("Invalid original game directory")?
+            .join("data.unity3d");
+        let mut assets = Self::new();
+        if let Some(schema) = schema {
+            assets.load_tpk(schema)?;
+        }
+        let mut registry =
+            CompositeTypeTreeRegistry::new(assets.registry.take().into_iter().collect());
+        registry.push(Arc::new(interlude_registry()?));
+        assets.registry = Some(Arc::new(registry));
+        assets.add_bundle(&data)?;
+        let cab = assets.cab("resources.assets")?;
+        let clip = assets.named_stage_object(cab, 74, "PausePopupCountdown")?;
+        let animation = assets.read(clip)?;
+        let mut curves = HashMap::new();
+        for track in array(property(&animation, "m_FloatCurves")?)? {
+            let path = string(field(track, "path")?, "Countdown animation path")?;
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let property = string(field(track, "attribute")?, "Countdown animation property")?;
+            let keys = read_keys(field(track, "curve")?, None)?;
+            if !keys.is_empty() {
+                curves.insert((name.to_owned(), property.to_owned()), keys);
+            }
+        }
+        let mut duration = 0.0_f64;
+        let mut take = |name: &str, property: &str| {
+            let keys = curves
+                .remove(&(name.to_owned(), property.to_owned()))
+                .ok_or_else(|| format!("Missing countdown curve for {name} {property}"))?;
+            duration = duration.max(keys.last().expect("nonempty countdown curve").time);
+            Ok::<_, String>(keys)
+        };
+        let mut digit = |name| {
+            Ok::<_, String>(DigitCurves {
+                active: take(name, "m_IsActive")?,
+                width: take(name, "width")?,
+                height: take(name, "height")?,
+            })
+        };
+        let digits = [
+            digit("Continue_1")?,
+            digit("Continue_2")?,
+            digit("Continue_3")?,
+        ];
+        let ring = take("Continue_ring", "fillAmount")?;
+        let background = take("Continue_bg", "fillAmount")?;
+        if !(0.0..=30.0).contains(&duration) || duration == 0.0 {
+            return Err("Invalid original resume countdown duration".into());
+        }
+        let [one, two, three, bg, ring_art] =
+            assets.read_ngui_sprites(cab, "Pause", COUNTDOWN_SPRITES)?;
+        let art = CountdownArt {
+            digits: [one, two, three],
+            background: bg,
+            ring: ring_art,
+        };
+        Ok(ResumeCountdown {
+            art,
+            digits,
+            ring,
+            background,
+            duration,
+        })
+    }
+
+    fn named_stage_object(
+        &mut self,
+        cab: usize,
+        class: i32,
+        name: &str,
+    ) -> Result<ObjectId, String> {
+        let file = self.load(cab)?;
+        for info in file.objects.iter().filter(|object| object.type_id == class) {
+            if let Some(handle) = file.find_object_handle(info.path_id) {
+                if handle.peek_name().ok().flatten().as_deref() == Some(name) {
+                    return Ok(ObjectId {
+                        cab,
+                        path_id: info.path_id,
+                    });
+                }
+            }
+        }
+        Err(format!("Missing original resource {name}"))
+    }
+
+    fn read_ngui_sprites<const N: usize>(
+        &mut self,
+        cab: usize,
+        material_name: &str,
+        names: [&str; N],
+    ) -> Result<[RgbaImage; N], String> {
+        let material = self.named_stage_object(cab, 21, material_name)?;
+        let byte_order = self.load(cab)?.header.byte_order();
+        // Older NGUI scripts retain only their standard MonoBehaviour header in the TypeTree.
+        let candidates: Vec<Vec<u8>> = {
+            let file = self.load(cab)?;
+            file.objects
+                .iter()
+                .filter(|info| info.type_id == 114 && (48..=1_048_576).contains(&info.byte_size))
+                .filter_map(|info| file.object_bytes(info).ok())
+                .filter(|raw| {
+                    names.iter().all(|name| {
+                        raw.windows(name.len())
+                            .any(|bytes| bytes == name.as_bytes())
+                    })
+                })
+                .take(32)
+                .map(<[u8]>::to_vec)
+                .collect()
+        };
+        for bytes in candidates {
+            let mut reader = BinaryReader::new(&bytes, byte_order);
+            let parse = (|| {
+                reader.seek(16)?; // owner PPtr, enabled flag and its alignment
+                let script = (reader.read_i32()?, reader.read_i64()?);
+                reader.read_string_limited(1024)?;
+                reader.align()?;
+                let target = (reader.read_i32()?, reader.read_i64()?);
+                let count = reader.read_i32()?;
+                Ok::<_, unity_asset_binary::error::BinaryError>((script, target, count))
+            })();
+            let Ok(((file_id, path_id), (target_file, target_id), count)) = parse else {
+                continue;
+            };
+            if target_file != 0
+                || target_id != material.path_id
+                || !(1..=4096).contains(&count)
+                || count as usize > reader.remaining() / 52
+            {
+                continue;
+            }
+            let script = required(self.resolve(cab, file_id, path_id)?, "NGUI atlas script")?;
+            let data = self.read(script)?;
+            if !matches!(
+                data.get("m_ClassName").and_then(UnityValue::as_str),
+                Some("UIAtlas" | "NGUIAtlas")
+            ) {
+                continue;
+            }
+            let texture = self.material_main_texture(material)?;
+            let atlas = self.decode_texture(texture)?;
+            let mut sprites = std::array::from_fn(|_| None);
+            for _ in 0..count {
+                let read = |result: Result<_, unity_asset_binary::error::BinaryError>| {
+                    result.map_err(|error| error.to_string())
+                };
+                let name = reader
+                    .read_string_limited(1024)
+                    .map_err(|error| error.to_string())?;
+                reader.align().map_err(|error| error.to_string())?;
+                let mut fields = [0; 12];
+                for value in &mut fields {
+                    *value = read(reader.read_i32())?;
+                }
+                let Some(index) = names.iter().position(|&target| target == name) else {
+                    continue;
+                };
+                let [x, y, width, height, _, _, _, _, left, right, top, bottom] = fields;
+                if [x, y, left, right, top, bottom]
+                    .into_iter()
+                    .any(|value| value < 0)
+                    || width <= 0
+                    || height <= 0
+                    || i64::from(x) + i64::from(width) > i64::from(atlas.width())
+                    || i64::from(y) + i64::from(height) > i64::from(atlas.height())
+                {
+                    return Err(format!("Invalid NGUI atlas rectangle for {name}"));
+                }
+                let w = i64::from(width) + i64::from(left) + i64::from(right);
+                let h = i64::from(height) + i64::from(top) + i64::from(bottom);
+                if w > 8192 || h > 8192 || w * h > 16_777_216 {
+                    return Err("NGUI sprite exceeds image budget".into());
+                }
+                let source = image::imageops::crop_imm(
+                    &atlas,
+                    x as u32,
+                    y as u32,
+                    width as u32,
+                    height as u32,
+                )
+                .to_image();
+                let mut output = RgbaImage::new(w as u32, h as u32);
+                image::imageops::replace(&mut output, &source, i64::from(left), i64::from(top));
+                sprites[index] = Some(output);
+            }
+            if sprites.iter().all(Option::is_some) {
+                return Ok(sprites.map(|sprite| sprite.expect("all required atlas sprites")));
+            }
+        }
+        Err(format!("Missing original NGUI atlas for {material_name}"))
+    }
+}
+
+fn interlude_registry() -> Result<InMemoryTypeTreeRegistry, String> {
+    let schema = include_str!("../schemas/unity-6000.3.28f1-interludes.tsv");
+    let mut registry = InMemoryTypeTreeRegistry::default();
+    let invalid = || "Invalid built-in interlude TypeTree".to_owned();
+    for class in [21, 28, 74, 115] {
+        let prefix = format!("{class}\t");
+        let mut stack: Vec<TypeTreeNode> = Vec::new();
+        let attach_last = |stack: &mut Vec<TypeTreeNode>| {
+            let node = stack.pop().ok_or_else(invalid)?;
+            stack.last_mut().ok_or_else(invalid)?.children.push(node);
+            Ok::<_, String>(())
+        };
+        for row in schema.lines().filter_map(|line| line.strip_prefix(&prefix)) {
+            let columns: Vec<_> = row.split('\t').collect();
+            let [level, size, flags, version, meta, type_name, name] = columns.as_slice() else {
+                return Err(invalid());
+            };
+            let level = level.parse::<i32>().map_err(|_| invalid())?;
+            let depth = usize::try_from(level).map_err(|_| invalid())?;
+            while stack.len() > depth {
+                attach_last(&mut stack)?;
+            }
+            if stack.len() != depth {
+                return Err(invalid());
+            }
+            stack.push(TypeTreeNode {
+                type_name: (*type_name).to_owned(),
+                name: (*name).to_owned(),
+                level,
+                byte_size: size.parse().map_err(|_| invalid())?,
+                type_flags: flags.parse().map_err(|_| invalid())?,
+                version: version.parse().map_err(|_| invalid())?,
+                meta_flags: meta.parse().map_err(|_| invalid())?,
+                ..TypeTreeNode::default()
+            });
+        }
+        while stack.len() > 1 {
+            attach_last(&mut stack)?;
+        }
+        let mut tree = TypeTree::new();
+        tree.add_node(stack.pop().ok_or_else(invalid)?);
+        registry.insert_exact("6000.3.28f1".to_owned(), class, tree);
+    }
+    Ok(registry)
+}

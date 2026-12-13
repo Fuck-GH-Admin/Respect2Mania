@@ -347,8 +347,12 @@ impl OriginalStage {
         self.gear.as_ref().is_some_and(GearScene::has_fever_flash)
     }
 
+    pub fn background_start(&self) -> f64 {
+        self.charts[0].background_start()
+    }
+
     pub fn frame(&self, width: u32, height: u32, state: StageFrame) -> Result<RgbaImage, String> {
-        self.frame_and_fever(width, height, state)
+        self.frame_and_fever(width, height, state, &[])
             .map(|(image, _)| image)
     }
 
@@ -357,6 +361,7 @@ impl OriginalStage {
         width: u32,
         height: u32,
         mut state: StageFrame,
+        pauses: &[f64],
     ) -> Result<(RgbaImage, FeverState), String> {
         if !state.elapsed.is_finite()
             || state
@@ -375,9 +380,9 @@ impl OriginalStage {
         if state.demo_profile == DemoProfile::Failure {
             state.demo_time = state.demo_time.map(|time| time.min(chart.duration()));
         }
-        let fever = state
-            .demo_time
-            .map_or(state.fever, |time| chart.fever(time, state.fever.level));
+        let fever = state.demo_time.map_or(state.fever, |time| {
+            chart.fever_with_pauses(time, state.fever.level, pauses)
+        });
         if let Some(gear) = &self.gear {
             let (time, measure, keys, health_changes) = match state.demo_time {
                 Some(time) => (
@@ -401,6 +406,7 @@ impl OriginalStage {
                         score: state
                             .demo_time
                             .map_or_else(Default::default, |time| chart.score(time)),
+                        transparency: state.effects.gear_transparency,
                     },
                 )?,
             );

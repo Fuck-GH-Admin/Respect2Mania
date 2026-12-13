@@ -54,6 +54,7 @@ fn original_fever_combines_same_tick_hits_and_keeps_charge_on_break() {
     use respect2mania::original_demo::DemoChart;
     for mode in [4, 5, 6, 8] {
         let chart = DemoChart::new(mode).unwrap();
+        close(chart.background_start(), 1.0);
         for (when, level) in [(8.95, 2), (16.39, 3), (22.510416666667, 4), (28.58, 5), (34.78125, 6), (40.989583333334, 6)] {
             assert!(chart.fever(when - 0.001, 0).progress > 0.95);
             let state = chart.fever(when + 0.001, 0);
@@ -67,6 +68,11 @@ fn original_fever_combines_same_tick_hits_and_keeps_charge_on_break() {
         assert_eq!(broken.gear_transition_at, Some(47.9));
         assert_eq!(chart.fever(5.5, 4).level, 4);
         assert_eq!(chart.fever(10.0, 4).level, 0);
+        let paused = chart.fever_with_pauses(11.0, 0, &[10.0, 11.0]);
+        assert_eq!(paused.level, 0);
+        assert_eq!(paused.gear_transition_at, Some(10.0));
+        assert_eq!(chart.fever_with_pauses(8.95, 0, &[8.95]).level, 0);
+        assert_eq!(chart.fever_with_pauses(16.4, 0, &[10.0, 11.0]).level, 2);
     }
 }
 
