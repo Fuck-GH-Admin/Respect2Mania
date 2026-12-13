@@ -183,6 +183,7 @@ impl KeyChannel {
 /// including the original hit line, non-column 8B buttons, and overlays.
 pub struct GearScene {
     art: SlotSource,
+    decoration_slots: Vec<Option<Slot>>,
     motion: Scene,
     masks: Vec<StaticMask>,
     mask_nodes: Vec<usize>,
@@ -275,6 +276,7 @@ impl WarningNode {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct GearFrame<'a> {
     pub elapsed: f64,
     pub measure: Option<f64>,
@@ -315,6 +317,10 @@ impl GearScene {
     }
 
     pub fn uses_key_intervals(&self) -> bool { self.muse_dash.is_some() }
+
+    pub fn has_decoration(&self, slot: Slot) -> bool {
+        self.decoration_slots.contains(&Some(slot))
+    }
 
     pub fn key_release_seconds(&self) -> f64 {
         self.channels.iter().map(|channel| channel.release).fold(0.0, f64::max)
@@ -367,6 +373,12 @@ impl GearScene {
     }
 
     pub(super) fn draws(&self, view: Viewport, frame: GearFrame<'_>) -> Result<Vec<Draw>, String> {
+        self.draws_in_slots(view, frame, |_| true)
+    }
+
+    pub(super) fn draws_in_slots(
+        &self, view: Viewport, frame: GearFrame<'_>, show: impl Fn(Option<Slot>) -> bool,
+    ) -> Result<Vec<Draw>, String> {
         let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score, transparency,
             side_warnings, side_display, key_light, fog_time, demo_presses, demo_intervals } = frame;
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
@@ -431,7 +443,7 @@ impl GearScene {
         }).collect();
         let layers = self.art.layers.iter().zip(&self.art.nodes).zip(&self.art.modes).enumerate()
             .filter_map(|(sprite, ((layer, &(index, resize)), &mode))| {
-                if self.fog_icon == Some(sprite) && fog_time.is_none() {
+                if !show(self.decoration_slots[sprite]) || self.fog_icon == Some(sprite) && fog_time.is_none() {
                     return None;
                 }
                 let mut pose = poses[index];
@@ -462,19 +474,21 @@ impl GearScene {
         let values = score.unwrap_or_default();
         let points = values.points.to_string();
         let rate = format!("{:.2}%", values.rate);
-        let text = self.score_text.iter().filter(|_| score.is_some()).flat_map(|(node, display)| {
+        let text = self.score_text.iter().filter(|_| score.is_some() && show(None)).flat_map(|(node, display)| {
             display.layers(poses[*node], &points, &rate).map(|glyph| (glyph, MaskMode::None))
         });
         let mut draws = decoration::authored_draws(view, layers.chain(text), &masks).map_err(|error| error.to_string())?;
-        if let Some(((fog, parent), time)) = self.fog.as_ref().zip(fog_time) {
-            let origin = poses[*parent];
-            if origin.active {
-                draws.extend(fog.layers(time, origin.world).into_iter().map(|layer| Draw { layer, mask: None }));
+        if show(None) {
+            if let Some(((fog, parent), time)) = self.fog.as_ref().zip(fog_time) {
+                let origin = poses[*parent];
+                if origin.active {
+                    draws.extend(fog.layers(time, origin.world).into_iter().map(|layer| Draw { layer, mask: None }));
+                }
             }
-        }
-        if let Some(fermion) = &self.fermion {
-            let (skipped, presses) = demo_presses.map_or_else(|| keys.manual_presses(), |times| (0, times));
-            draws.extend(fermion.draws(elapsed, skipped, presses));
+            if let Some(fermion) = &self.fermion {
+                let (skipped, presses) = demo_presses.map_or_else(|| keys.manual_presses(), |times| (0, times));
+                draws.extend(fermion.draws(elapsed, skipped, presses));
+            }
         }
         Ok(draws)
     }
@@ -900,6 +914,8 @@ impl AssetStore{
         let authored = motion.sample(&[], 0.0, 1.0).map_err(|error| error.to_string())?;
         let mut slots = BTreeMap::<Slot, SlotSource>::new();
         let mut art = SlotSource::default();
+        let mut decoration_slots = Vec::new();
+        let mut controls = HashSet::new();
         let mut speed_art = HashMap::new();
         let mut backdrops = HashMap::new();
         let mut health_sprite = None;
@@ -914,6 +930,11 @@ impl AssetStore{
                 return Err("Original Gear preview cancelled".into());
             }
             if !visible[index] { continue; }
+            let is_control = b.keys.contains_key(&node.id) || b.score_text.contains_key(&node.id)
+                || warning_nodes[index].is_some() || node.parent.is_some_and(|parent| controls.contains(&parent));
+            if is_control {
+                controls.insert(node.id);
+            }
             if let Some(text) = b.score_text.remove(&node.id) {
                 score_text.push((index, text));
             }
@@ -936,6 +957,17 @@ impl AssetStore{
                 let sprite_override = fog_override.or_else(|| art_variants.sprites.get(&renderer).copied());
                 let Some(mut sprite) = self.source_sprite_with_override(renderer, &object, authored[index].world, None, &mut sprite_cache, sprite_override)? else { continue };
                 let source = if mode.is_some() {
+                    let is_control = is_control || b.backdrops.contains_key(&renderer)
+                        || b.speed_fields.contains_key(&renderer) || fog_override.is_some()
+                        || b.health.as_ref().is_some_and(|gauge| gauge.renderer == renderer);
+                    let slot = if is_control {
+                        None
+                    } else if muse_dash.as_ref().is_some_and(|muse| muse.has_pose(index)) {
+                        Some(Slot::Bottom)
+                    } else {
+                        decoration_slot(&node.path, sprite.base.bounds())
+                    };
+                    decoration_slots.push(slot);
                     if let Some(&role) = b.backdrops.get(&renderer) {
                         backdrops.insert(art.layers.len(), role);
                     } else if alpha.is_some() {
@@ -968,6 +1000,6 @@ impl AssetStore{
             let parent = nodes.iter().position(|node| node.id == emitter.parent)?;
             Some((emitter, parent))
         });
-        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text, warning_nodes, warning_durations, fog, fog_icon, fermion, muse_dash }, b.warnings.into_iter().collect()))
+        Ok((slots, GearScene { art, decoration_slots, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text, warning_nodes, warning_durations, fog, fog_icon, fermion, muse_dash }, b.warnings.into_iter().collect()))
     }
 }

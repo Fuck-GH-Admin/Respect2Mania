@@ -8,6 +8,7 @@ use super::media_preview::MediaPreview;
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 use respect2mania::{
     catalog::Catalog,
+    decoration::Slot,
     original_demo::{
         button_tracks, ClearEvent, DemoProfile, DemoResult, FeverState, TRIGGER_TRACKS,
     },
@@ -18,6 +19,7 @@ use respect2mania_unity_probe::{
         PreviewEffects, SideAlarm, SideSettings, SourceTimingHud, SpriteOverlay, StageAwards,
         StageFrame, StageOverlays, TimingPreset, TimingSettings, TimingStyle, TriggerColour,
     },
+    selection::{DecorationChoice, DECORATION_SLOTS},
     AssetStore,
 };
 use std::{
@@ -63,10 +65,68 @@ pub struct Request {
     pub schema: String,
     pub gear: Option<String>,
     pub gear_variant: GearVariant,
+    pub decorations: [DecorationChoice; 3],
     pub note: String,
     pub judgement: Option<String>,
     pub coolbomb: Option<String>,
     pub mode: usize,
+}
+
+fn load_decoration_gears(
+    work: &Request,
+    store: &mut AssetStore,
+    catalog: &Catalog,
+    cancelled: &AtomicBool,
+    warnings: &mut Vec<String>,
+) -> (Vec<Slot>, Vec<(GearScene, Vec<Slot>)>) {
+    let mut replaced = Vec::new();
+    let mut donors = Vec::<(&str, Vec<Slot>)>::new();
+    for (slot, choice) in DECORATION_SLOTS.into_iter().zip(&work.decorations) {
+        let name = choice.source(work.gear.as_deref());
+        if name == work.gear.as_deref() {
+            continue;
+        }
+        replaced.push(slot);
+        if let Some(name) = name {
+            if let Some((_, slots)) = donors.iter_mut().find(|(donor, _)| *donor == name) {
+                slots.push(slot);
+            } else {
+                donors.push((name, vec![slot]));
+            }
+        }
+    }
+    let mut sources = Vec::new();
+    for (name, slots) in donors {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let source = catalog
+            .get("gear")
+            .and_then(|assets| assets.iter().find(|asset| asset.name == name))
+            .ok_or_else(|| "Decoration Gear not found".to_owned())
+            .and_then(|asset| store.load_prefab(&work.aa, asset))
+            .and_then(|root| {
+                store.extract_gear_scene_variant(
+                    root,
+                    work.mode,
+                    work.gear_variant,
+                    Some(cancelled),
+                )
+            });
+        match source {
+            Ok((gear, issues)) => {
+                warnings.extend(issues.into_iter().map(|issue| format!("{name}: {issue}")));
+                for &slot in &slots {
+                    if !gear.has_decoration(slot) {
+                        warnings.push(format!("{name}: no {} decoration artwork", slot.name()));
+                    }
+                }
+                sources.push((gear, slots));
+            }
+            Err(error) => warnings.push(format!("{name}: {error}")),
+        }
+    }
+    (replaced, sources)
 }
 
 enum Update {
@@ -231,6 +291,11 @@ impl OriginalStagePreview {
                     } else {
                         (None, Vec::new())
                     };
+                    let (replaced_slots, decoration_gears) =
+                        load_decoration_gears(&work, &mut store, &catalog, &stop, &mut warnings);
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
                     let root = store.load_prefab(&work.aa, &note)?;
                     let notes = store.extract_original_note_scene(root, work.mode, Some(&stop))?;
                     let mut judgements = Default::default();
@@ -262,6 +327,7 @@ impl OriginalStagePreview {
                     };
                     let has_fever = fever.is_some();
                     let stage = OriginalStage::new(gear, Some(notes), work.mode)?
+                        .with_decoration_gears(replaced_slots, decoration_gears)
                         .with_effects(judgements, coolbombs)
                         .with_fever(fever);
                     (stage, warnings, has_fever)
@@ -297,21 +363,13 @@ impl OriginalStagePreview {
                     button_centers: stage.button_centers(),
                     has_side_warnings: stage.has_side_warnings(),
                     has_fog: stage.gear.as_ref().is_some_and(GearScene::has_fog),
-                    record_key_intervals: stage
-                        .gear
-                        .as_ref()
-                        .is_some_and(GearScene::uses_key_intervals),
+                    record_key_intervals: stage.uses_key_intervals(),
                     #[cfg(feature = "video")]
                     background_start: stage.background_start(),
                     has_fever,
                     has_fever_flash: stage.has_fever_flash(),
-                    fever_release: Duration::try_from_secs_f64(
-                        stage
-                            .gear
-                            .as_ref()
-                            .map_or(0.0, GearScene::fever_release_seconds),
-                    )
-                    .unwrap_or_default(),
+                    fever_release: Duration::try_from_secs_f64(stage.fever_release_seconds())
+                        .unwrap_or_default(),
                     visual_duration: Duration::try_from_secs_f64(stage.visual_duration())
                         .unwrap_or_default(),
                     frame: render(

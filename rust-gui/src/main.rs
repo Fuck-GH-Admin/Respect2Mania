@@ -93,6 +93,7 @@ struct Workbench {
     aa: Option<PathBuf>,
     original: Option<OriginalNotes>,
     components: Components,
+    unbind_decorations: bool,
     sound_index: Option<Arc<SoundIndex>>,
     sound_loading: Option<mpsc::Receiver<Result<SoundIndex,String>>>,
     fever_sound: Option<String>,
@@ -169,7 +170,7 @@ impl Workbench {
         let mut components = Components::default();
         components.gear_variant.seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
         Self {
-            game: String::new(), catalog: None, aa:None, original, components, sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
+            game: String::new(), catalog: None, aa:None, original, components, unbind_decorations: false, sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
             tpk:String::new(),load_lr:false,loading: None, search: String::new(),
             category: "note", selected_asset: None, skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
@@ -435,10 +436,27 @@ impl Workbench {
         if playing && practice.is_none() { ctx.request_repaint_after(Duration::from_millis(16)); }
     }
 
+    fn decoration_choices(&self) -> [DecorationChoice; 3] {
+        if !self.components.decorations {
+            std::array::from_fn(|_| DecorationChoice::Off)
+        } else if self.unbind_decorations {
+            self.components.decoration_choices.clone()
+        } else {
+            std::array::from_fn(|_| DecorationChoice::Follow)
+        }
+    }
+
+    fn export_components(&self) -> Components {
+        let mut components = self.components.clone();
+        // The original note layout already determines whether the 8K outer lanes use L/R.
+        components.djmax_8k_lr = self.original.as_ref().map_or(self.load_lr, |note| note.lr);
+        components.decoration_choices = self.decoration_choices();
+        components
+    }
+
     fn update_stage(&mut self, ctx: &egui::Context) {
         let desired = self.aa.as_ref().and_then(|path| {
-            let mut components = self.components.clone();
-            components.djmax_8k_lr = self.original.as_ref().map_or(self.load_lr, |note| note.lr);
+            let components = self.export_components();
             components.needs_assets().then(|| PreviewRequest {
                 aa: path.clone(), schema: self.tpk.trim().to_owned(), components,
                 keys: self.keys, upscroll: self.upscroll,
@@ -481,9 +499,7 @@ impl Workbench {
         let path=match self.output_path(){Ok(path)=>path.to_owned(),Err(error)=>{self.status=error;return;}};
         let modes:Vec<_>=self.modes.iter().enumerate().filter_map(|(i,on)|on.then_some(i+1)).collect();
         let original=self.original.clone();let design=self.design.clone();
-        let mut components=self.components.clone();
-        // An original note already has a fixed source layout; custom notes may use the selected Gear LR option.
-        components.djmax_8k_lr=original.as_ref().map(|o|o.lr).unwrap_or(self.load_lr);
+        let components = self.export_components();
         let aa=self.aa.clone();
         let catalog=self.catalog.clone();let tpk=self.tpk.trim().to_owned();
         let sound_index=self.sound_index.clone();let fever_sound=self.fever_sound.clone();let clear_sound=self.clear_sound.clone();
@@ -647,19 +663,27 @@ impl Workbench {
         ui.checkbox(&mut self.components.stage_lights,"Stage lights");
         ui.checkbox(&mut self.components.decorations,"Include stage decorations");
         ui.add_enabled_ui(self.components.decorations,|ui|{
-            for (index,label) in ["Left","Right","Bottom"].into_iter().enumerate(){
-                let choice=&mut self.components.decoration_choices[index];
-                egui::ComboBox::from_id_salt(("decoration",index))
-                    .selected_text(format!("{label}: {}",choice.label()))
-                    .show_ui(ui,|ui|{
-                        ui.selectable_value(choice,DecorationChoice::Follow,"Follow Gear");
-                        ui.selectable_value(choice,DecorationChoice::Off,"None");
-                        if let Some(catalog)=&self.catalog{
-                            for asset in &catalog["gear"]{
-                                ui.selectable_value(choice,DecorationChoice::Gear(asset.name.clone()),respect2mania::layout::component_name("gear",&asset.name));
+            ui.checkbox(&mut self.unbind_decorations, "Unbind decorations");
+            if self.unbind_decorations {
+                for (index, label) in ["Left", "Right", "Bottom"].into_iter().enumerate() {
+                    let choice = &mut self.components.decoration_choices[index];
+                    let selection = match choice {
+                        DecorationChoice::Gear(name) => respect2mania::layout::component_name("gear", name),
+                        _ => choice.label(),
+                    };
+                    egui::ComboBox::from_id_salt(("decoration", index))
+                        .selected_text(format!("{label}: {selection}"))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(choice, DecorationChoice::Follow, "Follow Gear");
+                            ui.selectable_value(choice, DecorationChoice::Off, "None");
+                            if let Some(catalog) = &self.catalog {
+                                for asset in &catalog["gear"] {
+                                    let name = respect2mania::layout::component_name("gear", &asset.name);
+                                    ui.selectable_value(choice, DecorationChoice::Gear(asset.name.clone()), name);
+                                }
                             }
-                        }
-                    });
+                        });
+                }
             }
             ui.checkbox(&mut self.components.animate_sides,"Animate side decorations");
         });
@@ -831,6 +855,7 @@ impl Workbench {
             original_stage::Request {
                 aa: aa.clone(), schema: self.tpk.trim().to_owned(),
                 gear: self.components.gear.clone(), gear_variant: self.components.gear_variant, mode: self.original_gear_mode,
+                decorations: self.decoration_choices(),
                 note,
                 judgement: self.components.judgement.clone().or_else(|| {
                     catalogue["judgement"].iter().find(|asset| asset.name == "JudgementPixelArt").map(|asset| asset.name.clone())

@@ -25,7 +25,7 @@ Respect2Mania 从本机 DJMAX RESPECT V 读取皮肤素材，生成 osu!mania �
 ## 导出选项
 
 - `Size %` 同时调整短键和长键，100% 使用默认大小。`Per-lane palette` 可给当前键数的每条轨道设置底色和音符色。内置音符还可以分别选球或砖。
-- `Include stage decorations` 导出左侧、右侧和底部饰件。三处默认随 Gear，可以从三个下拉选项分别换成其他 Gear 或关闭。`Animate side decorations` 保留支持的侧饰循环帧。
+- 左侧、右侧和底部饰件默认跟随 Gear。开启 `Unbind decorations` 后可分别选择来源或关闭，DJMAX 预览、OSK 预览和导出共用选择。取消勾选可恢复绑定。`Include stage decorations` 控制是否使用饰件，`Animate side decorations` 控制导出时是否保留侧饰循环帧。
 - `Hit explosions` 控制击中爆光，`Stage lights` 控制按住键时的光柱。可以先在 OSK 预览试玩，再选是否保留。
 - `Use Gear health slot (lazer)` 将 osu!lazer 的实时血量填到 Gear 血槽。为 osu!stable 导出时取消勾选，使用舞台侧边血条。常规单舞台 10K 需要 osu!lazer。
 - `Scan local sound packs` 读取 Fever 和 Clear 预设。选定后可以按事件试听，导出会把对应的本机 Ogg 文件写入皮肤。

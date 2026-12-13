@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use respect2mania::{
-    decoration::{self, AnimatedLayer, FrameArt, MaskMode, StaticMask},
+    decoration::{self, AnimatedLayer, FrameArt, MaskMode, Slot, StaticMask},
     legacy_animation::Scene,
     original_demo::{
         button_tracks, DemoChart, DemoProfile, DemoResult, FeverState, NotePosition, SIDE_TRACKS,
@@ -291,6 +291,8 @@ pub struct StageOverlays<'a> {
 pub struct OriginalStage {
     pub gear: Option<GearScene>,
     pub notes: Option<OriginalNoteScene>,
+    replaced_slots: Vec<Slot>,
+    decoration_gears: Vec<(GearScene, Vec<Slot>)>,
     charts: [DemoChart; 4],
     judgements: SourceJudgements,
     coolbombs: SourceCoolbombs,
@@ -315,11 +317,23 @@ impl OriginalStage {
         Ok(Self {
             gear,
             notes,
+            replaced_slots: Vec::new(),
+            decoration_gears: Vec::new(),
             charts,
             judgements: SourceJudgements::default(),
             coolbombs: SourceCoolbombs::default(),
             fever: None,
         })
+    }
+
+    pub fn with_decoration_gears(
+        mut self,
+        replaced: Vec<Slot>,
+        sources: Vec<(GearScene, Vec<Slot>)>,
+    ) -> Self {
+        self.replaced_slots = replaced;
+        self.decoration_gears = sources;
+        self
     }
 
     pub fn with_effects(
@@ -345,8 +359,32 @@ impl OriginalStage {
     }
 
     pub fn animated(&self) -> bool {
-        self.gear.as_ref().is_some_and(GearScene::animated)
+        self.gear_scenes().any(GearScene::animated)
             || self.notes.as_ref().is_some_and(OriginalNoteScene::animated)
+    }
+
+    fn gear_scenes(&self) -> impl Iterator<Item = &GearScene> {
+        self.gear
+            .iter()
+            .chain(self.decoration_gears.iter().map(|(gear, _)| gear))
+    }
+
+    pub fn uses_key_intervals(&self) -> bool {
+        (!self.replaced_slots.contains(&Slot::Bottom)
+            && self
+                .gear
+                .as_ref()
+                .is_some_and(GearScene::uses_key_intervals))
+            || self
+                .decoration_gears
+                .iter()
+                .any(|(gear, slots)| slots.contains(&Slot::Bottom) && gear.uses_key_intervals())
+    }
+
+    pub fn fever_release_seconds(&self) -> f64 {
+        self.gear_scenes()
+            .map(GearScene::fever_release_seconds)
+            .fold(0.0, f64::max)
     }
 
     pub fn button_centers(&self) -> [Option<f64>; 16] {
@@ -371,7 +409,7 @@ impl OriginalStage {
     }
 
     pub fn has_fever_flash(&self) -> bool {
-        self.gear.as_ref().is_some_and(GearScene::has_fever_flash)
+        self.gear_scenes().any(GearScene::has_fever_flash)
     }
 
     pub fn background_start(&self) -> f64 {
@@ -429,7 +467,7 @@ impl OriginalStage {
             }
             fever
         });
-        if let Some(gear) = &self.gear {
+        if self.gear.is_some() || !self.decoration_gears.is_empty() {
             let demo_keys;
             let (time, measure, keys, health_changes) = match state.demo_time {
                 Some(time) => {
@@ -443,33 +481,38 @@ impl OriginalStage {
                 }
                 None => (state.elapsed, None, &state.keys, &[][..]),
             };
-            draws.extend(
-                gear.draws(
-                    view,
-                    GearFrame {
-                        elapsed: time,
-                        measure,
-                        keys,
-                        speed_tenths: state.speed_tenths,
-                        health_changes,
-                        fever,
-                        score: (!overlays.hide_score).then(|| {
-                            state
-                                .demo_time
-                                .map_or_else(Default::default, |time| chart.score(time))
-                        }),
-                        transparency: state.effects.gear_transparency,
-                        side_warnings: state
-                            .demo_time
-                            .map_or([None; 2], |time| chart.side_warnings(time)),
-                        side_display: state.effects.side_display,
-                        key_light: state.effects.key_light,
-                        fog_time: overlays.fog_time,
-                        demo_presses: state.demo_time.map(|time| chart.key_press_times(time)),
-                        demo_intervals: state.demo_time.map(|_| chart.key_intervals()),
-                    },
-                )?,
-            );
+            let gear_frame = GearFrame {
+                elapsed: time,
+                measure,
+                keys,
+                speed_tenths: state.speed_tenths,
+                health_changes,
+                fever,
+                score: (!overlays.hide_score).then(|| {
+                    state
+                        .demo_time
+                        .map_or_else(Default::default, |time| chart.score(time))
+                }),
+                transparency: state.effects.gear_transparency,
+                side_warnings: state
+                    .demo_time
+                    .map_or([None; 2], |time| chart.side_warnings(time)),
+                side_display: state.effects.side_display,
+                key_light: state.effects.key_light,
+                fog_time: overlays.fog_time,
+                demo_presses: state.demo_time.map(|time| chart.key_press_times(time)),
+                demo_intervals: state.demo_time.map(|_| chart.key_intervals()),
+            };
+            if let Some(gear) = &self.gear {
+                draws.extend(gear.draws_in_slots(view, gear_frame, |slot| {
+                    slot.is_none_or(|slot| !self.replaced_slots.contains(&slot))
+                })?);
+            }
+            for (gear, slots) in &self.decoration_gears {
+                draws.extend(gear.draws_in_slots(view, gear_frame, |slot| {
+                    slot.is_some_and(|slot| slots.contains(&slot))
+                })?);
+            }
         }
         if let Some(notes) = &self.notes {
             draws.extend(notes.preview_draws(view, &state, chart)?);
