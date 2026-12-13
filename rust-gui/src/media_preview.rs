@@ -4,11 +4,9 @@ use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 use respect2mania_audio::{FailureSound, Playback};
 use respect2mania_unity_probe::stage_video::StageVideo;
 use respect2mania_video::{Frame, Video};
-#[cfg(feature = "audio")]
-use std::sync::Arc;
 use std::{
     path::PathBuf,
-    sync::mpsc,
+    sync::{mpsc, Arc},
     time::{Duration, Instant},
 };
 
@@ -20,19 +18,63 @@ struct MediaInfo {
 
 enum Update {
     Ready(MediaInfo),
-    Frame(u64, Option<Frame>),
+    Frame(u64, Option<Arc<Frame>>),
     Error(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Sample {
+    position: f64,
+    blur: bool,
+}
+
+#[derive(Default)]
+struct BackgroundSample {
+    raw: Option<Arc<Frame>>,
+    blurred: bool,
+}
+
+impl BackgroundSample {
+    fn update(
+        &mut self,
+        mut frame: Option<Arc<Frame>>,
+        blur: bool,
+    ) -> Result<Option<Arc<Frame>>, String> {
+        if frame.is_some() {
+            self.raw = frame.clone();
+        } else if blur != self.blurred {
+            // An unchanged PTS yields no new frame. A changed blur still needs to
+            // update the texture using the same source pixels.
+            frame = self.raw.clone();
+        }
+        self.blurred = blur;
+        let Some(source) = frame.as_ref().filter(|_| blur) else {
+            return Ok(frame);
+        };
+        let pixels = image::RgbaImage::from_raw(
+            source.width as u32,
+            source.height as u32,
+            source.rgba.clone(),
+        )
+        .ok_or("Invalid result background pixels")?;
+        Ok(Some(Arc::new(Frame {
+            width: source.width,
+            height: source.height,
+            timestamp_ms: source.timestamp_ms,
+            rgba: image::imageops::blur(&pixels, 9.0).into_raw(),
+        })))
+    }
 }
 
 pub struct MediaPreview {
     kind: StageVideo,
     updates: mpsc::Receiver<Update>,
-    requests: mpsc::SyncSender<(u64, f64)>,
+    requests: mpsc::SyncSender<(u64, Sample)>,
     texture: Option<TextureHandle>,
     duration: f64,
     anchor: Option<Instant>,
     position: f64,
-    requested: Option<f64>,
+    requested: Option<Sample>,
     next_request: Instant,
     generation: u64,
     waiting: bool,
@@ -82,7 +124,7 @@ impl MediaPreview {
         #[cfg(not(feature = "audio"))]
         let _ = sound_enabled;
         let (updates_tx, updates) = mpsc::channel();
-        let (requests, requests_rx) = mpsc::sync_channel(1);
+        let (requests, requests_rx) = mpsc::sync_channel::<(u64, Sample)>(1);
         std::thread::spawn(move || {
             let send = |update| {
                 if updates_tx.send(update).is_err() {
@@ -112,8 +154,15 @@ impl MediaPreview {
                 if !send(Update::Ready(info)) {
                     return Ok(());
                 }
-                while let Ok((generation, position)) = requests_rx.recv() {
-                    let frame = video.frame_at(position)?;
+                let mut background =
+                    (kind == StageVideo::Background).then(BackgroundSample::default);
+                while let Ok((generation, sample)) = requests_rx.recv() {
+                    let frame = video.frame_at(sample.position)?.map(Arc::new);
+                    let frame = if let Some(background) = &mut background {
+                        background.update(frame, sample.blur)?
+                    } else {
+                        frame
+                    };
                     if !send(Update::Frame(generation, frame)) {
                         break;
                     }
@@ -163,10 +212,23 @@ impl MediaPreview {
         self.error.as_deref()
     }
 
-    pub(crate) fn follow_chart(&mut self, ctx: &Context, now: Instant, milliseconds: f64) {
+    pub(crate) fn follow_chart(
+        &mut self,
+        ctx: &Context,
+        now: Instant,
+        milliseconds: f64,
+        blur: bool,
+    ) {
         self.poll(ctx);
         if self.duration > 0.0 {
-            self.request_frame(ctx, now, milliseconds.rem_euclid(self.duration));
+            self.request_frame(
+                ctx,
+                now,
+                Sample {
+                    position: milliseconds.rem_euclid(self.duration),
+                    blur,
+                },
+            );
         }
     }
 
@@ -183,7 +245,14 @@ impl MediaPreview {
     pub(crate) fn advance(&mut self, ctx: &Context, now: Instant) {
         self.poll(ctx);
         let position = self.current_position(now);
-        self.request_frame(ctx, now, position);
+        self.request_frame(
+            ctx,
+            now,
+            Sample {
+                position,
+                blur: false,
+            },
+        );
     }
 
     fn poll(&mut self, ctx: &Context) {
@@ -394,10 +463,17 @@ impl MediaPreview {
                 Color32::WHITE,
             );
         }
-        self.request_frame(ui.ctx(), now, position);
+        self.request_frame(
+            ui.ctx(),
+            now,
+            Sample {
+                position,
+                blur: false,
+            },
+        );
     }
 
-    fn request_frame(&mut self, ctx: &Context, now: Instant, position: f64) {
+    fn request_frame(&mut self, ctx: &Context, now: Instant, sample: Sample) {
         if self.duration == 0.0
             || self.error.is_some()
             || self.waiting
@@ -405,10 +481,10 @@ impl MediaPreview {
         {
             return;
         }
-        let needs_frame = self.requested != Some(position);
+        let needs_frame = self.requested != Some(sample);
         if needs_frame && (self.requested.is_none() || now >= self.next_request) {
-            if self.requests.try_send((self.generation, position)).is_ok() {
-                self.requested = Some(position);
+            if self.requests.try_send((self.generation, sample)).is_ok() {
+                self.requested = Some(sample);
                 self.next_request = now + Duration::from_millis(16);
                 self.waiting = true;
             }
@@ -416,5 +492,33 @@ impl MediaPreview {
         if self.anchor.is_some() || (needs_frame && !self.waiting) {
             ctx.request_repaint_after(self.next_request.saturating_duration_since(now));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_result_blur_reuses_the_unchanged_video_frame() {
+        let frame = Arc::new(Frame {
+            width: 32,
+            height: 16,
+            timestamp_ms: 500.0,
+            rgba: (0..32 * 16)
+                .flat_map(|index| [if index % 32 < 16 { 255 } else { 0 }, 0, 0, 255])
+                .collect(),
+        });
+        let mut cache = BackgroundSample::default();
+        let clean = cache.update(Some(frame.clone()), false).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&frame, &clean));
+        let blurred = cache.update(None, true).unwrap().unwrap();
+        assert_eq!(blurred.timestamp_ms, clean.timestamp_ms);
+        assert_ne!(blurred.rgba, clean.rgba);
+        assert!(cache.update(None, true).unwrap().is_none());
+        assert!(Arc::ptr_eq(
+            &frame,
+            &cache.update(None, false).unwrap().unwrap()
+        ));
     }
 }

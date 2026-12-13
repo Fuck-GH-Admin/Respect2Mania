@@ -7,7 +7,7 @@ publish = false
 [features]
 default = ["audio"]
 audio = ["dep:respect2mania-audio"]
-video = ["dep:respect2mania-video"]
+video = ["dep:respect2mania-video", "dep:image"]
 # Test-only, never in the normal build.
 audio-null-probe = ["audio", "respect2mania-audio/null-probe"]
 
@@ -15,6 +15,7 @@ audio-null-probe = ["audio", "respect2mania-audio/null-probe"]
 respect2mania-audio = { path = "../rust-audio", optional = true, default-features = false }
 respect2mania-video = { path = "../rust-video", optional = true }
 respect2mania = { path = ".." }
+image = { version = "=0.25.6", default-features = false, optional = true }
 # Reuse the verified bounded asset adapter; no new parser or renderer.
 respect2mania-unity-probe = { path = "../experiments/unity-probe" }
 # Only native GL renderer and desktop window backends. No wgpu or webview.

@@ -1,9 +1,12 @@
 //! Cache the original interludes across Gear changes and paint their animation curves.
-use eframe::egui::{self, Color32, ColorImage, Context, Painter, Rect, TextureHandle, pos2, vec2};
-use respect2mania::original_demo::DemoResult;
+use eframe::egui::{self, pos2, vec2, Color32, ColorImage, Context, Painter, Rect, TextureHandle};
+use respect2mania::original_demo::{ClearEvent, DemoResult};
 use respect2mania_unity_probe::{
+    prefab::{
+        RankFrames, ResultAccent, ResultEmitter, ResultPose, ResultScene, ResultWidget,
+        ResumeCountdown, StageClear, StageInterludes,
+    },
     AssetStore,
-    prefab::{ResumeCountdown, StageClear, StageInterludes},
 };
 use std::{
     path::{Path, PathBuf},
@@ -20,10 +23,17 @@ enum Load {
     Failed,
 }
 
+enum RankLoad {
+    Pending(mpsc::Receiver<Result<RankFrames, String>>),
+    Ready(RankPreview),
+    Failed,
+}
+
 pub struct InterludeCache {
     aa: PathBuf,
     schema: String,
     state: Load,
+    rank: Option<(&'static str, RankLoad)>,
 }
 
 impl InterludeCache {
@@ -42,6 +52,7 @@ impl InterludeCache {
             aa: aa.to_owned(),
             schema: schema.to_owned(),
             state: Load::Pending(receive),
+            rank: None,
         }
     }
 
@@ -60,11 +71,49 @@ impl InterludeCache {
                     clear: art
                         .clear
                         .ok()
-                        .map(|source| Box::new(ClearPreview::new(ctx, source))),
+                        .map(|source| Box::new(ClearPreview::new(ctx, source, art.result.ok()))),
                 },
                 Err(mpsc::TryRecvError::Empty) => return,
                 _ => Load::Failed,
             };
+        }
+    }
+
+    pub fn prepare_rank(&mut self, ctx: &Context, grade: &'static str) {
+        if self
+            .rank
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != grade)
+        {
+            let aa = self.aa.clone();
+            let schema = (!self.schema.is_empty()).then(|| PathBuf::from(&self.schema));
+            let ctx = ctx.clone();
+            let (send, receive) = mpsc::channel();
+            std::thread::spawn(move || {
+                let frames = AssetStore::load_rank_frames(&aa, schema.as_deref(), grade);
+                if send.send(frames).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+            self.rank = Some((grade, RankLoad::Pending(receive)));
+        }
+        let Some((_, state)) = &mut self.rank else {
+            return;
+        };
+        let RankLoad::Pending(receive) = state else {
+            return;
+        };
+        *state = match receive.try_recv() {
+            Ok(Ok(rank)) => RankLoad::Ready(RankPreview::new(ctx, rank)),
+            Err(mpsc::TryRecvError::Empty) => return,
+            _ => RankLoad::Failed,
+        };
+    }
+
+    pub fn rank(&self, grade: &str) -> Option<&RankPreview> {
+        match &self.rank {
+            Some((cached, RankLoad::Ready(rank))) if *cached == grade => Some(rank),
+            _ => None,
         }
     }
 
@@ -168,17 +217,75 @@ pub const RESULT_REVEAL_SECONDS: f64 = 3.45;
 pub struct ClearPreview {
     source: StageClear,
     art: [TextureHandle; 5],
+    result: Option<ResultScene>,
+    badge: Option<TextureHandle>,
+    shine: Option<AccentPreview>,
+    stars: Option<AccentPreview>,
+    emitters: Vec<EmitterPreview>,
 }
 
 impl ClearPreview {
-    fn new(ctx: &Context, mut source: StageClear) -> Self {
+    fn new(ctx: &Context, mut source: StageClear, mut result: Option<ResultScene>) -> Self {
         let art = std::mem::take(&mut source.art)
             .map(|sprite| load_texture(ctx, "Stage clear", sprite.dimensions(), sprite.as_raw()));
-        Self { source, art }
+        let badge = source.perfect_badge_art.take().map(|sprite| {
+            load_texture(
+                ctx,
+                "Perfect result badge",
+                sprite.dimensions(),
+                sprite.as_raw(),
+            )
+        });
+        let shine = result
+            .as_mut()
+            .and_then(|scene| scene.shine.take())
+            .map(|effect| AccentPreview::new(ctx, effect));
+        let stars = result
+            .as_mut()
+            .and_then(|scene| scene.stars.take())
+            .map(|effect| AccentPreview::new(ctx, effect));
+        let emitters = result
+            .as_mut()
+            .map(|scene| {
+                std::mem::take(&mut scene.particles)
+                    .into_iter()
+                    .map(|emitter| EmitterPreview::new(ctx, emitter))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            source,
+            art,
+            result,
+            badge,
+            shine,
+            stars,
+            emitters,
+        }
+    }
+
+    pub fn rank_start(&self, result: DemoResult) -> f64 {
+        self.result
+            .as_ref()
+            .and_then(|scene| scene.ring.as_ref())
+            .map_or(RESULT_REVEAL_SECONDS, |ring| ring.rank_start(result.score))
     }
 
     pub fn duration(&self) -> f64 {
         self.source.duration()
+    }
+
+    pub fn accent_duration(&self, result: DemoResult) -> f64 {
+        let shine = self
+            .shine
+            .as_ref()
+            .map_or(0.0, |shine| shine.source.duration());
+        let stars = self
+            .stars
+            .as_ref()
+            .filter(|_| result.grade() == "S")
+            .map_or(0.0, |stars| stars.source.duration());
+        shine.max(stars)
     }
 
     pub fn paint_intro(&self, painter: &Painter, field: Rect, elapsed: f64) {
@@ -219,17 +326,189 @@ impl ClearPreview {
     }
 }
 
+struct AccentPreview {
+    source: ResultAccent,
+    textures: Vec<TextureHandle>,
+}
+
+impl AccentPreview {
+    fn new(ctx: &Context, mut source: ResultAccent) -> Self {
+        let textures = std::mem::take(&mut source.art)
+            .into_iter()
+            .map(|sprite| {
+                load_texture(
+                    ctx,
+                    "Original result effect",
+                    sprite.dimensions(),
+                    sprite.as_raw(),
+                )
+            })
+            .collect();
+        Self { source, textures }
+    }
+
+    fn paint(&self, painter: &Painter, gauge: Rect, time: f64) {
+        let scale = gauge.width() as f64 / 362.0;
+        for pose in self.source.poses(time) {
+            let texture = &self.textures[pose.texture];
+            let colour = sprite_colour(pose.colour, pose.additive);
+            let bounds = pose.bounds;
+            let mut mesh = egui::Mesh::with_texture(texture.id());
+            let mut add = |x: f64, y: f64| {
+                let [wx, wy] = pose.matrix.point([
+                    bounds.left + x * bounds.width(),
+                    bounds.top - y * bounds.height(),
+                ]);
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: gauge.center() + vec2((wx * scale) as f32, (-wy * scale) as f32),
+                    uv: pos2(x as f32, y as f32),
+                    color: colour,
+                });
+            };
+            if let Some(fill) = pose.cross {
+                // The shader is the union of the two axis-aligned diamonds. One fan
+                // over their combined outline keeps the shared area from blending twice.
+                let inset = 0.5 - fill / (2.0 * (1.0 + fill));
+                let far = 1.0 - inset;
+                add(0.5, 0.5);
+                for (x, y) in [
+                    (0.0, 0.5),
+                    (inset, inset),
+                    (0.5, 0.0),
+                    (far, inset),
+                    (1.0, 0.5),
+                    (far, far),
+                    (0.5, 1.0),
+                    (inset, far),
+                ] {
+                    add(x, y);
+                }
+                for index in 0..8 {
+                    mesh.add_triangle(0, index + 1, (index + 1) % 8 + 1);
+                }
+            } else {
+                for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                    add(x, y);
+                }
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+            }
+            painter.add(mesh);
+        }
+    }
+}
+
+struct EmitterPreview {
+    source: ResultEmitter,
+    texture: TextureHandle,
+}
+
+impl EmitterPreview {
+    fn new(ctx: &Context, mut source: ResultEmitter) -> Self {
+        let image = std::mem::take(&mut source.art);
+        let texture = load_texture(
+            ctx,
+            "Original result particle",
+            image.dimensions(),
+            image.as_raw(),
+        );
+        Self { source, texture }
+    }
+
+    fn paint(&self, painter: &Painter, gauge: Rect, time: f64) {
+        let mut mesh = egui::Mesh::with_texture(self.texture.id());
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let scale = gauge.width() / 362.0;
+        for particle in self.source.poses(time) {
+            let [x, y] = particle.position.map(|value| value as f32);
+            let size = particle.size as f32 * scale;
+            let bounds =
+                Rect::from_center_size(gauge.center() + vec2(x, -y) * scale, vec2(size, size));
+            mesh.add_rect_with_uv(
+                bounds,
+                uv,
+                sprite_colour(particle.colour, self.source.additive),
+            );
+        }
+        if !mesh.is_empty() {
+            painter.add(mesh);
+        }
+    }
+}
+
+fn sprite_colour([r, g, b, a]: [u8; 4], additive: bool) -> Color32 {
+    let colour = Color32::from_rgba_unmultiplied(r, g, b, a);
+    if additive {
+        Color32::from_rgba_premultiplied(colour.r(), colour.g(), colour.b(), 0)
+    } else {
+        colour
+    }
+}
+
+pub struct RankPreview {
+    texture: TextureHandle,
+    frames: Vec<Rect>,
+}
+
+impl RankPreview {
+    fn new(ctx: &Context, source: RankFrames) -> Self {
+        let texture = load_texture(
+            ctx,
+            "Original result rank",
+            source.art.dimensions(),
+            source.art.as_raw(),
+        );
+        let (width, height) = (source.art.width() as f32, source.art.height() as f32);
+        let frames = source
+            .frames
+            .into_iter()
+            .map(|[x, y, w, h]| {
+                Rect::from_min_max(
+                    pos2(x as f32 / width, y as f32 / height),
+                    pos2((x + w) as f32 / width, (y + h) as f32 / height),
+                )
+            })
+            .collect();
+        Self { texture, frames }
+    }
+
+    fn paint(&self, painter: &Painter, bounds: Rect, time: f64, fps: u32) {
+        let index = (time * f64::from(fps)) as usize % self.frames.len();
+        painter.image(
+            self.texture.id(),
+            bounds,
+            self.frames[index],
+            Color32::WHITE,
+        );
+    }
+}
+
+fn widget_bounds(widget: ResultWidget, gauge: Rect, zoom: f64) -> Rect {
+    let [x, y] = widget.offset.map(|value| value as f32);
+    let [width, height] = widget.size.map(|value| (value * zoom) as f32);
+    let scale = gauge.width() / 362.0;
+    Rect::from_center_size(
+        gauge.center() + vec2(x, -y) * scale,
+        vec2(width, height) * scale,
+    )
+}
+
 pub fn paint_result(
     painter: &Painter,
     field: Rect,
     clear: Option<&ClearPreview>,
+    rank: Option<&RankPreview>,
     result: DemoResult,
     elapsed: f64,
 ) {
-    let progress = |starts: f64, duration: f64| ((elapsed - starts) / duration).clamp(0.0, 1.0);
-    let rate = result.score.rate * progress(0.65, 1.98);
-    let score =
-        (f64::from(result.points()) * (1.0 - (1.0 - progress(2.43, 1.02)).powi(2))).round() as u32;
+    let scene = clear.and_then(|clear| clear.result.as_ref());
+    let rank_start = clear.map_or(RESULT_REVEAL_SECONDS, |clear| clear.rank_start(result));
+    let pose = scene.and_then(|scene| scene.ring.as_ref()).map_or_else(
+        || fallback_result_pose(result, elapsed),
+        |ring| ring.pose(result.score, elapsed),
+    );
+    let rate = result.score.rate * pose.rate;
+    let score = (f64::from(result.points()) * pose.score).round() as u32;
 
     let painter = painter.with_clip_rect(field);
     let scale = (field.height() / 540.0).clamp(0.45, 1.5);
@@ -251,27 +530,58 @@ pub fn paint_result(
         let gauge_size = (110.0 * scale).min(width * 0.39);
         let gauge =
             Rect::from_min_size(pos2(left, top + 32.0 * scale), vec2(gauge_size, gauge_size));
-        let total = f64::from(result.score.max + result.score.other + result.score.breaks).max(1.0);
-        let wedge = 1.0 - (1.0 - progress(0.70, 1.40)).powi(2);
-        let yellow = (wedge * f64::from(result.score.max) / total) as f32;
-        let purple = (wedge * f64::from(result.score.other) / total) as f32;
-        paint_sector(
-            &painter,
-            &clear.art[2],
-            gauge,
-            0.0,
-            progress(0.10, 0.50) as f32,
-        );
+        let (yellow, purple) = (pose.yellow as f32, pose.purple as f32);
+        paint_sector(&painter, &clear.art[2], gauge, 0.0, pose.disc as f32);
         paint_sector(&painter, &clear.art[3], gauge, 0.0, -yellow);
         paint_sector(&painter, &clear.art[4], gauge, -yellow, -purple);
-        if elapsed >= RESULT_REVEAL_SECONDS {
-            painter.text(
-                gauge.center(),
-                egui::Align2::CENTER_CENTER,
-                result.grade(),
-                egui::FontId::proportional(30.0 * scale),
-                Color32::WHITE,
-            );
+        let rank_age = elapsed - rank_start;
+        if rank_age >= 0.0 {
+            if let Some((rank, scene)) = rank.zip(scene) {
+                rank.paint(
+                    &painter,
+                    widget_bounds(scene.rank, gauge, 1.0),
+                    rank_age,
+                    scene.fps,
+                );
+            } else {
+                painter.text(
+                    gauge.center(),
+                    egui::Align2::CENTER_CENTER,
+                    result.grade(),
+                    egui::FontId::proportional(30.0 * scale),
+                    Color32::WHITE,
+                );
+            }
+            if let Some(shine) = &clear.shine {
+                shine.paint(&painter, gauge, rank_age);
+            }
+            if let Some(stars) = clear.stars.as_ref().filter(|_| result.grade() == "S") {
+                stars.paint(&painter, gauge, rank_age);
+            }
+            let perfect = result.clear_event() == Some(ClearEvent::Perfect);
+            if perfect {
+                for emitter in &clear.emitters {
+                    emitter.paint(&painter, gauge, rank_age);
+                }
+            }
+            let badge = scene
+                .filter(|_| perfect)
+                .and_then(|scene| scene.badge.as_ref())
+                .zip(clear.badge.as_ref())
+                .and_then(|(badge, texture)| {
+                    badge
+                        .pose(rank_age)
+                        .map(|pose| (badge.widget, texture, pose))
+                });
+            if let Some((widget, texture, (alpha, zoom))) = badge {
+                super::export_preview::paint(
+                    &painter,
+                    texture,
+                    widget_bounds(widget, gauge, zoom),
+                    false,
+                    Color32::WHITE.gamma_multiply(alpha as f32),
+                );
+            }
         }
         painter.text(
             pos2(gauge.center().x, gauge.bottom() + 5.0 * scale),
@@ -287,7 +597,7 @@ pub fn paint_result(
         rows.push(("Rate", format!("{rate:.2}%")));
         rows.push((
             "Grade",
-            if elapsed >= RESULT_REVEAL_SECONDS {
+            if elapsed >= rank_start {
                 result.grade().into()
             } else {
                 String::new()
@@ -317,6 +627,19 @@ pub fn paint_result(
             text.clone(),
             Color32::WHITE,
         );
+    }
+}
+
+fn fallback_result_pose(result: DemoResult, elapsed: f64) -> ResultPose {
+    let progress = |starts: f64, duration: f64| ((elapsed - starts) / duration).clamp(0.0, 1.0);
+    let total = f64::from(result.score.max + result.score.other + result.score.breaks).max(1.0);
+    let wedge = 1.0 - (1.0 - progress(0.70, 1.40)).powi(2);
+    ResultPose {
+        disc: progress(0.10, 0.50),
+        yellow: wedge * f64::from(result.score.max) / total,
+        purple: wedge * f64::from(result.score.other) / total,
+        rate: progress(0.65, 1.98),
+        score: 1.0 - (1.0 - progress(2.43, 1.02)).powi(2),
     }
 }
 

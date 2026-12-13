@@ -1,28 +1,27 @@
 //! Interactive source-space preview of Gear and notes.
-use super::demo_playback::{DemoPlayback, FAILURE_REPLAY_DELAY, Phase};
+use super::demo_playback::{DemoPlayback, Phase, FAILURE_REPLAY_DELAY};
 use super::interlude_preview::{
-    ClearPreview, CountdownPreview, InterludeCache, RESULT_REVEAL_SECONDS, paint_result,
+    paint_result, ClearPreview, CountdownPreview, InterludeCache, RESULT_REVEAL_SECONDS,
 };
 #[cfg(feature = "video")]
 use super::media_preview::MediaPreview;
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 use respect2mania::{
     catalog::Catalog,
-    original_demo::{ClearEvent, DemoProfile, DemoResult, FeverState, button_tracks},
+    original_demo::{button_tracks, ClearEvent, DemoProfile, DemoResult, FeverState},
 };
 use respect2mania_unity_probe::{
-    AssetStore,
     prefab::{
         GearKeys, GearScene, HudDisplay, NoteColours, OriginalStage, PreviewEffects, StageFrame,
         TriggerColour,
     },
+    AssetStore,
 };
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc,
+        mpsc, Arc,
     },
     time::{Duration, Instant},
 };
@@ -447,6 +446,9 @@ impl OriginalStagePreview {
             }
             if let Some(cache) = &mut options.interludes {
                 cache.poll(ui.ctx());
+                if let Some(result) = self.demo_result {
+                    cache.prepare_rank(ui.ctx(), result.grade());
+                }
             }
         }
         self.controls(ui, now, colours, options);
@@ -648,9 +650,12 @@ impl OriginalStagePreview {
                 }
                 Some(Phase::Clearing { since, .. }) => {
                     let intro = options.interludes.as_ref().and_then(InterludeCache::clear);
-                    let delay = CLEAR_LEAD
-                        + intro.map_or(0.0, ClearPreview::duration)
-                        + RESULT_REVEAL_SECONDS;
+                    let reveal = intro
+                        .zip(self.demo_result)
+                        .map_or(RESULT_REVEAL_SECONDS, |(intro, result)| {
+                            intro.rank_start(result)
+                        });
+                    let delay = CLEAR_LEAD + intro.map_or(0.0, ClearPreview::duration) + reveal;
                     self.replay_control(ui, now, since, Duration::from_secs_f64(delay));
                 }
                 Some(phase) => {
@@ -806,14 +811,25 @@ impl OriginalStagePreview {
                         (f32::from(options.background_level) * 0.45 * 255.0 / 4.0) as u8;
                     paint(texture, Color32::from_gray(brightness));
                 }
-                let intro = options.interludes.as_ref().and_then(InterludeCache::clear);
+                let cache = options.interludes.as_ref();
+                let intro = cache.and_then(InterludeCache::clear);
                 let duration = intro.map_or(0.0, ClearPreview::duration);
+                let mut moving = age < duration + RESULT_REVEAL_SECONDS;
                 if let Some(intro) = intro.filter(|_| age < duration) {
                     intro.paint_intro(painter, field, age);
                 } else if let Some(result) = self.demo_result {
-                    paint_result(painter, field, intro, result, age - duration);
+                    let rank = cache.and_then(|cache| cache.rank(result.grade()));
+                    let reveal =
+                        intro.map_or(RESULT_REVEAL_SECONDS, |intro| intro.rank_start(result));
+                    paint_result(painter, field, intro, rank, result, age - duration);
+                    let accent_duration = intro.map_or(0.0, |intro| intro.accent_duration(result));
+                    moving = rank.is_some() || age < duration + reveal + accent_duration;
                 }
-                if age < duration + RESULT_REVEAL_SECONDS {
+                if moving
+                    && painter
+                        .ctx()
+                        .input(|input| input.viewport().minimized != Some(true))
+                {
                     painter.ctx().request_repaint_after(FRAME_INTERVAL);
                 }
                 return;
@@ -959,6 +975,8 @@ impl OriginalStagePreview {
                 ui.ctx(),
                 now,
                 (position - self.background_start).max(0.0) * 1000.0,
+                matches!(self.demo.phase, Some(Phase::Clearing { since, .. })
+                    if now.saturating_duration_since(since).as_secs_f64() >= CLEAR_LEAD),
             );
         } else {
             self.background = None;

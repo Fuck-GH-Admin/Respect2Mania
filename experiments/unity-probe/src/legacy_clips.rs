@@ -9,6 +9,7 @@ pub(super) enum ClipRoute {
     Beat(f64),
     FeverRest,
     Event,
+    ResultAccent,
     Health(super::original_health::HealthEvent),
     Fever { event: usize, settle: bool },
     Key(usize),
@@ -301,6 +302,7 @@ impl AssetStore {
                         wrap: wrap_mode,
                         settle: settle && wrap != 2,
                     },
+                    (Some(ClipRoute::ResultAccent), _) => Playback::Once,
                     (None, 2) => Playback::Loop,
                     (None, 4) => Playback::PingPong,
                     (None, _) if authored_time => Playback::Once,
@@ -390,6 +392,14 @@ impl AssetStore {
                                     && score_text_nodes.get(&nodes[node].id) == Some(&true)
                                 {
                                     Some(Property::TextAlpha)
+                                } else if matches!(route, Some(ClipRoute::ResultAccent)) {
+                                    match property {
+                                        "material._TintColor.r" => Some(Property::Colour(0)),
+                                        "material._TintColor.g" => Some(Property::Colour(1)),
+                                        "material._TintColor.b" => Some(Property::Colour(2)),
+                                        "material._TintColor.a" => Some(Property::Colour(3)),
+                                        _ => float_property(property, has_driver),
+                                    }
                                 } else {
                                     float_property(property, has_driver)
                                 };

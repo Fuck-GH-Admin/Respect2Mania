@@ -1,6 +1,7 @@
 //! Original countdown and stage-clear animations and their NGUI sprites.
 use super::{legacy_clips::read_keys, *};
 use respect2mania::unity_curves::{self, Keyframe};
+use std::collections::BTreeMap;
 use unity_asset_binary::reader::BinaryReader;
 use unity_asset_binary::typetree::{
     CompositeTypeTreeRegistry, InMemoryTypeTreeRegistry, TypeTree, TypeTreeNode,
@@ -25,10 +26,12 @@ const CLEAR_SPRITES: [&str; 5] = [
 pub struct StageInterludes {
     pub countdown: Result<ResumeCountdown, String>,
     pub clear: Result<StageClear, String>,
+    pub result: Result<ResultScene, String>,
 }
 
 pub struct StageClear {
     pub art: [RgbaImage; 5],
+    pub perfect_badge_art: Option<RgbaImage>,
     title: Vec<Keyframe>,
     invert: Vec<Keyframe>,
     covers: [[Vec<Keyframe>; 2]; 2],
@@ -136,10 +139,14 @@ impl AssetStore {
         Ok(StageInterludes {
             countdown: assets.read_resume_countdown(cab),
             clear: assets.read_stage_clear(cab),
+            result: assets.read_result_scene(cab),
         })
     }
 
-    fn stage_resources(aa: &Path, schema: Option<&Path>) -> Result<(Self, usize), String> {
+    pub(super) fn stage_resources(
+        aa: &Path,
+        schema: Option<&Path>,
+    ) -> Result<(Self, usize), String> {
         let data = aa
             .ancestors()
             .nth(2)
@@ -158,7 +165,7 @@ impl AssetStore {
         Ok((assets, cab))
     }
 
-    fn read_stage_curves(
+    pub(super) fn read_stage_curves(
         &mut self,
         cab: usize,
         name: &str,
@@ -196,9 +203,14 @@ impl AssetStore {
         if !(0.0..=30.0).contains(&duration) || duration == 0.0 {
             return Err("Invalid original stage clear duration".into());
         }
-        let art = self.read_ngui_sprites(cab, "Outgame_1", CLEAR_SPRITES)?;
+        let mut sprites = self.read_ngui_atlas(cab, "Outgame_1", &CLEAR_SPRITES, None, |name| {
+            name == "result_icn_perfect_shadow"
+        })?;
+        let art =
+            CLEAR_SPRITES.map(|name| sprites.remove(name).expect("all required atlas sprites"));
         Ok(StageClear {
             art,
+            perfect_badge_art: sprites.remove("result_icn_perfect_shadow"),
             title,
             invert,
             covers,
@@ -245,7 +257,7 @@ impl AssetStore {
         })
     }
 
-    fn named_stage_object(
+    pub(super) fn named_stage_object(
         &mut self,
         cab: usize,
         class: i32,
@@ -271,46 +283,55 @@ impl AssetStore {
         material_name: &str,
         names: [&str; N],
     ) -> Result<[RgbaImage; N], String> {
+        let mut sprites = self.read_ngui_atlas(cab, material_name, &names, None, |_| false)?;
+        Ok(names.map(|name| sprites.remove(name).expect("all required atlas sprites")))
+    }
+
+    pub(super) fn read_ngui_atlas(
+        &mut self,
+        cab: usize,
+        material_name: &str,
+        required_names: &[&str],
+        max_dimension: Option<u32>,
+        optional: impl Fn(&str) -> bool,
+    ) -> Result<BTreeMap<String, RgbaImage>, String> {
         let material = self.named_stage_object(cab, 21, material_name)?;
         let byte_order = self.load(cab)?.header.byte_order();
         // Older NGUI scripts retain only their standard MonoBehaviour header in the TypeTree.
-        let candidates: Vec<Vec<u8>> = {
+        let candidates = {
             let file = self.load(cab)?;
             file.objects
                 .iter()
                 .filter(|info| info.type_id == 114 && (48..=1_048_576).contains(&info.byte_size))
-                .filter_map(|info| file.object_bytes(info).ok())
-                .filter(|raw| {
-                    names.iter().all(|name| {
-                        raw.windows(name.len())
-                            .any(|bytes| bytes == name.as_bytes())
-                    })
+                .filter_map(|info| {
+                    let bytes = file.object_bytes(info).ok()?;
+                    let mut reader = BinaryReader::new(bytes, byte_order);
+                    reader.skip_bytes(16).ok()?; // owner PPtr, enabled flag and alignment
+                    let script = (reader.read_i32().ok()?, reader.read_i64().ok()?);
+                    reader.read_string_limited(1024).ok()?;
+                    reader.align().ok()?;
+                    let (target_file, target_id) =
+                        (reader.read_i32().ok()?, reader.read_i64().ok()?);
+                    let count = reader.read_i32().ok()?;
+                    if target_file != 0
+                        || target_id != material.path_id
+                        || !(1..=4096).contains(&count)
+                        || count as usize > reader.remaining() / 52
+                        || !required_names.iter().all(|name| {
+                            bytes
+                                .windows(name.len())
+                                .any(|part| part == name.as_bytes())
+                        })
+                    {
+                        return None;
+                    }
+                    Some((script, count, reader.remaining_slice().to_vec()))
                 })
                 .take(32)
-                .map(<[u8]>::to_vec)
-                .collect()
+                .collect::<Vec<_>>()
         };
-        for bytes in candidates {
+        for ((file_id, path_id), count, bytes) in candidates {
             let mut reader = BinaryReader::new(&bytes, byte_order);
-            let parse = (|| {
-                reader.seek(16)?; // owner PPtr, enabled flag and its alignment
-                let script = (reader.read_i32()?, reader.read_i64()?);
-                reader.read_string_limited(1024)?;
-                reader.align()?;
-                let target = (reader.read_i32()?, reader.read_i64()?);
-                let count = reader.read_i32()?;
-                Ok::<_, unity_asset_binary::error::BinaryError>((script, target, count))
-            })();
-            let Ok(((file_id, path_id), (target_file, target_id), count)) = parse else {
-                continue;
-            };
-            if target_file != 0
-                || target_id != material.path_id
-                || !(1..=4096).contains(&count)
-                || count as usize > reader.remaining() / 52
-            {
-                continue;
-            }
             let script = required(self.resolve(cab, file_id, path_id)?, "NGUI atlas script")?;
             let data = self.read(script)?;
             if !matches!(
@@ -321,7 +342,7 @@ impl AssetStore {
             }
             let texture = self.material_main_texture(material)?;
             let atlas = self.decode_texture(texture)?;
-            let mut sprites = std::array::from_fn(|_| None);
+            let mut sprites = BTreeMap::new();
             for _ in 0..count {
                 let read = |result: Result<_, unity_asset_binary::error::BinaryError>| {
                     result.map_err(|error| error.to_string())
@@ -334,9 +355,9 @@ impl AssetStore {
                 for value in &mut fields {
                     *value = read(reader.read_i32())?;
                 }
-                let Some(index) = names.iter().position(|&target| target == name) else {
+                if !required_names.contains(&name.as_str()) && !optional(&name) {
                     continue;
-                };
+                }
                 let [x, y, width, height, _, _, _, _, left, right, top, bottom] = fields;
                 if [x, y, left, right, top, bottom]
                     .into_iter()
@@ -363,10 +384,20 @@ impl AssetStore {
                 .to_image();
                 let mut output = RgbaImage::new(w as u32, h as u32);
                 image::imageops::replace(&mut output, &source, i64::from(left), i64::from(top));
-                sprites[index] = Some(output);
+                if let Some(size) =
+                    max_dimension.filter(|&size| output.width().max(output.height()) > size)
+                {
+                    output = image::DynamicImage::ImageRgba8(output)
+                        .resize(size, size, imageops::FilterType::Lanczos3)
+                        .into_rgba8();
+                }
+                sprites.insert(name, output);
             }
-            if sprites.iter().all(Option::is_some) {
-                return Ok(sprites.map(|sprite| sprite.expect("all required atlas sprites")));
+            if required_names
+                .iter()
+                .all(|&name| sprites.contains_key(name))
+            {
+                return Ok(sprites);
             }
         }
         Err(format!("Missing original NGUI atlas for {material_name}"))
@@ -390,7 +421,7 @@ fn interlude_registry() -> Result<InMemoryTypeTreeRegistry, String> {
     let schema = include_str!("../schemas/unity-6000.3.28f1-interludes.tsv");
     let mut registry = InMemoryTypeTreeRegistry::default();
     let invalid = || "Invalid built-in interlude TypeTree".to_owned();
-    for class in [21, 28, 74, 115] {
+    for class in [1, 4, 21, 28, 48, 74, 111, 115, 198, 199, 212, 213, 224] {
         let prefix = format!("{class}\t");
         let mut stack: Vec<TypeTreeNode> = Vec::new();
         let attach_last = |stack: &mut Vec<TypeTreeNode>| {

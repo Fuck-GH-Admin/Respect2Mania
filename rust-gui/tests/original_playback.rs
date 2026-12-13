@@ -49,3 +49,82 @@ fn original_stage_clear_uses_its_own_animation_and_result_atlas() {
         assert_eq!(sprite.dimensions(), (362, 362));
     }
 }
+
+#[test]
+#[ignore = "requires the original DJMAX installation"]
+fn original_result_reads_native_ring_layout_badge_and_all_rank_animations() {
+    use respect2mania::original_demo::DemoScore;
+
+    let aa = PathBuf::from(env::var_os("R2M_DJMAX_AA").expect("R2M_DJMAX_AA"));
+    let interludes = AssetStore::load_stage_interludes(&aa, None).unwrap();
+    let result = interludes.result.unwrap();
+    assert!(interludes.clear.unwrap().perfect_badge_art.is_some());
+    let ring = result.ring.expect("native graph curves");
+    let score = DemoScore {
+        max: 44,
+        other: 5,
+        breaks: 2,
+        ..DemoScore::default()
+    };
+    let close = |actual: f64, expected: f64| {
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "{actual} versus {expected}"
+        )
+    };
+    close(ring.rank_start(score), 3.4225490196078434);
+    close(ring.pose(score, 0.4).disc, 0.6292243319457563);
+    close(ring.pose(score, 0.8).yellow, 0.0685801136363637);
+    close(ring.pose(score, 2.4).purple, 0.09803921568627451);
+    close(ring.pose(score, 2.4).rate, 0.8582355940846507);
+    close(ring.pose(score, 3.4).score, 0.9994915417147251);
+    assert_eq!(result.rank.offset, [0.0, 22.0]);
+    close(result.rank.size[0], 424.5750054717064);
+    assert_eq!(result.fps, 30);
+    let badge = result.badge.expect("native perfect badge");
+    assert_eq!(badge.widget.offset, [105.0, -140.0]);
+    assert_eq!(badge.widget.size, [160.0, 160.0]);
+    assert!(badge.pose(0.0).is_none());
+    assert!(badge.pose(1.0).is_some());
+    let shine = result.shine.expect("existing rank flare");
+    close(shine.duration(), 1.0);
+    let flare = shine.poses(0.3);
+    assert_eq!(flare.len(), 2);
+    let glow = flare.iter().find(|pose| pose.cross.is_none()).unwrap();
+    assert!((238..=241).contains(&glow.colour[3]));
+    let cross = flare.iter().find(|pose| pose.cross.is_some()).unwrap();
+    close(cross.cross.unwrap(), 0.05247407464738245);
+    assert!(flare.iter().all(|pose| pose.additive));
+    assert!(shine.poses(1.0).is_empty());
+    let stars = result.stars.expect("existing S rank stars");
+    close(stars.duration(), 3.0);
+    let frame = stars.poses(0.9);
+    assert_eq!(frame.len(), 3);
+    assert!(frame.iter().all(|pose| pose.additive));
+    assert!(stars.poses(3.0).is_empty());
+    assert_eq!(
+        result
+            .particles
+            .iter()
+            .map(|emitter| emitter.particle_count())
+            .collect::<Vec<_>>(),
+        [150, 30]
+    );
+    for emitter in &result.particles {
+        close(emitter.delay, 0.25);
+        assert_eq!(emitter.poses(0.20).count(), 0);
+        assert_eq!(emitter.poses(0.40).count(), emitter.particle_count());
+        assert_eq!(emitter.poses(0.76).count(), 0);
+    }
+    for grade in ["S", "A", "B", "C"] {
+        let rank = AssetStore::load_rank_frames(&aa, None, grade).unwrap();
+        assert_eq!(rank.frames.len(), 56, "{grade}");
+        assert!(rank.art.width() <= 2048 && rank.art.height() <= 2048);
+        for [x, y, w, h] in rank.frames {
+            assert!(
+                (y..y + h).any(|py| (x..x + w).any(|px| rank.art.get_pixel(px, py)[3] > 0)),
+                "{grade}"
+            );
+        }
+    }
+}

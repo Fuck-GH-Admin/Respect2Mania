@@ -709,6 +709,15 @@ pub use original_effects::{HudDisplay, PreviewEffects, SourceCoolbombs, SourceJu
 #[path = "original_fever.rs"]
 mod original_fever;
 pub use original_fever::SourceFever;
+#[path = "result_accents.rs"]
+mod result_accents;
+pub use result_accents::ResultAccent;
+#[path = "result_particles.rs"]
+mod result_particles;
+pub use result_particles::ResultEmitter;
+#[path = "result_interlude.rs"]
+mod result_interlude;
+pub use result_interlude::{RankFrames, ResultBadge, ResultPose, ResultRing, ResultScene, ResultWidget};
 #[path = "stage_interlude.rs"]
 mod stage_interlude;
 pub use stage_interlude::{ClearPose, CountdownArt, CountdownPose, ResumeCountdown, StageClear, StageInterludes};

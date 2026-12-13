@@ -2098,6 +2098,7 @@ name = "respect2mania-gui"
 version = "0.1.11"
 dependencies = [
  "eframe",
+ "image",
  "respect2mania",
  "respect2mania-audio",
  "respect2mania-unity-probe",
