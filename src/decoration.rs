@@ -299,10 +299,10 @@ impl MaskRasters {
     }
 }
 
-/// Compose source layers at their authored viewport positions using Unity sorting ranges.
-pub fn render_authored(
+/// Apply the masks from one authored scene before composing it with other scenes.
+pub fn authored_draws(
     view: Viewport, layers: impl IntoIterator<Item = (Layer, MaskMode)>, masks: &[StaticMask],
-) -> io::Result<RgbaImage> {
+) -> io::Result<Vec<Draw>> {
     let mut rasters = MaskRasters::default();
     let mut draws = Vec::new();
     for (layer, mode) in layers {
@@ -313,7 +313,7 @@ pub fn render_authored(
             draws.push(draw);
         }
     }
-    scene_render::render(view, &draws)
+    Ok(draws)
 }
 pub fn threshold_mask(image:&RgbaImage,cutoff:f64)->io::Result<RgbaImage>{
     if !cutoff.is_finite()||!(0.0..=1.0).contains(&cutoff)||image.width()==0||image.height()==0{

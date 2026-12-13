@@ -6,6 +6,7 @@ pub mod layout;
 pub mod note_design;
 pub mod osk;
 pub mod chart_clock;
+pub mod original_demo;
 pub mod unity_curves;
 pub mod legacy_animation;
 pub mod practice;

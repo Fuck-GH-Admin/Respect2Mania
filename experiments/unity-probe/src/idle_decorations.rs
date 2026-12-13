@@ -1,8 +1,9 @@
 //! Gear decoration extraction with authored automatic and beat-driven motion.
 use super::*;
 use super::legacy_clips::ClipRoute;
-use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,MotionBindings,Slot,Timing,MaskMode,StaticMask},
-    legacy_animation::{KeyPhase, Playback, Scene}, scene_render::{Blend,Bounds,Layer,Slice,Viewport}};
+use super::sprite_scene::{flag as optional_bool, integer as optional_integer, SpriteCache};
+use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,MotionBindings,Slot,MaskMode,StaticMask},
+    legacy_animation::{KeyPhase, Playback, Scene}, scene_render::{self,Blend,Bounds,Draw,Layer,Slice,Viewport}};
 use std::{collections::{BTreeMap,BTreeSet}, sync::atomic::{AtomicBool,Ordering}};
 
 #[derive(Default)]
@@ -44,6 +45,19 @@ impl GearKeys {
 
     pub fn pressed(&self) -> u16 {
         self.pressed
+    }
+
+    pub(super) fn from_demo(keys: [Option<(bool, f64)>; 16]) -> Self {
+        let mut state = Self::default();
+        for (index, key) in keys.into_iter().enumerate() {
+            if let Some((down, time)) = key {
+                state.changed[index] = Some(time);
+                if down {
+                    state.pressed |= 1 << index;
+                }
+            }
+        }
+        state
     }
 }
 
@@ -121,6 +135,14 @@ impl GearScene {
         &self, width: u32, height: u32, elapsed: f64, measure: Option<f64>, keys: &GearKeys,
         speed_tenths: u16,
     ) -> Result<RgbaImage, String> {
+        let view = Viewport { bounds: Self::VIEW, width, height };
+        let draws = self.draws(view, elapsed, measure, keys, speed_tenths)?;
+        scene_render::render(view, &draws).map_err(|error| error.to_string())
+    }
+
+    pub(super) fn draws(
+        &self, view: Viewport, elapsed: f64, measure: Option<f64>, keys: &GearKeys, speed_tenths: u16,
+    ) -> Result<Vec<Draw>, String> {
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
         }
@@ -152,8 +174,7 @@ impl GearScene {
                 }
                 Some((layer, mode))
             });
-        let view = Viewport { bounds: Self::VIEW, width, height };
-        decoration::render_authored(view, layers, &masks).map_err(|error| error.to_string())
+        decoration::authored_draws(view, layers, &masks).map_err(|error| error.to_string())
     }
 }
 
@@ -170,12 +191,6 @@ impl DecorationSource {
     }
 }
 
-fn optional_bool(obj:&UnityObject,key:&str,fallback:bool)->Result<bool,String>{
-    obj.get(key).map(boolean).transpose().map(|v|v.unwrap_or(fallback))
-}
-fn optional_integer(obj:&UnityObject,key:&str,fallback:i64)->Result<i64,String>{
-    obj.get(key).map(|v|v.as_i64().ok_or_else(||format!("Invalid integer {key}"))).transpose().map(|v|v.unwrap_or(fallback))
-}
 #[derive(Default)]
 struct Bindings{
     hidden:HashSet<ObjectId>, omitted:HashSet<ObjectId>,
@@ -189,18 +204,6 @@ struct Bindings{
 impl AssetStore{
     fn owner_or_object(&mut self,id:ObjectId)->Result<ObjectId,String>{
         if self.class_id(id)?==1{Ok(id)}else{self.owner(id)}
-    }
-    fn material_blend(&mut self,renderer:ObjectId,obj:&UnityObject)->Result<Blend,String>{
-        let Some(mats)=obj.get("m_Materials")else{return Ok(Blend::Over)};
-        let Some(ptr)=array(mats)?.first()else{return Ok(Blend::Over)};
-        let Some(material)=self.resolve_value(renderer.cab,ptr)?else{return Ok(Blend::Over)};
-        let data=self.read(material)?;
-        let Some(ptr)=data.get("m_Shader")else{return Ok(Blend::Over)};
-        let Some(shader)=self.resolve_value(material.cab,ptr)?else{return Ok(Blend::Over)};
-        let data=self.read(shader)?;
-        let name=data.get("m_ParsedForm").and_then(|v|v.as_object()).and_then(|v|v.get("m_Name")).and_then(UnityValue::as_str)
-            .or_else(||data.get("m_Name").and_then(UnityValue::as_str)).unwrap_or("");
-        Ok(if name.contains("Additive")||name=="Steam/SteamGearScreen"{Blend::Add}else{Blend::Over})
     }
 
     fn speed_sheet(&mut self, sprite: ObjectId, object: &UnityObject) -> Result<Option<ObjectId>, String> {
@@ -398,7 +401,7 @@ impl AssetStore{
         b.hidden.retain(|id| !b.forced_active.contains(id));
         Ok(b)
     }
-    fn read_static_mask(&mut self,id:ObjectId)->Result<Option<StaticMask>,String>{
+    pub(super) fn read_static_mask(&mut self,id:ObjectId)->Result<Option<StaticMask>,String>{
         let obj=self.read(id)?;
         if !optional_bool(&obj,"m_Enabled",true)?{return Ok(None);}
         let Some(sprite_id)=self.resolve_value(id.cab,property(&obj,"m_Sprite")?)?else{return Ok(None)};
@@ -472,7 +475,7 @@ impl AssetStore{
         let mut masks = Vec::new();
         let mut mask_nodes = Vec::new();
         let gates = nodes.iter().map(|node| b.keys.get(&node.id).copied()).collect();
-        let mut sprite_cache=HashMap::<(ObjectId,bool,bool),FrameArt>::new();
+        let mut sprite_cache = SpriteCache::new();
         for (index, node) in nodes.into_iter().enumerate() {
             if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return Err("Original Gear preview cancelled".into());
@@ -487,82 +490,32 @@ impl AssetStore{
                 }
             }
             if mode.is_none() && (node.path.len()<3 || !matches!(node.path[1].as_str(),"GearPanel"|"FgPanel")){continue;}
-            let mut animators=HashMap::new();
-            for &animator in &node.components{
-                if self.script_name(animator)?.as_deref()!=Some("SpriteAnimator"){continue;}
-                if b.triggered.contains(&animator){continue;}
-                let object=self.read(animator)?;
-                let beat=b.beat_rates.get(&animator).copied();
-                let automatic=optional_bool(&object,"m_playAutomatically",false)?;
-                let fps=object.get("m_fps").map(number).transpose()?.unwrap_or(0.0);
-                if beat.is_none()&&(!automatic||fps<=0.0){continue;}
-                let Some(target)=self.resolve_value(animator.cab,property(&object,"m_targetSprite")?)?else{continue};
-                let Some(frames)=object.get("m_sprites")else{continue};
-                let frames=array(frames)?;
-                if frames.is_empty(){continue;}
-                if frames.len()>MAX_FRAMES{return Err("Decoration SpriteAnimator frame budget exceeded".into());}
-                let pointers=frames.iter().map(|ptr|self.resolve_value(animator.cab,ptr)).collect::<Result<Vec<_>,_>>()?;
-                let looping = optional_bool(&object, "m_looping", false)?;
-                let timing = if let Some(rate) = beat {
-                    Timing::Beat { cycles_per_measure: rate, idle_fps: if automatic { fps } else { 0.0 }, looping }
-                } else {
-                    Timing::Automatic { fps, looping }
-                };
-                animators.insert(target,(pointers,timing));
-            }
+            let mut animators = self.sprite_animators(&node, &b.beat_rates, &b.triggered)?;
             let mut alpha=b.beat_alpha.get(&node.id).copied();
             for &renderer in &node.components{
                 if b.omitted.contains(&renderer)||self.class_id(renderer)?!=212{continue;}
                 let object=self.read(renderer)?;
-                if !optional_bool(&object,"m_Enabled",true)?||optional_integer(&object,"m_SortingLayerID",0)?!=0{continue;}
-                let Some((sprite,size,mut colour))=self.renderer_sprite(renderer)?else{continue};
-                if size.iter().any(|v|!v.is_finite()||*v<=0.0){continue;}
-                let matrix = authored[index].world;
-                let rect=Bounds{left:-sprite.pivot[0]*size[0],bottom:-sprite.pivot[1]*size[1],right:(1.0-sprite.pivot[0])*size[0],top:(1.0-sprite.pivot[1])*size[1]};
+                let Some(mut sprite) = self.source_sprite(renderer, &object, authored[index].world, None, &mut sprite_cache)? else { continue };
                 let source = if mode.is_some() {
                     if b.backdrops.contains(&renderer) {
-                        colour[3] = 255;
+                        sprite.base.colour[3] = 255;
                     } else if alpha.is_some() {
                         if let Some(&initial) = b.initial_opacity.get(&node.id) {
-                            colour[3] = initial;
+                            sprite.base.colour[3] = initial;
                         }
                     }
                     &mut art
                 } else {
-                    let Some(slot) = decoration::classify(&node.path, rect.transformed(matrix)) else { continue };
+                    let Some(slot) = decoration::classify(&node.path, sprite.base.bounds()) else { continue };
                     slots.entry(slot).or_default()
                 };
-                let mask_mode=match optional_integer(&object,"m_MaskInteraction",0)?{
-                    0=>MaskMode::None,1=>MaskMode::Inside,2=>MaskMode::Outside,
-                    _=>return Err(format!("Unknown SpriteMask interaction at {}",node.path.join("/"))),
-                };
-                let draw_mode=optional_integer(&object,"m_DrawMode",0)?;
-                let slice=(draw_mode==1).then_some(Slice{border:sprite.border,units:sprite.pixels_per_unit});
-                let order=i32::try_from(optional_integer(&object,"m_SortingOrder",0)?).map_err(|_|"Invalid decoration sorting order")?;
-                let blend=self.material_blend(renderer,&object)?;
-                let flip_x=boolean(property(&object,"m_FlipX")?)?;let flip_y=boolean(property(&object,"m_FlipY")?)?;
                 if let Some(&divisor) = b.speed_fields.get(&renderer) {
-                    speed_art.insert(source.layers.len(), self.speed_digits(renderer, &object, divisor, draw_mode, flip_x, flip_y)?);
+                    let [flip_x, flip_y] = sprite.flip;
+                    speed_art.insert(source.layers.len(), self.speed_digits(renderer, &object, divisor, sprite.draw_mode, flip_x, flip_y)?);
                 }
-                let base_frame=FrameArt{image:Arc::new(sprite.image),pivot:sprite.pivot,slice};
-                let mut frames=vec![];let mut timing=Timing::Static;
-                if let Some((pointers,kind))=animators.remove(&renderer){
-                    timing=kind;
-                    for id in pointers{
-                        let Some(id)=id else{frames.push(base_frame.clone());continue};
-                        let key=(id,flip_x,flip_y);
-                        let frame=if let Some(frame)=sprite_cache.get(&key){frame.clone()}else{
-                            let decoded=self.decode_sprite(id,flip_x,flip_y)?;
-                            let frame=FrameArt{image:Arc::new(decoded.image),pivot:decoded.pivot,slice:(draw_mode==1).then_some(Slice{border:decoded.border,units:decoded.pixels_per_unit})};
-                            sprite_cache.insert(key,frame.clone());frame
-                        };
-                        frames.push(frame);
-                    }
-                }
-                let layer=Layer{image:base_frame.image,matrix,rect,order,colour,blend,slice,clip_bottom:None};
-                source.layers.push(AnimatedLayer{base:layer,frames,timing,opacity:alpha.take()});
-                source.modes.push(mask_mode);
-                source.nodes.push((index, draw_mode != 0));
+                source.modes.push(sprite.mask);
+                source.nodes.push((index, sprite.draw_mode != 0));
+                source.layers.push(self.animate_sprite(sprite, animators.remove(&renderer), alpha.take(), &mut sprite_cache)?);
             }
         }
         Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art }, b.warnings.into_iter().collect()))

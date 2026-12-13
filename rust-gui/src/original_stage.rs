@@ -1,7 +1,10 @@
-//! Interactive source-space Gear preview. Each frame is sampled from its prefab.
+//! Interactive source-space preview of Gear and notes.
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
-use respect2mania::catalog::Catalog;
-use respect2mania_unity_probe::{prefab::GearKeys, AssetStore};
+use respect2mania::{catalog::Catalog, original_demo::button_tracks};
+use respect2mania_unity_probe::{
+    prefab::{GearKeys, GearScene, NoteColours, OriginalStage, StageFrame, TriggerColour},
+    AssetStore,
+};
 use std::{
     path::PathBuf,
     sync::{
@@ -18,7 +21,8 @@ const FRAME_SIZE: [usize; 2] = [768, 432];
 pub struct Request {
     pub aa: PathBuf,
     pub schema: String,
-    pub gear: String,
+    pub gear: Option<String>,
+    pub note: String,
     pub mode: usize,
 }
 
@@ -26,6 +30,7 @@ enum Update {
     Ready {
         animated: bool,
         release: Duration,
+        demo_duration: Option<f64>,
         frame: ColorImage,
         warnings: Vec<String>,
     },
@@ -33,16 +38,18 @@ enum Update {
     Failed(String),
 }
 
-pub struct OriginalGearPreview {
+pub struct OriginalStagePreview {
     pub request: Request,
     updates: mpsc::Receiver<Update>,
-    frames: mpsc::SyncSender<(f64, GearKeys, u16)>,
+    frames: mpsc::SyncSender<StageFrame>,
     cancelled: Arc<AtomicBool>,
     texture: Option<TextureHandle>,
     clock: Option<Instant>,
     next_frame: Instant,
     keys: GearKeys,
-    last_sample: (u16, bool, u16),
+    last_sample: (u16, bool, u16, NoteColours, bool),
+    demo_start: Option<Instant>,
+    demo_duration: Option<f64>,
     release: Duration,
     animate_until: Instant,
     waiting: bool,
@@ -51,18 +58,31 @@ pub struct OriginalGearPreview {
     error: Option<String>,
 }
 
-impl Drop for OriginalGearPreview {
+impl Drop for OriginalStagePreview {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 }
 
-impl OriginalGearPreview {
-    pub fn start(request: Request, catalog: &Catalog, ctx: &Context, speed: u16) -> Option<Self> {
-        let asset = catalog
-            .get("gear")?
+impl OriginalStagePreview {
+    pub fn start(
+        request: Request,
+        catalog: &Catalog,
+        ctx: &Context,
+        speed: u16,
+        colours: NoteColours,
+    ) -> Option<Self> {
+        let gear = request.gear.as_ref().and_then(|name| {
+            catalog
+                .get("gear")?
+                .iter()
+                .find(|asset| &asset.name == name)
+                .cloned()
+        });
+        let note = catalog
+            .get("note")?
             .iter()
-            .find(|asset| asset.name == request.gear)?
+            .find(|asset| asset.name == request.note)?
             .clone();
         let work = request.clone();
         let ctx = ctx.clone();
@@ -79,35 +99,53 @@ impl OriginalGearPreview {
                 sent
             };
             let run = || -> Result<(), String> {
-                let (scene, warnings) = {
+                let (stage, warnings) = {
                     let mut store = AssetStore::new();
                     if !work.schema.is_empty() {
                         store.load_tpk(work.schema.as_ref())?;
                     }
-                    let root = store.load_prefab(&work.aa, &asset)?;
-                    store.extract_gear_scene(root, work.mode, Some(&stop))?
+                    let (gear, warnings) = if let Some(gear) = &gear {
+                        let root = store.load_prefab(&work.aa, gear)?;
+                        let (gear, warnings) =
+                            store.extract_gear_scene(root, work.mode, Some(&stop))?;
+                        (Some(gear), warnings)
+                    } else {
+                        (None, Vec::new())
+                    };
+                    let root = store.load_prefab(&work.aa, &note)?;
+                    let notes = store.extract_original_note_scene(root, work.mode, Some(&stop))?;
+                    (OriginalStage::new(gear, Some(notes), work.mode)?, warnings)
                 };
-                let render = |seconds, keys, speed| {
+                let render = |frame| {
                     let [width, height] = FRAME_SIZE;
-                    let image =
-                        scene.frame(width as u32, height as u32, seconds, None, &keys, speed)?;
+                    let image = stage.frame(width as u32, height as u32, frame)?;
                     Ok::<_, String>(ColorImage::from_rgba_unmultiplied(
                         FRAME_SIZE,
                         image.as_raw(),
                     ))
                 };
                 let message = Update::Ready {
-                    animated: scene.animated(),
-                    release: Duration::try_from_secs_f64(scene.key_release_seconds())
-                        .unwrap_or_default(),
-                    frame: render(0.0, GearKeys::default(), speed)?,
+                    animated: stage.animated(),
+                    release: Duration::try_from_secs_f64(
+                        stage
+                            .gear
+                            .as_ref()
+                            .map_or(0.0, GearScene::key_release_seconds),
+                    )
+                    .unwrap_or_default(),
+                    demo_duration: stage.demo_duration(),
+                    frame: render(StageFrame {
+                        elapsed: 0.0,
+                        demo_time: None,
+                        keys: GearKeys::default(),
+                        speed_tenths: speed,
+                        colours,
+                    })?,
                     warnings,
                 };
                 if update(message) {
-                    while let Ok((seconds, keys, speed)) = receive.recv() {
-                        if stop.load(Ordering::Relaxed)
-                            || !update(Update::Frame(render(seconds, keys, speed)?))
-                        {
+                    while let Ok(frame) = receive.recv() {
+                        if stop.load(Ordering::Relaxed) || !update(Update::Frame(render(frame)?)) {
                             break;
                         }
                     }
@@ -129,7 +167,9 @@ impl OriginalGearPreview {
             clock: None,
             next_frame: Instant::now(),
             keys: GearKeys::default(),
-            last_sample: (0, false, speed),
+            last_sample: (0, false, speed, colours, false),
+            demo_start: None,
+            demo_duration: None,
             release: Duration::ZERO,
             animate_until: Instant::now(),
             waiting: false,
@@ -139,22 +179,24 @@ impl OriginalGearPreview {
         })
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, speed: u16) {
+    pub fn show(&mut self, ui: &mut egui::Ui, speed: u16, colours: &mut NoteColours) {
         let now = Instant::now();
         while let Ok(update) = self.updates.try_recv() {
             match update {
                 Update::Ready {
                     animated,
                     release,
+                    demo_duration,
                     frame,
                     warnings,
                 } => {
                     self.animated = animated;
                     self.release = release;
+                    self.demo_duration = demo_duration;
                     self.warnings = warnings;
                     self.clock = Some(now);
                     self.texture = Some(ui.ctx().load_texture(
-                        "Original DJMAX Gear",
+                        "Original DJMAX stage",
                         frame,
                         egui::TextureOptions::LINEAR,
                     ));
@@ -172,6 +214,7 @@ impl OriginalGearPreview {
             }
         }
 
+        self.controls(ui, now, colours);
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(16, 19, 28));
@@ -185,7 +228,7 @@ impl OriginalGearPreview {
         if let Some(text) = self
             .error
             .as_deref()
-            .or_else(|| self.texture.is_none().then_some("Loading original Gear…"))
+            .or_else(|| self.texture.is_none().then_some("Loading original stage…"))
         {
             painter.text(
                 rect.center(),
@@ -204,14 +247,9 @@ impl OriginalGearPreview {
         let Some(clock) = self.clock else { return };
         let keys =
             respect2mania::practice::key_labels(self.request.mode).expect("supported Gear mode");
-        let tracks: &[u8] = match self.request.mode {
-            4 => &[3, 4, 5, 6],
-            5 => &[3, 4, 5, 6, 7],
-            6 => &[3, 4, 5, 6, 7, 8],
-            8 => &[10, 3, 4, 5, 6, 7, 8, 11],
-            _ => unreachable!("unsupported Gear mode"),
-        };
-        let down = if ui.ctx().wants_keyboard_input() {
+        let tracks = button_tracks(self.request.mode).expect("supported mode");
+        let demo_time = self.demo_start.map(|start| (now - start).as_secs_f64());
+        let down = if demo_time.is_some() || ui.ctx().wants_keyboard_input() {
             0
         } else {
             ui.input(|input| {
@@ -234,14 +272,27 @@ impl OriginalGearPreview {
         if previous & !down != 0 {
             self.animate_until = now.checked_add(self.release).unwrap_or(now);
         }
-        let sample = (down, now < self.animate_until, speed);
-        let playing = self.animated || sample.0 != 0 || sample.1;
+        let sample = (
+            down,
+            now < self.animate_until,
+            speed,
+            *colours,
+            demo_time.is_some(),
+        );
+        let playing = self.animated || sample.0 != 0 || sample.1 || sample.4;
         if self.waiting || ui.input(|input| input.viewport().minimized == Some(true)) {
             return;
         }
         if sample != self.last_sample || (playing && now >= self.next_frame) {
-            if self.frames.try_send((elapsed, self.keys, speed)).is_err() {
-                self.error = Some("Original Gear preview worker exited".into());
+            let frame = StageFrame {
+                elapsed,
+                demo_time,
+                keys: self.keys,
+                speed_tenths: speed,
+                colours: *colours,
+            };
+            if self.frames.try_send(frame).is_err() {
+                self.error = Some("Original stage preview worker exited".into());
                 self.clock = None;
                 return;
             }
@@ -253,5 +304,64 @@ impl OriginalGearPreview {
             ui.ctx()
                 .request_repaint_after(self.next_frame.saturating_duration_since(now));
         }
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, now: Instant, colours: &mut NoteColours) {
+        if self
+            .demo_start
+            .zip(self.demo_duration)
+            .is_some_and(|(start, duration)| (now - start).as_secs_f64() >= duration + 0.5)
+        {
+            self.demo_start = None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            let playing = self.demo_start.is_some();
+            let label = if playing { "Stop demo" } else { "Play demo" };
+            if ui
+                .add_enabled(
+                    self.demo_duration.is_some() && self.error.is_none(),
+                    egui::Button::new(label),
+                )
+                .clicked()
+            {
+                self.demo_start = (!playing).then_some(now);
+            }
+            let note = respect2mania::layout::component_name("note", &self.request.note);
+            ui.small(note);
+            ui.label("Side notes");
+            ui.color_edit_button_srgb(&mut colours.side);
+            if self.request.mode == 8 {
+                use TriggerColour::*;
+                let label = match colours.trigger {
+                    Red => "Red",
+                    Green => "Green",
+                    Blue => "Blue",
+                    Yellow => "Yellow",
+                    Custom(_) => "Custom",
+                };
+                egui::ComboBox::from_label("L/R colour")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for (value, label) in [
+                            (Red, "Red"),
+                            (Green, "Green"),
+                            (Blue, "Blue"),
+                            (Yellow, "Yellow"),
+                        ] {
+                            ui.selectable_value(&mut colours.trigger, value, label);
+                        }
+                        if ui
+                            .selectable_label(matches!(colours.trigger, Custom(_)), "Custom")
+                            .clicked()
+                            && !matches!(colours.trigger, Custom(_))
+                        {
+                            colours.trigger = Custom([255, 65, 144]);
+                        }
+                    });
+                if let Custom(colour) = &mut colours.trigger {
+                    ui.color_edit_button_srgb(colour);
+                }
+            }
+        });
     }
 }

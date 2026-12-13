@@ -1,6 +1,6 @@
 //! Native GUI development workbench. Original note extraction uses the bounded asset adapter.
 mod export_preview;
-mod original_gear;
+mod original_stage;
 #[cfg(feature = "video")]
 mod media_preview;
 
@@ -117,7 +117,8 @@ struct Workbench {
     show_original_gear: bool,
     original_gear_mode: usize,
     original_gear_speed: f64,
-    original_gear: Option<original_gear::OriginalGearPreview>,
+    original_gear: Option<original_stage::OriginalStagePreview>,
+    original_note_colours: respect2mania_unity_probe::prefab::NoteColours,
     #[cfg(feature = "video")]
     media: Option<media_preview::MediaPreview>,
     speed: f64,
@@ -165,6 +166,7 @@ impl Workbench {
             preview_key: None, textures: Vec::new(), note_clock: Instant::now(), speed: practice::DEFAULT_SPEED,
             stage: None,
             show_original_gear: false, original_gear_mode: 4, original_gear_speed: 6.0, original_gear: None,
+            original_note_colours: Default::default(),
             #[cfg(feature = "video")]
             media: None,
             practice: None, sound_enabled:cfg!(feature="audio"), #[cfg(feature="audio")] audio:None,
@@ -737,7 +739,7 @@ impl Workbench {
         }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.show_original_gear, false, "OSK preview");
-            ui.selectable_value(&mut self.show_original_gear, true, "DJMAX Gear preview");
+            ui.selectable_value(&mut self.show_original_gear, true, "DJMAX preview");
         });
         if self.show_original_gear {
             self.stop_practice();
@@ -760,21 +762,22 @@ impl Workbench {
             ui.small(keys.join("  "));
         });
         let speed = (self.original_gear_speed * 10.0).round() as u16;
-        let request = self.aa.as_ref().zip(self.components.gear.as_ref()).map(|(aa, gear)| {
-            original_gear::Request {
+        let request = self.aa.as_ref().map(|aa| {
+            original_stage::Request {
                 aa: aa.clone(), schema: self.tpk.trim().to_owned(),
-                gear: gear.clone(), mode: self.original_gear_mode,
+                gear: self.components.gear.clone(), mode: self.original_gear_mode,
+                note: self.original.as_ref().map_or_else(|| "NoteTradition".into(), |note| note.name.clone()),
             }
         });
         if self.original_gear.as_ref().map(|preview| &preview.request) != request.as_ref() {
             self.original_gear = request.zip(self.catalog.as_ref()).and_then(|(request, catalog)| {
-                original_gear::OriginalGearPreview::start(request, catalog, ui.ctx(), speed)
+                original_stage::OriginalStagePreview::start(request, catalog, ui.ctx(), speed, self.original_note_colours)
             });
         }
         if let Some(original) = &mut self.original_gear {
-            original.show(ui, speed);
+            original.show(ui, speed, &mut self.original_note_colours);
         } else {
-            ui.label("Select a Gear from the library.");
+            ui.label("Load the DJMAX skin library.");
         }
     }
 

@@ -1,0 +1,609 @@
+//! DJMAX source note objects, sampled in their authored Unity coordinates.
+use super::{
+    idle_decorations::{GearKeys, GearScene},
+    sprite_scene::SpriteCache,
+    *,
+};
+use respect2mania::{
+    decoration::{self, AnimatedLayer, FrameArt, MaskMode, StaticMask},
+    legacy_animation::Scene,
+    original_demo::{button_tracks, DemoChart, NotePosition, SIDE_TRACKS, TRIGGER_TRACKS},
+    scene_render::{self, Bounds, Draw, Viewport},
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TriggerColour {
+    #[default]
+    Red,
+    Green,
+    Blue,
+    Yellow,
+    Custom([u8; 3]),
+}
+
+impl TriggerColour {
+    fn palette_index(self) -> usize {
+        match self {
+            Self::Red => 0,
+            Self::Green => 1,
+            Self::Blue => 2,
+            Self::Yellow => 3,
+            Self::Custom(_) => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoteColours {
+    pub side: [u8; 3],
+    pub trigger: TriggerColour,
+}
+
+impl Default for NoteColours {
+    fn default() -> Self {
+        Self {
+            side: [0, 255, 234],
+            trigger: TriggerColour::Red,
+        }
+    }
+}
+
+struct NoteLayer {
+    sprite: AnimatedLayer,
+    node: usize,
+    resizable: bool,
+    mask: MaskMode,
+    tail_minimum: Option<f64>,
+    variants: [Option<FrameArt>; 5],
+}
+
+struct MovingSpriteScene {
+    motion: Scene,
+    layers: Vec<NoteLayer>,
+    masks: Vec<(usize, StaticMask)>,
+}
+
+struct Sample {
+    elapsed: f64,
+    measure: Option<f64>,
+    y: f64,
+    tail_span: Option<f64>,
+    clip_bottom: Option<f64>,
+    trigger: Option<TriggerColour>,
+    tint: Option<[u8; 3]>,
+}
+
+impl MovingSpriteScene {
+    fn animated(&self) -> bool {
+        !self.motion.clips.is_empty()
+            || self
+                .layers
+                .iter()
+                .any(|layer| !layer.sprite.frames.is_empty())
+    }
+
+    fn draws(&self, view: Viewport, sample: Sample) -> Result<Vec<Draw>, String> {
+        let poses = self
+            .motion
+            .sample_authored(sample.elapsed, sample.measure, &[], |_| false)
+            .map_err(|error| error.to_string())?;
+        let shift = |mut matrix: Affine| {
+            matrix.0[5] += sample.y;
+            matrix
+        };
+        let masks: Vec<_> = self
+            .masks
+            .iter()
+            .filter_map(|(index, template)| {
+                let pose = poses[*index];
+                pose.active.then(|| {
+                    let mut mask = template.clone();
+                    mask.layer.matrix = shift(pose.world);
+                    mask
+                })
+            })
+            .collect();
+        let layers = self.layers.iter().filter_map(|source| {
+            let mut sprite = source.sprite.authored_layer(
+                sample.elapsed,
+                sample.measure,
+                poses[source.node],
+                source.resizable,
+            )?;
+            let width = sprite.rect.width();
+            let mut height = sprite.rect.height();
+            if let Some((min, span)) = source.tail_minimum.zip(sample.tail_span) {
+                height = min.max(span);
+            }
+            let pivot = if let Some(frame) = sample
+                .trigger
+                .and_then(|colour| source.variants[colour.palette_index()].as_ref())
+            {
+                sprite.image = frame.image.clone();
+                sprite.slice = frame.slice;
+                frame.pivot
+            } else {
+                [
+                    -sprite.rect.left / width,
+                    -sprite.rect.bottom / sprite.rect.height(),
+                ]
+            };
+            let [x, y] = pivot;
+            sprite.rect = Bounds {
+                left: -x * width,
+                right: (1.0 - x) * width,
+                bottom: -y * height,
+                top: (1.0 - y) * height,
+            };
+            sprite.matrix = shift(sprite.matrix);
+            sprite.clip_bottom = sample.clip_bottom;
+            if let Some(tint) = sample.tint {
+                for (channel, tint) in sprite.colour[..3].iter_mut().zip(tint) {
+                    *channel = ((u16::from(*channel) * u16::from(tint) + 127) / 255) as u8;
+                }
+            }
+            sprite.rect.valid().then_some((sprite, source.mask))
+        });
+        decoration::authored_draws(view, layers, &masks).map_err(|error| error.to_string())
+    }
+}
+
+struct TrackNote {
+    tap: MovingSpriteScene,
+    hold: Option<MovingSpriteScene>,
+}
+
+pub struct OriginalNoteScene {
+    tracks: [Option<TrackNote>; 16],
+    measure_line: Option<MovingSpriteScene>,
+    floor: f64,
+    mode: usize,
+}
+
+impl OriginalNoteScene {
+    fn animated(&self) -> bool {
+        self.tracks.iter().flatten().any(|note| {
+            note.tap.animated() || note.hold.as_ref().is_some_and(MovingSpriteScene::animated)
+        })
+    }
+
+    fn note_draws(
+        &self,
+        view: Viewport,
+        position: NotePosition,
+        elapsed: f64,
+        measure: Option<f64>,
+        colours: NoteColours,
+    ) -> Result<Vec<Draw>, String> {
+        let Some(note) = self.tracks[usize::from(position.track)].as_ref() else {
+            return Ok(Vec::new());
+        };
+        let scene = if position.hold {
+            note.hold.as_ref().unwrap_or(&note.tap)
+        } else {
+            &note.tap
+        };
+        let trigger = TRIGGER_TRACKS
+            .contains(&position.track)
+            .then_some(colours.trigger);
+        let tint = if SIDE_TRACKS.contains(&position.track) {
+            Some(colours.side)
+        } else if let Some(TriggerColour::Custom(colour)) = trigger {
+            Some(colour)
+        } else {
+            None
+        };
+        scene.draws(
+            view,
+            Sample {
+                elapsed,
+                measure,
+                y: position.y,
+                tail_span: position.tail_span,
+                clip_bottom: position.clipped.then_some(self.floor),
+                trigger,
+                tint,
+            },
+        )
+    }
+
+    fn preview_draws(
+        &self,
+        view: Viewport,
+        frame: &StageFrame,
+        chart: &DemoChart,
+    ) -> Result<Vec<Draw>, String> {
+        let mut draws = Vec::new();
+        if let Some(time) = frame.demo_time {
+            let measure = Some(chart.measure(time));
+            if let Some(line) = &self.measure_line {
+                for y in chart.measure_lines(time, frame.speed_tenths) {
+                    draws.extend(line.draws(
+                        view,
+                        Sample {
+                            elapsed: time,
+                            measure: None,
+                            y,
+                            tail_span: None,
+                            clip_bottom: None,
+                            trigger: None,
+                            tint: None,
+                        },
+                    )?);
+                }
+            }
+            for position in chart.notes(time, frame.speed_tenths, self.floor) {
+                draws.extend(self.note_draws(view, position, time, measure, frame.colours)?);
+            }
+        } else {
+            let heights = [335.0, 145.0, 210.0, 95.0, 380.0, 290.0, 220.0, 55.0];
+            let tracks = button_tracks(self.mode).expect("supported mode");
+            for (index, (&track, y)) in tracks.iter().zip(heights).enumerate() {
+                let position = NotePosition {
+                    track,
+                    y,
+                    hold: index == 1,
+                    tail_span: None,
+                    clipped: false,
+                };
+                draws.extend(self.note_draws(
+                    view,
+                    position,
+                    frame.elapsed,
+                    None,
+                    frame.colours,
+                )?);
+            }
+        }
+        Ok(draws)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct StageFrame {
+    pub elapsed: f64,
+    pub demo_time: Option<f64>,
+    pub keys: GearKeys,
+    pub speed_tenths: u16,
+    pub colours: NoteColours,
+}
+
+pub struct OriginalStage {
+    pub gear: Option<GearScene>,
+    pub notes: Option<OriginalNoteScene>,
+    chart: DemoChart,
+}
+
+impl OriginalStage {
+    pub fn new(
+        gear: Option<GearScene>,
+        notes: Option<OriginalNoteScene>,
+        mode: usize,
+    ) -> Result<Self, String> {
+        let chart = DemoChart::new(mode).ok_or("Unsupported original key mode")?;
+        Ok(Self { gear, notes, chart })
+    }
+
+    pub fn animated(&self) -> bool {
+        self.gear.as_ref().is_some_and(GearScene::animated)
+            || self.notes.as_ref().is_some_and(OriginalNoteScene::animated)
+    }
+
+    pub fn demo_duration(&self) -> Option<f64> {
+        self.notes.as_ref().map(|_| self.chart.duration())
+    }
+
+    pub fn frame(&self, width: u32, height: u32, state: StageFrame) -> Result<RgbaImage, String> {
+        if !state.elapsed.is_finite()
+            || state
+                .demo_time
+                .is_some_and(|time| !time.is_finite() || time < 0.0)
+        {
+            return Err("Invalid original stage time".into());
+        }
+        let view = Viewport {
+            bounds: GearScene::VIEW,
+            width,
+            height,
+        };
+        let mut draws = Vec::new();
+        if let Some(gear) = &self.gear {
+            let (time, measure, keys) = match state.demo_time {
+                Some(time) => (
+                    time,
+                    Some(self.chart.measure(time)),
+                    GearKeys::from_demo(self.chart.keys(time)),
+                ),
+                None => (state.elapsed, None, state.keys),
+            };
+            draws.extend(gear.draws(view, time, measure, &keys, state.speed_tenths)?);
+        }
+        if let Some(notes) = &self.notes {
+            draws.extend(notes.preview_draws(view, &state, &self.chart)?);
+        }
+        scene_render::render(view, &draws).map_err(|error| error.to_string())
+    }
+}
+
+#[derive(Default)]
+struct NoteSprites {
+    sprites: SpriteCache,
+    names: HashMap<usize, HashMap<String, ObjectId>>,
+}
+
+impl AssetStore {
+    pub fn extract_original_note_scene(
+        &mut self,
+        root: ObjectId,
+        mode: usize,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<OriginalNoteScene, String> {
+        let buttons = button_tracks(mode).ok_or("Original notes support 4B, 5B, 6B and 8B")?;
+        let nodes = self.walk_gameobjects(root)?;
+        let mut pool = None;
+        let mut source = None;
+        for (index, node) in nodes.iter().enumerate() {
+            check_cancelled(cancelled)?;
+            for &id in &node.components {
+                match self.script_name(id)?.as_deref() {
+                    Some("SteamNotePoolV2") if index == 0 => {
+                        pool = Some(id);
+                    }
+                    Some("SteamNoteSource") if source.is_none() => {
+                        source = Some(id);
+                    }
+                    _ => {}
+                }
+            }
+            if pool.is_some() && source.is_some() {
+                break;
+            }
+        }
+        let pool = pool.ok_or("Missing SteamNotePoolV2")?;
+        let pool_data = self.read(pool)?;
+        let floor = number(field(property(&pool_data, "m_noteRange")?, "m_end")?)?;
+        let source = source.ok_or("Missing SteamNoteSource")?;
+        let source_data = self.read(source)?;
+        let field_name = match mode {
+            4 => "m_key4NoteSources",
+            5 => "m_key5NoteSource",
+            _ => "m_key6NoteSource",
+        };
+        let mut rows = HashMap::new();
+        for row in array(property(&source_data, field_name)?)?
+            .iter()
+            .chain(array(property(&source_data, "m_lrSource")?)?)
+        {
+            rows.insert(get_int(row, "TrackIndex")?, row);
+        }
+
+        let mut cache = NoteSprites::default();
+        let mut tracks = std::array::from_fn(|_| None);
+        for &track in buttons.iter().chain(&SIDE_TRACKS) {
+            check_cancelled(cancelled)?;
+            let tap = rows
+                .get(&i64::from(track))
+                .and_then(|row| field(row, "TrackSingleNoteSource").ok())
+                .map(|reference| self.resolve_value(source.cab, reference))
+                .transpose()?
+                .flatten();
+            let Some(tap) = tap else {
+                if SIDE_TRACKS.contains(&track) {
+                    continue;
+                }
+                return Err(format!(
+                    "Missing short-note prefab for {mode}B track {track}"
+                ));
+            };
+            let trigger = TRIGGER_TRACKS.contains(&track);
+            let data = self.read(tap)?;
+            let beat = self.note_beat_animators(tap, &data, &["m_spriteAnimator"])?;
+            let tap_owner = self.owner(tap)?;
+            let tap = self.moving_sprite_scene(tap_owner, &beat, None, trigger, &mut cache)?;
+            let hold = self.resolve_value(
+                source.cab,
+                field(rows[&i64::from(track)], "TrackLongNoteSource")?,
+            )?;
+            let hold = if let Some(id) = hold {
+                let data = self.read(id)?;
+                let beat = self.note_beat_animators(
+                    id,
+                    &data,
+                    &["m_headSpriteAnimator", "m_tailSpriteAnimator"],
+                )?;
+                let tail = self.resolve_value(id.cab, property(&data, "m_tail")?)?;
+                let min = number(property(&data, "m_tailMinSize")?)?;
+                let owner = self.owner(id)?;
+                Some(self.moving_sprite_scene(
+                    owner,
+                    &beat,
+                    tail.map(|tail| (tail, min)),
+                    trigger,
+                    &mut cache,
+                )?)
+            } else {
+                None
+            };
+            tracks[usize::from(track)] = Some(TrackNote { tap, hold });
+        }
+
+        let mut measure_line = None;
+        if let Some(reference) = pool_data.get("m_measureLines") {
+            if let Some(container) = self.resolve_value(pool.cab, reference)? {
+                let data = self.read(container)?;
+                if let Some(reference) = array(property(&data, "m_measureLines")?)?.first() {
+                    if let Some(line) = self.resolve_value(container.cab, reference)? {
+                        let owner = self.owner(line)?;
+                        measure_line = Some(self.moving_sprite_scene(
+                            owner,
+                            &HashMap::new(),
+                            None,
+                            false,
+                            &mut cache,
+                        )?);
+                    }
+                }
+            }
+        }
+        Ok(OriginalNoteScene {
+            tracks,
+            measure_line,
+            floor,
+            mode,
+        })
+    }
+
+    fn note_beat_animators(
+        &mut self,
+        controller: ObjectId,
+        data: &UnityObject,
+        fields: &[&str],
+    ) -> Result<HashMap<ObjectId, f64>, String> {
+        let mut rates = HashMap::new();
+        for field in fields {
+            if let Some(value) = data.get(field) {
+                if let Some(id) = self.resolve_value(controller.cab, value)? {
+                    rates.insert(id, 2.0);
+                }
+            }
+        }
+        Ok(rates)
+    }
+
+    fn moving_sprite_scene(
+        &mut self,
+        root: ObjectId,
+        rates: &HashMap<ObjectId, f64>,
+        tail: Option<(ObjectId, f64)>,
+        trigger: bool,
+        cache: &mut NoteSprites,
+    ) -> Result<MovingSpriteScene, String> {
+        let nodes = self.walk_gameobjects(root)?;
+        let mut motion = self.decoration_motion(
+            &nodes,
+            &mut HashSet::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            true,
+        )?;
+        // DJMAX assigns root Y from the chart. Keep every local descendant offset.
+        motion.nodes[0].position[1] = 0.0;
+        let visible = motion.potentially_visible();
+        let authored = motion
+            .sample(&[], 0.0, 1.0)
+            .map_err(|error| error.to_string())?;
+        let mut masks = Vec::new();
+        let mut layers = Vec::new();
+        let excluded = HashSet::new();
+        for (index, node) in nodes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| visible[*index])
+        {
+            let mut animations = self.sprite_animators(node, rates, &excluded)?;
+            for &id in &node.components {
+                match self.class_id(id)? {
+                    331 => {
+                        if let Some(mask) = self.read_static_mask(id)? {
+                            masks.push((index, mask));
+                        }
+                    }
+                    212 => {
+                        let object = self.read(id)?;
+                        let min = tail.filter(|&(tail, _)| tail == id).map(|(_, min)| min);
+                        let Some(sprite) = self.source_sprite(
+                            id,
+                            &object,
+                            authored[index].world,
+                            min,
+                            &mut cache.sprites,
+                        )?
+                        else {
+                            continue;
+                        };
+                        let variants = if trigger {
+                            self.trigger_variants(
+                                sprite.id,
+                                sprite.flip,
+                                sprite.base.slice.is_some(),
+                                cache,
+                            )?
+                        } else {
+                            std::array::from_fn(|_| None)
+                        };
+                        let (mask, resizable) = (sprite.mask, sprite.draw_mode != 0);
+                        let sprite = self.animate_sprite(
+                            sprite,
+                            animations.remove(&id),
+                            None,
+                            &mut cache.sprites,
+                        )?;
+                        layers.push(NoteLayer {
+                            sprite,
+                            node: index,
+                            resizable,
+                            mask,
+                            tail_minimum: min,
+                            variants,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(MovingSpriteScene {
+            motion,
+            layers,
+            masks,
+        })
+    }
+
+    fn trigger_variants(
+        &mut self,
+        id: ObjectId,
+        flip: [bool; 2],
+        sliced: bool,
+        cache: &mut NoteSprites,
+    ) -> Result<[Option<FrameArt>; 5], String> {
+        let data = self.read(id)?;
+        let name = property(&data, "m_Name")?
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mut variants = std::array::from_fn(|_| None);
+        if !name.starts_with("note_l1_") && !name.starts_with("note_r1_") {
+            return Ok(variants);
+        }
+        let Some((prefix, _)) = name.rsplit_once('_') else {
+            return Ok(variants);
+        };
+        if let std::collections::hash_map::Entry::Vacant(entry) = cache.names.entry(id.cab) {
+            let mut names = HashMap::new();
+            for sprite in self.objects_of_class(id.cab, 213)? {
+                let object = self.read(sprite)?;
+                if let Some(name) = object.get("m_Name").and_then(UnityValue::as_str) {
+                    names.insert(name.to_ascii_lowercase(), sprite);
+                }
+            }
+            entry.insert(names);
+        }
+        for (index, suffix) in ["r", "g", "b", "y", "w"].into_iter().enumerate() {
+            if let Some(&sprite) = cache.names[&id.cab].get(&format!("{prefix}_{suffix}")) {
+                variants[index] = Some(
+                    self.source_sprite_frame(sprite, flip, sliced, &mut cache.sprites)?
+                        .0,
+                );
+            }
+        }
+        Ok(variants)
+    }
+}
+
+fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), String> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        Err("Original note preview cancelled".into())
+    } else {
+        Ok(())
+    }
+}

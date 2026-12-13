@@ -672,3 +672,8 @@ pub(crate) use idle_decorations::DecorationSource;
 pub use idle_decorations::{GearKeys, GearScene};
 #[path = "legacy_clips.rs"]
 mod legacy_clips;
+#[path = "sprite_scene.rs"]
+mod sprite_scene;
+#[path = "original_note_scene.rs"]
+mod original_note_scene;
+pub use original_note_scene::{NoteColours, OriginalNoteScene, OriginalStage, StageFrame, TriggerColour};

@@ -14,6 +14,27 @@ fn clock_and_hold_count(){
     assert!(ChartClock::new(&[(1.0,120.0)],192).is_err());
     assert!(ChartClock::new(&[(0.0,120.0),(0.0,180.0)],192).is_err());
 }
+
+#[test]
+fn original_demo_hold_positions_follow_chart_ticks() {
+    use respect2mania::original_demo::{button_tracks, DemoChart, POOL_Y};
+    let chart = DemoChart::new(8).unwrap();
+    assert_eq!(button_tracks(8).unwrap(), &[10, 3, 4, 5, 6, 7, 8, 11]);
+    assert_eq!(chart.keys(1.15)[10], Some((true, 1.15)));
+    close(chart.measure(4.0), 2.0);
+    close(chart.measure(6.0), 3.5);
+
+    let held = chart.notes(2.0, 60, -330.0).find(|note| note.track == 3 && note.hold).unwrap();
+    close(held.y, POOL_Y);
+    close(held.tail_span.unwrap(), (2.88 - 2.0) * 96.0 * 17.5);
+
+    let dropped = chart.notes(5.63, 60, -330.0)
+        .find(|note| note.track == 3 && note.clipped).unwrap();
+    assert!(dropped.y < POOL_Y);
+    assert_eq!(chart.keys(5.80)[3], Some((true, 5.75)));
+    assert_eq!(chart.keys(5.95)[3], Some((false, 5.94)));
+    close(chart.measure_lines(4.0, 60).next().unwrap(), POOL_Y);
+}
 #[test]
 fn curves_and_tween(){
     let keys=[Keyframe::unweighted(0.0,0.0,1.0,1.0),Keyframe::unweighted(1.0,1.0,1.0,1.0)];
