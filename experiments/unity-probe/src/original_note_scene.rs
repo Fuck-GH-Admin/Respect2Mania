@@ -267,7 +267,7 @@ impl OriginalNoteScene {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct StageFrame {
     pub elapsed: f64,
     pub demo_time: Option<f64>,
@@ -430,14 +430,18 @@ impl OriginalStage {
             fever
         });
         if let Some(gear) = &self.gear {
+            let demo_keys;
             let (time, measure, keys, health_changes) = match state.demo_time {
-                Some(time) => (
-                    time,
-                    Some(chart.measure(time)),
-                    GearKeys::from_demo(chart.keys(time)),
-                    chart.health_changes(),
-                ),
-                None => (state.elapsed, None, state.keys, &[][..]),
+                Some(time) => {
+                    demo_keys = GearKeys::from_demo(chart.keys(time));
+                    (
+                        time,
+                        Some(chart.measure(time)),
+                        &demo_keys,
+                        chart.health_changes(),
+                    )
+                }
+                None => (state.elapsed, None, &state.keys, &[][..]),
             };
             draws.extend(
                 gear.draws(
@@ -445,7 +449,7 @@ impl OriginalStage {
                     GearFrame {
                         elapsed: time,
                         measure,
-                        keys: &keys,
+                        keys,
                         speed_tenths: state.speed_tenths,
                         health_changes,
                         fever,
@@ -462,6 +466,7 @@ impl OriginalStage {
                         key_light: state.effects.key_light,
                         fog_time: overlays.fog_time,
                         demo_presses: state.demo_time.map(|time| chart.key_press_times(time)),
+                        demo_intervals: state.demo_time.map(|_| chart.key_intervals()),
                     },
                 )?,
             );

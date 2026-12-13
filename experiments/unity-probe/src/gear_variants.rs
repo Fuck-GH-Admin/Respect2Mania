@@ -11,6 +11,7 @@ pub struct GearVariant {
 pub(super) struct VariantArt {
     pub objects: HashMap<ObjectId, bool>,
     pub sprites: HashMap<ObjectId, ObjectId>,
+    pub muse_seed: Option<u32>,
 }
 
 impl AssetStore {
@@ -62,6 +63,12 @@ impl AssetStore {
                     _ => unreachable!(),
                 }
             }
+        }
+        if nodes
+            .first()
+            .is_some_and(|node| node.path[0] == "GearMusedash")
+        {
+            art.muse_seed = portraits.choose(1 << 31).map(|value| value as u32);
         }
         Ok(art)
     }

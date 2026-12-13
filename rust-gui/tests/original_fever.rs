@@ -30,7 +30,7 @@ fn installed_fever_renders_original_gauge_and_effects() {
             effects: Default::default(),
             fever: state,
         };
-        let frame = stage.frame(960, 540, base).unwrap();
+        let frame = stage.frame(960, 540, base.clone()).unwrap();
         assert!(frame.pixels().any(|pixel| pixel[3] > 0));
         if level < 6 {
             assert!(!distinct.contains(&frame));
@@ -45,7 +45,7 @@ fn installed_fever_renders_original_gauge_and_effects() {
                         fever: HudDisplay::Off,
                         ..base.effects
                     },
-                    ..base
+                    ..base.clone()
                 },
             )
             .unwrap();
@@ -68,7 +68,7 @@ fn installed_fever_renders_original_gauge_and_effects() {
                                     fever_position: position,
                                     ..base.effects
                                 },
-                                ..base
+                                ..base.clone()
                             },
                         )
                         .unwrap();

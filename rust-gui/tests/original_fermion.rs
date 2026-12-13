@@ -48,10 +48,10 @@ fn fermion_reuses_its_spark_pool_for_live_and_demo_keys() {
                 .unwrap()
         };
         let mut keys = GearKeys::default();
-        let idle = frame(0.23, keys, None);
+        let idle = frame(0.23, keys.clone(), None);
         keys.set(1 << 3, 0.06);
         keys.set(0, 0.10);
-        let first = frame(0.12, keys, None);
+        let first = frame(0.12, keys.clone(), None);
         keys.set(1 << 4, 0.18);
         keys.set(0, 0.22);
         let second = frame(0.23, keys, None);

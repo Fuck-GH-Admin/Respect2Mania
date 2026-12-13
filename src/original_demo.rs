@@ -358,6 +358,13 @@ impl FeverState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyInterval {
+    pub track: u8,
+    pub down: f64,
+    pub up: Option<f64>,
+}
+
 pub struct DemoChart {
     cues: Vec<Cue>,
     hits: Vec<DemoHit>,
@@ -365,6 +372,7 @@ pub struct DemoChart {
     scores: Vec<(f64, DemoScore)>,
     timing: Vec<TimingInput>,
     key_presses: Vec<f64>,
+    key_intervals: Vec<KeyInterval>,
     side_warnings: [Vec<f64>; 2],
     duration: f64,
     clock: ChartClock,
@@ -404,11 +412,18 @@ impl DemoChart {
             }
         }
         timing.sort_by(|a, b| a.when.total_cmp(&b.when));
-        let mut key_presses: Vec<_> = cues
+        let mut key_intervals: Vec<_> = cues
             .iter()
-            .filter_map(|cue| cue.key_interval().map(|(down, _)| down))
+            .filter_map(|cue| {
+                cue.key_interval().map(|(down, up)| KeyInterval {
+                    track: cue.track,
+                    down,
+                    up: Some(up),
+                })
+            })
             .collect();
-        key_presses.sort_by(f64::total_cmp);
+        key_intervals.sort_by(|a, b| a.down.total_cmp(&b.down));
+        let key_presses = key_intervals.iter().map(|interval| interval.down).collect();
         hits.sort_by(|a, b| a.when.total_cmp(&b.when));
         scores.sort_by(|a, b| a.0.total_cmp(&b.0));
         let total = scores.len() as u64;
@@ -446,6 +461,7 @@ impl DemoChart {
             scores,
             timing,
             key_presses,
+            key_intervals,
             side_warnings,
             duration,
             clock,
@@ -615,6 +631,10 @@ impl DemoChart {
 
     pub fn key_press_times(&self, time: f64) -> &[f64] {
         &self.key_presses[..self.key_presses.partition_point(|&when| when <= time)]
+    }
+
+    pub fn key_intervals(&self) -> &[KeyInterval] {
+        &self.key_intervals
     }
 
     pub fn side_warnings(&self, time: f64) -> [Option<f64>; 2] {

@@ -78,6 +78,7 @@ enum Update {
         button_centers: [Option<f64>; 16],
         has_side_warnings: bool,
         has_fog: bool,
+        record_key_intervals: bool,
         #[cfg(feature = "video")]
         background_start: f64,
         has_fever: bool,
@@ -267,6 +268,7 @@ impl OriginalStagePreview {
                 };
                 let render = |frame: StageFrame, pauses: &[f64], overlays: StageOverlays<'_>| {
                     let [width, height] = FRAME_SIZE;
+                    let watch_fever = frame.demo_time.is_some() && frame.fever.level == 0;
                     let (image, fever) = stage.frame_with_overlays(
                         width as u32,
                         height as u32,
@@ -274,9 +276,9 @@ impl OriginalStagePreview {
                         pauses,
                         overlays,
                     )?;
-                    let demo_fever_at = fever.transition_at.filter(|_| {
-                        frame.demo_time.is_some() && frame.fever.level == 0 && fever.level != 0
-                    });
+                    let demo_fever_at = fever
+                        .transition_at
+                        .filter(|_| watch_fever && fever.level != 0);
                     Ok::<_, String>((
                         ColorImage::from_rgba_unmultiplied(FRAME_SIZE, image.as_raw()),
                         demo_fever_at,
@@ -295,6 +297,10 @@ impl OriginalStagePreview {
                     button_centers: stage.button_centers(),
                     has_side_warnings: stage.has_side_warnings(),
                     has_fog: stage.gear.as_ref().is_some_and(GearScene::has_fog),
+                    record_key_intervals: stage
+                        .gear
+                        .as_ref()
+                        .is_some_and(GearScene::uses_key_intervals),
                     #[cfg(feature = "video")]
                     background_start: stage.background_start(),
                     has_fever,
@@ -444,6 +450,7 @@ impl OriginalStagePreview {
                     button_centers,
                     has_side_warnings,
                     has_fog,
+                    record_key_intervals,
                     #[cfg(feature = "video")]
                     background_start,
                     has_fever,
@@ -459,6 +466,9 @@ impl OriginalStagePreview {
                     self.button_centers = button_centers;
                     self.has_side_warnings = has_side_warnings;
                     self.has_fog = has_fog;
+                    if record_key_intervals {
+                        self.keys.record_intervals();
+                    }
                     #[cfg(feature = "video")]
                     {
                         self.background_start = background_start;
@@ -697,7 +707,7 @@ impl OriginalStagePreview {
                 elapsed,
                 demo_time,
                 demo_profile: options.profile,
-                keys: self.keys,
+                keys: self.keys.clone(),
                 speed_tenths: speed,
                 colours: *colours,
                 effects: *effects,

@@ -42,7 +42,7 @@ fn installed_note_scene_can_render_original_key_modes() {
                     effects: Default::default(),
                     fever: Default::default(),
                 };
-                let preview = stage.frame(768, 432, defaults)?;
+                let preview = stage.frame(768, 432, defaults.clone())?;
                 if preview.pixels().all(|pixel| pixel[3] == 0) {
                     return Err(format!("fully transparent {mode}B idle sample"));
                 }
@@ -51,7 +51,7 @@ fn installed_note_scene_can_render_original_key_modes() {
                     432,
                     StageFrame {
                         demo_time: Some(4.8),
-                        ..defaults
+                        ..defaults.clone()
                     },
                 )?;
                 if preview.pixels().all(|pixel| pixel[3] == 0) {
@@ -90,7 +90,7 @@ fn installed_note_scene_can_render_original_key_modes() {
                                     trigger,
                                     ..defaults.colours
                                 },
-                                ..defaults
+                                ..defaults.clone()
                             },
                         )?;
                         frame

@@ -108,7 +108,7 @@ fn float_property(name: &str, has_colour_driver: bool) -> Option<Property> {
 }
 
 impl AssetStore {
-    fn key_clips(
+    pub(super) fn key_clips(
         &mut self,
         player: ObjectId,
         state: &UnityObject,

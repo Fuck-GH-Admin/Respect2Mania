@@ -94,7 +94,7 @@ fn source_effects_render_for_installed_skins() {
                             540,
                             StageFrame {
                                 elapsed: time,
-                                ..state
+                                ..state.clone()
                             },
                         )?;
                         visible |= image.pixels().any(|pixel| pixel[3] != 0);
@@ -121,7 +121,7 @@ fn source_effects_render_for_installed_skins() {
                             StageFrame {
                                 elapsed: 0.13,
                                 effects: options,
-                                ..state
+                                ..state.clone()
                             },
                         )?;
                         image
@@ -134,7 +134,7 @@ fn source_effects_render_for_installed_skins() {
                                 540,
                                 StageFrame {
                                     demo_time: Some(seconds),
-                                    ..state
+                                    ..state.clone()
                                 },
                             )?;
                             image
@@ -157,7 +157,7 @@ fn source_effects_render_for_installed_skins() {
                             StageFrame {
                                 elapsed: 0.13,
                                 effects: disabled,
-                                ..state
+                                ..state.clone()
                             },
                         )?;
                         assert!(image.pixels().all(|pixel| pixel[3] == 0));

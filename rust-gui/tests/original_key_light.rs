@@ -43,14 +43,14 @@ fn key_light_presets_preserve_key_caps_and_idle_gear() {
             };
             let idle = frame(GearKeys::default(), KeyLight::Off);
             assert!(idle == frame(GearKeys::default(), KeyLight::Full));
-            let off = frame(down, KeyLight::Off);
+            let off = frame(down.clone(), KeyLight::Off);
             assert!(off != idle, "{name} {mode}B pressed key caps");
             if mode == 8 {
                 for track in [10, 11] {
                     let mut trigger = GearKeys::default();
                     trigger.set(1 << track, 0.0);
                     assert!(
-                        frame(trigger, KeyLight::Half) != frame(trigger, KeyLight::Off),
+                        frame(trigger.clone(), KeyLight::Half) != frame(trigger, KeyLight::Off),
                         "{name} 8B trigger {track} beam"
                     );
                 }
@@ -61,7 +61,7 @@ fn key_light_presets_preserve_key_caps_and_idle_gear() {
                 ("quarter", KeyLight::Quarter),
                 ("off", KeyLight::Off),
             ] {
-                let image = frame(down, preset);
+                let image = frame(down.clone(), preset);
                 if preset != KeyLight::Off {
                     assert!(image != off, "{name} {mode}B {preset:?} beam");
                 }

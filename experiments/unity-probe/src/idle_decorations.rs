@@ -2,13 +2,14 @@
 use super::*;
 use super::gear_fog::FogEmitter;
 use super::legacy_clips::ClipRoute;
+use super::muse_dash::{MuseDash, MusePose};
 use super::original_effects::{FermionSparks, MAX_FERMION_ANIMATIONS};
 use super::original_fever::{FEVER_LEVEL_OFFSET, FEVER_START_EVENT, FEVER_STOP_EVENT, GEAR_EVENT_COUNT, gear_event_ages};
 use super::original_health::{HealthBinding, HealthGauge};
 use super::original_score::ScoreText;
 use super::sprite_scene::{flag as optional_bool, integer as optional_integer, SpriteCache};
 use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,MotionBindings,Slot,MaskMode,StaticMask},
-    legacy_animation::{AuthoredEvents, KeyPhase, Playback, Scene}, original_demo::{DemoScore, FeverState}, scene_render::{self,Blend,Bounds,Draw,Layer,Slice,Viewport}};
+    legacy_animation::{AuthoredEvents, KeyPhase, Playback, Scene}, original_demo::{DemoScore, FeverState, KeyInterval}, scene_render::{self,Blend,Bounds,Draw,Layer,Slice,Viewport}};
 use std::{collections::{BTreeMap,BTreeSet}, sync::atomic::{AtomicBool,Ordering}};
 
 #[derive(Default)]
@@ -33,7 +34,7 @@ struct KeyGate {
     beam: bool,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct GearKeys {
     pressed: u16,
     changed: [Option<f64>; 16],
@@ -41,12 +42,42 @@ pub struct GearKeys {
     timing: Option<respect2mania::original_demo::TimingInput>,
     press_times: [f64; MAX_FERMION_ANIMATIONS],
     press_count: usize,
+    recording: Option<Arc<KeyRecording>>,
+}
+
+#[derive(Clone, Default)]
+struct KeyRecording {
+    intervals: Vec<KeyInterval>,
+    active: [Option<usize>; 16],
 }
 
 impl GearKeys {
+    pub fn record_intervals(&mut self) {
+        self.recording.get_or_insert_with(Default::default);
+    }
+
+    fn intervals(&self) -> &[KeyInterval] {
+        self.recording.as_ref().map_or(&[], |recording| recording.intervals.as_slice())
+    }
+
     pub fn set(&mut self, pressed: u16, time: f64) {
+        let changed = self.pressed ^ pressed;
+        if let Some(recording) = self.recording.as_mut().filter(|_| changed != 0) {
+            let recording = Arc::make_mut(recording);
+            for (track, active) in recording.active.iter_mut().enumerate() {
+                let bit = 1 << track;
+                if changed & bit != 0 {
+                    if pressed & bit != 0 {
+                        *active = Some(recording.intervals.len());
+                        recording.intervals.push(KeyInterval { track: track as u8, down: time, up: None });
+                    } else if let Some(index) = active.take() {
+                        recording.intervals[index].up = Some(time);
+                    }
+                }
+            }
+        }
         for index in 0..self.changed.len() {
-            if (self.pressed ^ pressed) & (1 << index) != 0 {
+            if changed & (1 << index) != 0 {
                 self.changed[index] = Some(time);
                 if pressed & (1 << index) != 0 {
                     let slot = if self.press_count < self.press_times.len() {
@@ -166,6 +197,7 @@ pub struct GearScene {
     fog: Option<(FogEmitter, usize)>,
     fog_icon: Option<usize>,
     fermion: Option<FermionSparks>,
+    muse_dash: Option<MuseDash>,
 }
 
 const WARNING_EVENT_OFFSET: usize = GEAR_EVENT_COUNT;
@@ -257,6 +289,7 @@ pub(super) struct GearFrame<'a> {
     pub key_light: KeyLight,
     pub fog_time: Option<f64>,
     pub demo_presses: Option<&'a [f64]>,
+    pub demo_intervals: Option<&'a [KeyInterval]>,
 }
 
 #[derive(Clone, Copy)]
@@ -276,9 +309,12 @@ impl GearScene {
     pub const VIEW: Bounds = Bounds { left: -960.0, right: 960.0, bottom: -540.0, top: 540.0 };
 
     pub fn animated(&self) -> bool {
-        self.motion.clips.iter().any(|clip| !matches!(clip.playback, Playback::Settled | Playback::Key { .. } | Playback::Triggered { .. }))
+        self.muse_dash.is_some()
+            || self.motion.clips.iter().any(|clip| !matches!(clip.playback, Playback::Settled | Playback::Key { .. } | Playback::Triggered { .. }))
             || self.art.layers.iter().any(|layer| layer.opacity.is_some() || !layer.frames.is_empty() && !matches!(layer.timing, decoration::Timing::Triggered { .. }))
     }
+
+    pub fn uses_key_intervals(&self) -> bool { self.muse_dash.is_some() }
 
     pub fn key_release_seconds(&self) -> f64 {
         self.channels.iter().map(|channel| channel.release).fold(0.0, f64::max)
@@ -313,7 +349,7 @@ impl GearScene {
         let draws = self.draws(view, GearFrame {
             elapsed, measure: None, keys: &keys, speed_tenths: 60,
             health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()),
-            transparency: 0, side_warnings: warnings, side_display: display, key_light: KeyLight::Full, fog_time: None, demo_presses: None,
+            transparency: 0, side_warnings: warnings, side_display: display, key_light: KeyLight::Full, fog_time: None, demo_presses: None, demo_intervals: None,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
@@ -325,23 +361,29 @@ impl GearScene {
         let view = Viewport { bounds: Self::VIEW, width, height };
         let draws = self.draws(view, GearFrame {
             elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()), transparency: 0,
-            side_warnings: [None; 2], side_display: SideSettings::default(), key_light: KeyLight::Full, fog_time: None, demo_presses: None,
+            side_warnings: [None; 2], side_display: SideSettings::default(), key_light: KeyLight::Full, fog_time: None, demo_presses: None, demo_intervals: None,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
 
     pub(super) fn draws(&self, view: Viewport, frame: GearFrame<'_>) -> Result<Vec<Draw>, String> {
         let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score, transparency,
-            side_warnings, side_display, key_light, fog_time, demo_presses } = frame;
+            side_warnings, side_display, key_light, fog_time, demo_presses, demo_intervals } = frame;
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
         }
         let elapsed = elapsed.max(0.0);
+        let muse_pose: Option<(&MuseDash, MusePose)> = self.muse_dash.as_ref().map(|muse| {
+            (muse, muse.pose(elapsed, demo_intervals.unwrap_or_else(|| keys.intervals())))
+        });
         let events: Vec<_> = self.channels.iter().map(|channel| channel.phase(keys, elapsed)).collect();
         let sides: [Option<f64>; 2] = std::array::from_fn(|side| {
             side_warnings[side].filter(|age| (0.0..self.warning_durations[side]).contains(age))
         });
         let hidden = |index: usize| {
+            if muse_pose.as_ref().is_some_and(|(muse, pose)| muse.hides(index, pose)) {
+                return true;
+            }
             if let Some(node) = self.warning_nodes[index] {
                 if sides[node.side].is_none() || !node.visible(side_display.alarm) {
                     return true;
@@ -399,7 +441,12 @@ impl GearScene {
                     pose.style.playing_alpha = alpha;
                 }
                 let event = self.warning_nodes[index].map_or(FEVER_START_EVENT, |node| WARNING_EVENT_OFFSET + node.side);
-                let mut layer = layer.authored_layer(elapsed, measure, pose, resize, ages[event])?;
+                let trigger = if let Some((muse, frame)) = muse_pose.as_ref().filter(|(muse, _)| muse.has_pose(index)) {
+                    muse.frame_age(frame, measure)
+                } else {
+                    ages[event]
+                };
+                let mut layer = layer.authored_layer(elapsed, measure, pose, resize, trigger)?;
                 if self.gates[index].is_some_and(|gate| gate.beam) {
                     layer.rect.top *= key_light.scale();
                     layer.rect.bottom *= key_light.scale();
@@ -444,6 +491,16 @@ impl DecorationSource {
         decoration::bake_slot_with_motion(slot, &source.layers, &source.modes, &self.masks, still, &bindings)
             .map_err(|error| format!("{} decoration: {error}", slot.name()))
     }
+}
+
+fn decoration_slot(path: &[String], bounds: Bounds) -> Option<Slot> {
+    if let [gear, panel, group, ..] = path {
+        if gear == "GearMusedash" && panel == "GearPanel" && group == "BeatMapAni" {
+            // The tiles scroll behind the same footer mask, starting at offstage positions.
+            return Some(Slot::Bottom);
+        }
+    }
+    decoration::classify(path, bounds)
 }
 
 #[derive(Default)]
@@ -776,6 +833,33 @@ impl AssetStore{
                 b.hidden.insert(owner);
             }
         }
+        let muse_bindings = if let Some(seed) = art_variants.muse_seed {
+            match self.read_muse_dash(&nodes, mode.unwrap_or(4)) {
+                Ok(muse) => {
+                    b.clip_routes.remove(&muse.player);
+                    b.keys.remove(&muse.player_owner);
+                    for character in &muse.characters {
+                        for (index, &(owner, animator)) in character.iter().enumerate() {
+                            if mode.is_some() || index == 0 {
+                                b.forced_active.insert(owner);
+                                if mode.is_some() {
+                                    b.event_sprites.insert(animator);
+                                }
+                            } else {
+                                b.hidden.insert(owner);
+                            }
+                        }
+                    }
+                    mode.map(|_| (muse, seed))
+                }
+                Err(error) => {
+                    b.warnings.insert(format!("Original Muse Dash character: {error}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let warning_nodes: Vec<_> = nodes.iter().map(|node| {
             mode.and_then(|_| WarningNode::from_path(&node.path))
         }).collect();
@@ -812,6 +896,7 @@ impl AssetStore{
             }
         }
         let visible = motion.potentially_visible();
+        let muse_dash = muse_bindings.map(|(bindings, seed)| bindings.bind(&nodes, &visible, seed));
         let authored = motion.sample(&[], 0.0, 1.0).map_err(|error| error.to_string())?;
         let mut slots = BTreeMap::<Slot, SlotSource>::new();
         let mut art = SlotSource::default();
@@ -860,7 +945,7 @@ impl AssetStore{
                     }
                     &mut art
                 } else {
-                    let Some(slot) = decoration::classify(&node.path, sprite.base.bounds()) else { continue };
+                    let Some(slot) = decoration_slot(&node.path, sprite.base.bounds()) else { continue };
                     slots.entry(slot).or_default()
                 };
                 if let Some(&divisor) = b.speed_fields.get(&renderer) {
@@ -883,6 +968,6 @@ impl AssetStore{
             let parent = nodes.iter().position(|node| node.id == emitter.parent)?;
             Some((emitter, parent))
         });
-        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text, warning_nodes, warning_durations, fog, fog_icon, fermion }, b.warnings.into_iter().collect()))
+        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text, warning_nodes, warning_durations, fog, fog_icon, fermion, muse_dash }, b.warnings.into_iter().collect()))
     }
 }
