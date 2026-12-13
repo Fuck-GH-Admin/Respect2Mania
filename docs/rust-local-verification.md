@@ -253,3 +253,9 @@ Rust 从预制体读取各键制共用的 60 FPS 按键动画。长按循环会�
 Linux 工作台验证了 Bus 基础 Gear、Alice 左饰、关闭右饰和 Arcaea 底饰，也复测了恢复绑定。工作台生成的 4K 样包共 448 个文件，全部通过 CRC 校验。回归测试另验证了 Muse Dash 作为底饰时可响应 Bus 的按键，基础轨道和键光在选定区域逐像素一致。本机全库 Gear 回归及无媒体、仅视频和完整媒体构建通过。截图和样包位于 `test-results/rust-decoration-mix/`。
 
 混搭样包导入隔离的 osu!stable b20261118.1，通过 Auto 完成 4K 下落对照谱并取得 100% 准确率，实机显示圆形长键、判定、击键光效和对应饰件。关闭 Auto 后，连续漏键使右侧的传统血条缩短。客户端运行于 Linux 的独立 Wine 前缀。验证输出位于 `test-results/rust-client-compat/stable/`。
+
+### Linux 客户端与 AppImage 候选
+
+用 Arcaea／Tradition／PixelArt 的上滚样包实测了八条普通轨道和十条普通轨道。osu!stable b20261118.1 使用传统血条样包，Auto 完成 8K 上滚。osu!lazer 2026.804.2.0 使用原位血条样包，Auto 完成 10K 上滚并得到 1,000,000 分。实机画面显示了顶部饰件、长键、轨道光效和判定。样包及客户端证据位于 `test-results/rust-client-compat/`。
+
+Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本机编译的候选需要 glibc 2.43，换成 Ubuntu 24.04 编译后使用 glibc 2.39。断网容器通过了命令行启动、原生窗口、自定义皮肤、对照谱和真实 Bus／Summer 4K 导出。后者的 1019 项文件名、字节长度和 CRC 与本机开发版一致。相同的四个共享库也通过了本机原版 BGA 和失败视频的解码与前后跳转测试。包体清单、实际运行日志和候选包位于 `test-results/rust-distribution/`。

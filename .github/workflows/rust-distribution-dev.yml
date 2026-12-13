@@ -1,0 +1,90 @@
+name: Rust distribution candidates
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'src/**'
+      - 'rust-gui/**'
+      - 'rust-audio/**'
+      - 'rust-video/**'
+      - 'experiments/unity-probe/**'
+      - 'packaging/rust/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/rust-distribution-dev.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config nasm ffmpeg xz-utils squashfs-tools \
+            libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libgl1-mesa-dev libegl-dev libgl1-mesa-dri xvfb xauth
+          rustup toolchain install 1.99.0 --profile minimal
+      - name: Build the pinned media libraries
+        run: |
+          bash packaging/rust/prepare-miniaudio.sh
+          bash packaging/rust/ffmpeg-minimal-linux.sh
+      - name: Prepare AppImage tools
+        run: |
+          mkdir -p build/appimage-tools
+          cd build/appimage-tools
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
+            -o appimagetool
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+            -o runtime
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE \
+            -o runtime-license.txt
+          chmod 755 appimagetool
+      - name: Build the full workbench and AppImage
+        env:
+          RUSTUP_TOOLCHAIN: '1.99.0'
+          MINIAUDIO_DIR: ${{ github.workspace }}/build/miniaudio-source
+          FFMPEG_DIR: ${{ github.workspace }}/build/ffmpeg-probe/install
+          FFMPEG_SOURCE_DIR: ${{ github.workspace }}/build/ffmpeg-probe/source
+          APPIMAGE_TOOLS_DIR: ${{ github.workspace }}/build/appimage-tools
+          CARGO_TARGET_DIR: ${{ github.workspace }}/build/distribution-target
+        run: |
+          cargo build --release --locked --features video --manifest-path rust-gui/Cargo.toml
+          bash packaging/rust/linux-appimage.sh "$CARGO_TARGET_DIR/release/respect2mania-gui" \
+            build/distribution/Respect2Mania-linux-x86_64.AppImage
+          mkdir -p build/distribution/ffmpeg-source
+          git -C "$FFMPEG_SOURCE_DIR" archive --prefix=ffmpeg-8.1.4/ --format=tar.gz HEAD \
+            > build/distribution/ffmpeg-source/ffmpeg-8.1.4.tar.gz
+          sed 's/--prefix=.*/--prefix=install/' build/ffmpeg-probe/audit/configure-options.txt \
+            > build/distribution/ffmpeg-source/configure-options.txt
+          cp build/ffmpeg-probe/audit/{source,configure-summary,shared-library-size}.txt \
+            build/distribution/ffmpeg-source/
+      - name: Exercise the packaged application
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          package=build/distribution/Respect2Mania-linux-x86_64.AppImage
+          mkdir -p build/distribution/smoke
+          "$package" --appimage-extract-and-run --version
+          timeout 60s xvfb-run -a "$package" --appimage-extract-and-run \
+            --smoke build/distribution/smoke/workbench.txt
+          python experiments/unity-probe/make_fixture.py build/distribution-fixtures
+          mkdir -p build/distribution/smoke/original
+          timeout 60s xvfb-run -a "$package" --appimage-extract-and-run \
+            --smoke-original build/distribution/smoke/original/workbench.txt \
+            build/distribution-fixtures/note-prefab.bundle
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: respect2mania-rust-linux-candidate
+          path: build/distribution/
