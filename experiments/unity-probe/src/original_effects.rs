@@ -1,12 +1,13 @@
 //! Authored DJMAX hit sprites and judgement tween trees.
 use super::{
     legacy_clips::read_keys,
-    sprite_scene::{SpriteCache, flag, integer},
+    preview_random::PreviewRandom,
+    sprite_scene::{flag, integer, SpriteCache},
     *,
 };
 use respect2mania::{
     decoration::{self, FrameArt, MaskMode, StaticMask},
-    original_demo::{DemoHit, SIDE_TRACKS, button_tracks},
+    original_demo::{button_tracks, DemoHit, SIDE_TRACKS},
     osk::Skin,
     scene_render::{self, Blend, Bounds, Draw, Layer, Viewport},
     skin_effects::{JUDGEMENT_FRAME_MS, JUDGEMENT_VISIBLE_MS},
@@ -62,10 +63,12 @@ pub(super) struct HitAnimation {
 
 impl HitAnimation {
     pub(super) fn layer(&self, time: f64) -> Option<Layer> {
-        if time < 0.0 {
-            return None;
-        }
-        let (frame, units) = self.frames.get((time * self.fps) as usize)?.as_ref()?;
+        (time >= 0.0).then_some(())?;
+        self.frame((time * self.fps) as usize)
+    }
+
+    fn frame(&self, index: usize) -> Option<Layer> {
+        let (frame, units) = self.frames.get(index)?.as_ref()?;
         Some(Layer {
             image: frame.image.clone(),
             matrix: self.world,
@@ -76,6 +79,51 @@ impl HitAnimation {
             slice: None,
             clip_bottom: None,
         })
+    }
+}
+
+pub(super) const MAX_FERMION_ANIMATIONS: usize = 32;
+
+pub(super) struct FermionSparks {
+    pool: Vec<(HitAnimation, StageTransform)>,
+    seed: u32,
+}
+
+impl FermionSparks {
+    pub fn duration(&self) -> f64 {
+        self.pool
+            .iter()
+            .map(|(clip, _)| clip.frames.len() as f64 / clip.fps)
+            .fold(0.0, f64::max)
+    }
+
+    pub fn draws<'a>(
+        &'a self,
+        time: f64,
+        skipped: usize,
+        presses: &'a [f64],
+    ) -> impl Iterator<Item = Draw> + 'a {
+        let first = presses.len().saturating_sub(self.pool.len());
+        presses
+            .iter()
+            .enumerate()
+            .skip(first)
+            .filter_map(move |(index, &when)| {
+                let index = index + skipped;
+                let (effect, pose) = &self.pool[(index + 1) % self.pool.len()];
+                let age = time - when;
+                if age < 0.0 {
+                    return None;
+                }
+                let frame = ((age * effect.fps) as usize).min(effect.frames.len().checked_sub(1)?);
+                let mut layer = effect.frame(frame)?;
+                let mut random = PreviewRandom::new(self.seed.wrapping_add(index as u32));
+                let x = -320.0 + 640.0 * random.sample();
+                let y = -430.0 + 150.0 * random.sample();
+                let [sx, sy] = pose.scale;
+                layer.matrix = pose.parent.compose(Affine([sx, 0.0, 0.0, sy, x, y]));
+                Some(Draw { layer, mask: None })
+            })
     }
 }
 
@@ -360,6 +408,49 @@ pub(super) fn read_visual_tween(
 }
 
 impl AssetStore {
+    pub(super) fn read_fermion_sparks(
+        &mut self,
+        controller: ObjectId,
+        data: &UnityObject,
+        nodes: &[GameNode],
+        seed: u32,
+        preview: bool,
+    ) -> Result<(Option<FermionSparks>, Vec<ObjectId>), String> {
+        let mut hidden = Vec::new();
+        let mut animations = Vec::new();
+        if flag(data, "m_Enabled", true)? {
+            for pointer in array(property(data, "m_spriteAnims")?)? {
+                let Some(id) = self.resolve_value(controller.cab, pointer)? else {
+                    continue;
+                };
+                let raw = self.read(id)?;
+                let renderer = required(
+                    self.resolve_value(id.cab, property(&raw, "m_targetSprite")?)?,
+                    "Fermion spark renderer",
+                )?;
+                let owner = self.owner(renderer)?;
+                hidden.push(owner);
+                animations.push((id, owner));
+            }
+        }
+        if !preview || animations.is_empty() {
+            return Ok((None, hidden));
+        }
+        if animations.len() > MAX_FERMION_ANIMATIONS {
+            return Err("Fermion spark pool exceeds the preview budget".into());
+        }
+        let poses = self.stage_transforms(nodes)?;
+        let mut cache = SpriteCache::new();
+        let mut pool = Vec::new();
+        for (id, owner) in animations {
+            let pose = *poses
+                .get(&owner)
+                .ok_or("Fermion spark transform outside prefab")?;
+            pool.push((self.source_hit_animation(id, &poses, &mut cache)?, pose));
+        }
+        Ok((Some(FermionSparks { pool, seed }), hidden))
+    }
+
     pub(super) fn stage_transforms(
         &mut self,
         nodes: &[GameNode],

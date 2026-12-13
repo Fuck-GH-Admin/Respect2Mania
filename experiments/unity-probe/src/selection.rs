@@ -1,5 +1,5 @@
 //! Shared, explicit skin export component selection for CLI and native GUI.
-use crate::{prefab::DecorationSource, AssetStore};
+use crate::{prefab::{DecorationSource, GearVariant}, AssetStore};
 use respect2mania::{
     catalog::Catalog, decoration::{Decorations, Slot}, gear::Gear, osk::Skin,
     skin_effects, stage_layout::{self, StageForeground},
@@ -17,6 +17,7 @@ pub const DECORATION_SLOTS:[Slot;3]=[Slot::Left,Slot::Right,Slot::Bottom];
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Components{
     pub gear:Option<String>,
+    pub gear_variant: GearVariant,
     pub djmax_8k_lr:bool,
     pub stage_lights:bool,
     pub decorations:bool,
@@ -29,7 +30,7 @@ pub struct Components{
     pub hit_explosions:bool,
 }
 impl Default for Components{
-    fn default()->Self{Self{gear:None,djmax_8k_lr:false,stage_lights:true,decorations:true,animate_sides:false,decoration_choices:std::array::from_fn(|_|DecorationChoice::Follow),native_health:true,judgement:None,coolbomb:None,combo:None,hit_explosions:true}}
+    fn default()->Self{Self{gear:None,gear_variant:GearVariant::default(),djmax_8k_lr:false,stage_lights:true,decorations:true,animate_sides:false,decoration_choices:std::array::from_fn(|_|DecorationChoice::Follow),native_health:true,judgement:None,coolbomb:None,combo:None,hit_explosions:true}}
 }
 struct StageSources {
     gear: Option<Gear>,
@@ -115,7 +116,7 @@ impl Components{
                 if !sources.contains_key(name) {
                     let asset = gear_asset(name).ok_or_else(|| format!("Selected decoration Gear {name} not found"))?;
                     let root = store.load_prefab(aa, asset)?;
-                    let (source, issues) = store.decoration_source(root)?;
+                    let (source, issues) = store.decoration_source(root, self.gear_variant)?;
                     warnings.extend(issues.into_iter().map(|warning| format!("{name}: {warning}")));
                     sources.insert(name.to_owned(), Arc::new(source));
                 }

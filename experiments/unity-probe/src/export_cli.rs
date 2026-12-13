@@ -135,6 +135,7 @@ pub fn export(args: &[OsString]) -> Result<PathBuf, String> {
     .map_err(|e| e.to_string())?;
     let selection = crate::selection::Components {
         gear: gear.clone(),
+        gear_variant: Default::default(),
         djmax_8k_lr: lr,
         stage_lights: !no_lights,
         decorations,

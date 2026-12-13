@@ -738,3 +738,9 @@ pub use original_timing::{SourceTimingHud, TimingPreset, TimingSettings, TimingS
 #[path = "thumbnails.rs"]
 mod thumbnails;
 pub use thumbnails::{NoteShape, Thumbnail};
+
+#[path = "gear_variants.rs"]
+mod gear_variants;
+pub use gear_variants::GearVariant;
+#[path = "preview_random.rs"]
+mod preview_random;

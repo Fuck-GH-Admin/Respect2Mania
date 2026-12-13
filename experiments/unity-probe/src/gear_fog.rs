@@ -1,6 +1,7 @@
 //! Stage fog attached to the Gear controller's FADER particle emitter.
 use super::{
     legacy_clips::read_keys,
+    preview_random::PreviewRandom,
     result_particles::{gradient_keys, gradient_sample, min_max},
     *,
 };
@@ -167,7 +168,7 @@ struct Births {
     limit: usize,
     lifetime: [f64; 2],
     index: u64,
-    random: FogRandom,
+    random: PreviewRandom,
     active: Vec<Particle>,
 }
 
@@ -175,14 +176,14 @@ impl Births {
     fn advance(&mut self, time: f64) {
         let until = (time * self.rate + 1e-9) as u64;
         if until < self.index {
-            self.random = FogRandom::new(self.seed);
+            self.random = PreviewRandom::new(self.seed);
             self.index = 0;
             self.active.clear();
         }
         // A suspended window can resume after a long gap. Only live particles matter then.
         if until - self.index > (120.0 * self.rate) as u64 {
             self.index = until - (self.lifetime[1] * self.rate).ceil() as u64;
-            self.random = FogRandom::new(self.seed ^ self.index as u32);
+            self.random = PreviewRandom::new(self.seed ^ self.index as u32);
             self.active.clear();
         }
         for tick in self.index.saturating_add(1)..=until {
@@ -206,68 +207,6 @@ impl Births {
             });
         }
         self.index = until;
-    }
-}
-
-// MT19937 with the integer seeding and 53-bit float sampling used by the Python preview.
-struct FogRandom {
-    state: [u32; 624],
-    index: usize,
-}
-
-impl FogRandom {
-    fn new(seed: u32) -> Self {
-        let mut state = [0_u32; 624];
-        state[0] = 19_650_218;
-        for i in 1..624 {
-            let previous = state[i - 1];
-            state[i] = 1_812_433_253_u32
-                .wrapping_mul(previous ^ (previous >> 30))
-                .wrapping_add(i as u32);
-        }
-        let mut i = 1;
-        for (count, multiplier) in [(624, 1_664_525_u32), (623, 1_566_083_941)] {
-            for _ in 0..count {
-                let previous = state[i - 1];
-                let mixed = state[i] ^ multiplier.wrapping_mul(previous ^ (previous >> 30));
-                state[i] = if count == 624 {
-                    mixed.wrapping_add(seed)
-                } else {
-                    mixed.wrapping_sub(i as u32)
-                };
-                i += 1;
-                if i == 624 {
-                    state[0] = state[623];
-                    i = 1;
-                }
-            }
-        }
-        state[0] = 0x8000_0000;
-        Self { state, index: 624 }
-    }
-
-    fn word(&mut self) -> u32 {
-        if self.index == 624 {
-            for i in 0..624 {
-                let bits =
-                    (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % 624] & 0x7fff_ffff);
-                let odd = if bits & 1 != 0 { 0x9908_b0df } else { 0 };
-                self.state[i] = self.state[(i + 397) % 624] ^ (bits >> 1) ^ odd;
-            }
-            self.index = 0;
-        }
-        let mut bits = self.state[self.index];
-        self.index += 1;
-        bits ^= bits >> 11;
-        bits ^= (bits << 7) & 0x9d2c_5680;
-        bits ^= (bits << 15) & 0xefc6_0000;
-        bits ^ (bits >> 18)
-    }
-
-    fn sample(&mut self) -> f64 {
-        let high = u64::from(self.word() >> 5);
-        let low = u64::from(self.word() >> 6);
-        ((high << 26) | low) as f64 / (1_u64 << 53) as f64
     }
 }
 
@@ -375,7 +314,7 @@ impl AssetStore {
                 limit: limit as usize,
                 lifetime,
                 index: 0,
-                random: FogRandom::new(seed),
+                random: PreviewRandom::new(seed),
                 active: Vec::with_capacity(limit as usize),
             }),
         }))

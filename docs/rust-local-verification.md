@@ -227,3 +227,11 @@ Bus 4B 的五张 960×540 采样覆盖关闭、图标初始帧和三个粒子时
 Rust 工作台使用 Material 3 的表面与主色角色，沿用项目的紫色系。五步引导直接使用当帧的控件位置，包含定位 DJMAX、选择组件、切换预览、勾选键数和保存 OSK。导出区域固定在右侧底部。引导可用鼠标操作，也支持 Tab、Shift+Tab、回车和 Esc。完成或跳过后在当前用户配置目录记录状态。Linux 使用 XDG 配置目录，Windows 使用用户的 AppData。顶部 `Getting started` 可以重开，`Manual` 打开带配图的 Rust 手册。 [Material 3 颜色角色](https://developer.android.com/develop/ui/compose/designsystems/material3#color-usage)
 
 Linux 以新配置实测首次出现、键盘上一步、跳过、重启后保持关闭、手动重开，并核对 900×540 窗口下的五处高亮。另从引导中操作 Steam 自动定位、选择本机 Summer、切换两个预览、勾选 2K 并写出 OSK。样包含 1285 个条目，CRC 检查通过，`skin.ini` 含 2K、4K、5K、6K 和 8K。60 项核心测试、GUI smoke、无媒体及仅视频构建均通过。截图、样包和日志位于 `test-results/rust-onboarding/`。
+
+### DJMAX Gear 角色变体和 Fermion 粒子
+
+Rust 读取 13 套 Gear 的角色与歌曲换图控制器。普通角色组按源对象表选取。First Kiss 的左右头像各自使用原版的四档概率，少女前线按原分组选择正常或受损立绘及徽标，Blue Archive 使用与歌曲匹配的贴图，缺少匹配时从 15 组资源中抽取一组。工作台在同一次运行中为原版预览、OSK 预览和导出共用同一选择，命令行采用可复现的默认选择。
+
+本机将两组选择分别在待机和 Fever 下采样，共 52 张图。12 套 Gear 的变体对照中，可见变化区的平均颜色误差最高约 2.41／255。Muse Dash 已接入角色选择，跑步和攻击切换仍需迁移。本轮各键制的全库 Gear 回归通过。Blue Archive 生成了两首歌对应的 4K 样包，每份的 3973 个文件通过 CRC 校验，OSK 预览和包内首帧底饰逐像素相同。Bus／Summer 4K 样包的 1019 个条目与基准一致。验证输出位于 `test-results/rust-gear-variants/`。
+
+Fermion 使用原版 10 槽粒子池。每次按键轮换粒子槽，每段使用原图的 15 帧及 30 FPS，按原范围在底部产生粒子。试玩与示范谱均使用实际按下时点。Linux 用 4B、8B 验证按键与演示，在原版预览里实测了连续两次击键。和 Python 基准对照，两个粒子采样的可见变化区平均颜色误差均低于 0.41／255。截图和日志位于 `test-results/rust-fermion/`。

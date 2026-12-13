@@ -21,7 +21,7 @@ use respect2mania::{
     osk::{custom_skin, original_note_skin, write_skin}, practice::{self, PracticeState}, steam,
 };
 use respect2mania_unity_probe::{AssetStore,selection::{Components,DecorationChoice},sounds::{self,SoundIndex,Category as SoundCategory}};
-use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant}};
+use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
 #[derive(Clone)]
@@ -166,8 +166,10 @@ impl Workbench {
         }
         let smoke_original=fixture.is_some();
         let original=fixture.map(|path|original_from_fixture(&path).unwrap_or_else(|error|{eprintln!("Original fixture failed: {error}");std::process::exit(1);}));
+        let mut components = Components::default();
+        components.gear_variant.seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
         Self {
-            game: String::new(), catalog: None, aa:None, original, components:Components::default(), sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
+            game: String::new(), catalog: None, aa:None, original, components, sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
             tpk:String::new(),load_lr:false,loading: None, search: String::new(),
             category: "note", selected_asset: None, skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
@@ -215,7 +217,7 @@ impl Workbench {
                 self.selected_asset = None;
                 self.skin_library = Default::default();
                 self.aa=Some(aa);
-                self.components=Components::default();
+                self.components=Components { gear_variant: self.components.gear_variant, ..Components::default() };
                 #[cfg(feature = "video")]
                 { self.media = None; }
                 self.sound_index=None;self.sound_loading=None;self.fever_sound=None;self.clear_sound=None;
@@ -828,7 +830,7 @@ impl Workbench {
                 .filter(|name| catalogue["coolbomb"].iter().any(|asset| &asset.name == name));
             original_stage::Request {
                 aa: aa.clone(), schema: self.tpk.trim().to_owned(),
-                gear: self.components.gear.clone(), mode: self.original_gear_mode,
+                gear: self.components.gear.clone(), gear_variant: self.components.gear_variant, mode: self.original_gear_mode,
                 note,
                 judgement: self.components.judgement.clone().or_else(|| {
                     catalogue["judgement"].iter().find(|asset| asset.name == "JudgementPixelArt").map(|asset| asset.name.clone())

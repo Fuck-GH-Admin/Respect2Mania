@@ -14,9 +14,9 @@ use respect2mania::{
 };
 use respect2mania_unity_probe::{
     prefab::{
-        GearKeys, GearScene, HudDisplay, KeyLight, NoteColours, OriginalStage, PreviewEffects,
-        SideAlarm, SideSettings, SourceTimingHud, SpriteOverlay, StageAwards, StageFrame,
-        StageOverlays, TimingPreset, TimingSettings, TimingStyle, TriggerColour,
+        GearKeys, GearScene, GearVariant, HudDisplay, KeyLight, NoteColours, OriginalStage,
+        PreviewEffects, SideAlarm, SideSettings, SourceTimingHud, SpriteOverlay, StageAwards,
+        StageFrame, StageOverlays, TimingPreset, TimingSettings, TimingStyle, TriggerColour,
     },
     AssetStore,
 };
@@ -62,6 +62,7 @@ pub struct Request {
     pub aa: PathBuf,
     pub schema: String,
     pub gear: Option<String>,
+    pub gear_variant: GearVariant,
     pub note: String,
     pub judgement: Option<String>,
     pub coolbomb: Option<String>,
@@ -219,8 +220,12 @@ impl OriginalStagePreview {
                     }
                     let (gear, mut warnings) = if let Some(gear) = &gear {
                         let root = store.load_prefab(&work.aa, gear)?;
-                        let (gear, warnings) =
-                            store.extract_gear_scene(root, work.mode, Some(&stop))?;
+                        let (gear, warnings) = store.extract_gear_scene_variant(
+                            root,
+                            work.mode,
+                            work.gear_variant,
+                            Some(&stop),
+                        )?;
                         (Some(gear), warnings)
                     } else {
                         (None, Vec::new())

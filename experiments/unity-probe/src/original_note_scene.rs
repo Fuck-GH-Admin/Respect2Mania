@@ -9,8 +9,8 @@ use respect2mania::{
     decoration::{self, AnimatedLayer, FrameArt, MaskMode, StaticMask},
     legacy_animation::Scene,
     original_demo::{
-        DemoChart, DemoProfile, DemoResult, FeverState, NotePosition, SIDE_TRACKS, TRIGGER_TRACKS,
-        button_tracks,
+        button_tracks, DemoChart, DemoProfile, DemoResult, FeverState, NotePosition, SIDE_TRACKS,
+        TRIGGER_TRACKS,
     },
     scene_render::{self, Bounds, Draw, Viewport},
 };
@@ -338,7 +338,10 @@ impl OriginalStage {
     }
 
     pub fn visual_duration(&self) -> f64 {
-        self.judgements.duration().max(self.coolbombs.duration())
+        self.judgements
+            .duration()
+            .max(self.coolbombs.duration())
+            .max(self.gear.as_ref().map_or(0.0, GearScene::fermion_duration))
     }
 
     pub fn animated(&self) -> bool {
@@ -458,6 +461,7 @@ impl OriginalStage {
                         side_display: state.effects.side_display,
                         key_light: state.effects.key_light,
                         fog_time: overlays.fog_time,
+                        demo_presses: state.demo_time.map(|time| chart.key_press_times(time)),
                     },
                 )?,
             );

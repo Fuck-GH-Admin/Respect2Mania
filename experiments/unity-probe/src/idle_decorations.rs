@@ -2,6 +2,7 @@
 use super::*;
 use super::gear_fog::FogEmitter;
 use super::legacy_clips::ClipRoute;
+use super::original_effects::{FermionSparks, MAX_FERMION_ANIMATIONS};
 use super::original_fever::{FEVER_LEVEL_OFFSET, FEVER_START_EVENT, FEVER_STOP_EVENT, GEAR_EVENT_COUNT, gear_event_ages};
 use super::original_health::{HealthBinding, HealthGauge};
 use super::original_score::ScoreText;
@@ -38,6 +39,8 @@ pub struct GearKeys {
     changed: [Option<f64>; 16],
     hits: [Option<respect2mania::original_demo::DemoHit>; 16],
     timing: Option<respect2mania::original_demo::TimingInput>,
+    press_times: [f64; MAX_FERMION_ANIMATIONS],
+    press_count: usize,
 }
 
 impl GearKeys {
@@ -46,6 +49,14 @@ impl GearKeys {
             if (self.pressed ^ pressed) & (1 << index) != 0 {
                 self.changed[index] = Some(time);
                 if pressed & (1 << index) != 0 {
+                    let slot = if self.press_count < self.press_times.len() {
+                        self.press_count
+                    } else {
+                        self.press_times.rotate_left(1);
+                        self.press_times.len() - 1
+                    };
+                    self.press_times[slot] = time;
+                    self.press_count = self.press_count.saturating_add(1);
                     self.report_hit(index as u8, time, 100, None);
                 }
             }
@@ -70,6 +81,11 @@ impl GearKeys {
 
     pub(super) fn manual_timing(&self) -> &[respect2mania::original_demo::TimingInput] {
         self.timing.as_slice()
+    }
+
+    fn manual_presses(&self) -> (usize, &[f64]) {
+        let len = self.press_count.min(self.press_times.len());
+        (self.press_count - len, &self.press_times[..len])
     }
 
     pub(super) fn from_demo(keys: [Option<(bool, f64)>; 16]) -> Self {
@@ -149,6 +165,7 @@ pub struct GearScene {
     warning_durations: [f64; 2],
     fog: Option<(FogEmitter, usize)>,
     fog_icon: Option<usize>,
+    fermion: Option<FermionSparks>,
 }
 
 const WARNING_EVENT_OFFSET: usize = GEAR_EVENT_COUNT;
@@ -239,6 +256,7 @@ pub(super) struct GearFrame<'a> {
     pub side_display: SideSettings,
     pub key_light: KeyLight,
     pub fog_time: Option<f64>,
+    pub demo_presses: Option<&'a [f64]>,
 }
 
 #[derive(Clone, Copy)]
@@ -284,6 +302,10 @@ impl GearScene {
 
     pub fn has_fog(&self) -> bool { self.fog.is_some() }
 
+    pub(super) fn fermion_duration(&self) -> f64 {
+        self.fermion.as_ref().map_or(0.0, FermionSparks::duration)
+    }
+
     pub fn render_side_warning(
         &self, view: Viewport, elapsed: f64, warnings: [Option<f64>; 2], display: SideSettings,
     ) -> Result<RgbaImage, String> {
@@ -291,7 +313,7 @@ impl GearScene {
         let draws = self.draws(view, GearFrame {
             elapsed, measure: None, keys: &keys, speed_tenths: 60,
             health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()),
-            transparency: 0, side_warnings: warnings, side_display: display, key_light: KeyLight::Full, fog_time: None,
+            transparency: 0, side_warnings: warnings, side_display: display, key_light: KeyLight::Full, fog_time: None, demo_presses: None,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
@@ -303,14 +325,14 @@ impl GearScene {
         let view = Viewport { bounds: Self::VIEW, width, height };
         let draws = self.draws(view, GearFrame {
             elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()), transparency: 0,
-            side_warnings: [None; 2], side_display: SideSettings::default(), key_light: KeyLight::Full, fog_time: None,
+            side_warnings: [None; 2], side_display: SideSettings::default(), key_light: KeyLight::Full, fog_time: None, demo_presses: None,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
 
     pub(super) fn draws(&self, view: Viewport, frame: GearFrame<'_>) -> Result<Vec<Draw>, String> {
         let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score, transparency,
-            side_warnings, side_display, key_light, fog_time } = frame;
+            side_warnings, side_display, key_light, fog_time, demo_presses } = frame;
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
         }
@@ -403,6 +425,10 @@ impl GearScene {
                 draws.extend(fog.layers(time, origin.world).into_iter().map(|layer| Draw { layer, mask: None }));
             }
         }
+        if let Some(fermion) = &self.fermion {
+            let (skipped, presses) = demo_presses.map_or_else(|| keys.manual_presses(), |times| (0, times));
+            draws.extend(fermion.draws(elapsed, skipped, presses));
+        }
         Ok(draws)
     }
 }
@@ -429,6 +455,7 @@ struct Bindings{
     backdrops: HashMap<ObjectId, Backdrop>, initial_opacity: HashMap<ObjectId, u8>,
     health: Option<HealthBinding>,
     fog: Option<FogEmitter>,
+    fermion_controller: Option<ObjectId>,
     score_text: HashMap<ObjectId, ScoreText>,
     beat_rates:HashMap<ObjectId,f64>, beat_alpha:HashMap<ObjectId,BeatOpacity>,
     triggered:HashSet<ObjectId>, clip_routes:HashMap<ObjectId,ClipRoute>, warnings:BTreeSet<String>,
@@ -664,9 +691,7 @@ impl AssetStore{
                     self.route_clips(&mut b, id, &data, "m_typeAnims", Some("Anim"), ClipRoute::Event)?;
                     self.route_clips(&mut b, id, &data, "m_typeAnimSets", Some("Anim"), ClipRoute::Event)?;
                 },
-                "SteamGearFirsttKissExFunction"|"SteamGirlsFrontierFxFunction"|"SteamGearSongDetectSpriteRenderer"=>{
-                    b.warnings.insert(format!("Original variant controller {name} is not yet reproduced; authored idle variant only"));
-                },
+                "SteamGearFermionExFunction" => b.fermion_controller = Some(id),
                 _=>{}
             }
         }
@@ -692,7 +717,7 @@ impl AssetStore{
         Ok(Some(StaticMask{layer:Layer{image:Arc::new(pixels),matrix,rect,order:0,colour:[255;4],blend:Blend::Over,slice:None,clip_bottom:None},sorting_range}))
     }
     pub fn extract_idle_decorations(&mut self,root:ObjectId)->Result<(Decorations,Vec<String>),String>{
-        let (source, warnings) = self.decoration_source(root)?;
+        let (source, warnings) = self.decoration_source(root, GearVariant::default())?;
         let mut baked = Decorations::new();
         for &slot in source.slots.keys() {
             if let Some(sequence) = source.bake(slot, false, None)? { baked.insert(slot, sequence); }
@@ -700,8 +725,8 @@ impl AssetStore{
         Ok((baked, warnings))
     }
 
-    pub(crate) fn decoration_source(&mut self, root: ObjectId) -> Result<(DecorationSource, Vec<String>), String> {
-        let (slots, scene, warnings) = self.gear_artwork(root, None, None)?;
+    pub(crate) fn decoration_source(&mut self, root: ObjectId, variant: GearVariant) -> Result<(DecorationSource, Vec<String>), String> {
+        let (slots, scene, warnings) = self.gear_artwork(root, None, variant, None)?;
         let GearScene { motion, masks, mask_nodes, .. } = scene;
         Ok((DecorationSource { slots, motion, masks, mask_nodes }, warnings))
     }
@@ -709,18 +734,48 @@ impl AssetStore{
     pub fn extract_gear_scene(
         &mut self, root: ObjectId, mode: usize, cancelled: Option<&AtomicBool>,
     ) -> Result<(GearScene, Vec<String>), String> {
+        self.extract_gear_scene_variant(root, mode, GearVariant::default(), cancelled)
+    }
+
+    pub fn extract_gear_scene_variant(
+        &mut self, root: ObjectId, mode: usize, variant: GearVariant, cancelled: Option<&AtomicBool>,
+    ) -> Result<(GearScene, Vec<String>), String> {
         if !matches!(mode, 4 | 5 | 6 | 8) {
             return Err("Original Gear supports 4B, 5B, 6B and 8B".into());
         }
-        let (_, scene, warnings) = self.gear_artwork(root, Some(mode as i64), cancelled)?;
+        let (_, scene, warnings) = self.gear_artwork(root, Some(mode as i64), variant, cancelled)?;
         Ok((scene, warnings))
     }
 
     fn gear_artwork(
-        &mut self, root: ObjectId, mode: Option<i64>, cancelled: Option<&AtomicBool>,
+        &mut self, root: ObjectId, mode: Option<i64>, variant: GearVariant, cancelled: Option<&AtomicBool>,
     ) -> Result<(BTreeMap<Slot, SlotSource>, GearScene, Vec<String>), String> {
         let nodes=self.walk_gameobjects(root)?;
         let mut b=self.gear_bindings(nodes.first().ok_or("Empty Gear prefab")?, mode)?;
+        let mut fermion = None;
+        if let Some(controller) = b.fermion_controller {
+            let data = self.read(controller)?;
+            match self.read_fermion_sparks(controller, &data, &nodes, variant.seed, mode.is_some()) {
+                Ok((effects, hidden)) => {
+                    fermion = effects;
+                    b.hidden.extend(hidden);
+                }
+                Err(error) => { b.warnings.insert(format!("Original Fermion sparks: {error}")); }
+            }
+        }
+        let art_variants = self.read_gear_variants(&nodes, variant).unwrap_or_else(|error| {
+            b.warnings.insert(format!("Original Gear variant: {error}"));
+            Default::default()
+        });
+        for (owner, active) in art_variants.objects {
+            if active {
+                b.hidden.remove(&owner);
+                b.forced_active.insert(owner);
+            } else {
+                b.forced_active.remove(&owner);
+                b.hidden.insert(owner);
+            }
+        }
         let warning_nodes: Vec<_> = nodes.iter().map(|node| {
             mode.and_then(|_| WarningNode::from_path(&node.path))
         }).collect();
@@ -793,7 +848,8 @@ impl AssetStore{
                 let object=self.read(renderer)?;
                 let fog_override = b.fog.as_ref().and_then(|fog| fog.icon)
                     .filter(|&(icon, _)| icon == renderer).map(|(_, sprite)| sprite);
-                let Some(mut sprite) = self.source_sprite_with_override(renderer, &object, authored[index].world, None, &mut sprite_cache, fog_override)? else { continue };
+                let sprite_override = fog_override.or_else(|| art_variants.sprites.get(&renderer).copied());
+                let Some(mut sprite) = self.source_sprite_with_override(renderer, &object, authored[index].world, None, &mut sprite_cache, sprite_override)? else { continue };
                 let source = if mode.is_some() {
                     if let Some(&role) = b.backdrops.get(&renderer) {
                         backdrops.insert(art.layers.len(), role);
@@ -827,6 +883,6 @@ impl AssetStore{
             let parent = nodes.iter().position(|node| node.id == emitter.parent)?;
             Some((emitter, parent))
         });
-        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text, warning_nodes, warning_durations, fog, fog_icon }, b.warnings.into_iter().collect()))
+        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text, warning_nodes, warning_durations, fog, fog_icon, fermion }, b.warnings.into_iter().collect()))
     }
 }
