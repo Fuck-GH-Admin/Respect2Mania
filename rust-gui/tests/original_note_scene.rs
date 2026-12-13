@@ -35,6 +35,7 @@ fn installed_note_scene_can_render_original_key_modes() {
                 let defaults = StageFrame {
                     elapsed: 0.0,
                     demo_time: None,
+                    demo_profile: Default::default(),
                     keys: GearKeys::default(),
                     speed_tenths: 60,
                     colours: NoteColours::default(),

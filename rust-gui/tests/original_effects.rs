@@ -80,6 +80,7 @@ fn source_effects_render_for_installed_skins() {
                     let state = StageFrame {
                         elapsed: 0.0,
                         demo_time: None,
+                        demo_profile: Default::default(),
                         keys,
                         speed_tenths: 60,
                         colours: NoteColours::default(),

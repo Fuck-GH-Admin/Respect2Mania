@@ -69,6 +69,39 @@ fn original_fever_combines_same_tick_hits_and_keeps_charge_on_break() {
         assert_eq!(chart.fever(10.0, 4).level, 0);
     }
 }
+
+#[test]
+fn original_score_judges_long_note_endpoints_and_demo_profiles() {
+    use respect2mania::original_demo::{DemoChart, DemoProfile};
+    for mode in [4, 5, 6, 8] {
+        let chart = DemoChart::new(mode).unwrap();
+        assert_eq!(chart.score(1.5), chart.score(1.75));
+        assert!(chart.hits(1.75).len() > chart.hits(1.5).len());
+        assert_eq!(chart.score(2.88).max, 6);
+        assert_eq!(chart.score(5.679).points, chart.score(6.0).points);
+        assert_eq!(chart.score(5.68).breaks, 1);
+        assert_eq!(chart.score(6.0).breaks, 2);
+        assert_eq!(chart.score(46.60).points, 904555);
+        close(chart.score(46.60).rate, 16282.0 / 167.0);
+        let end = chart.score(chart.duration());
+        assert_eq!((end.points, end.max, end.other, end.breaks), (938500, 166, 11, 3));
+        close(end.rate, 93.85);
+
+        let perfect = DemoChart::with_profile(mode, DemoProfile::Perfect).unwrap();
+        assert_eq!(perfect.score(perfect.duration()).points, 1_000_000);
+        close(perfect.score(perfect.duration()).rate, 100.0);
+        let max_combo = DemoChart::with_profile(mode, DemoProfile::MaxCombo).unwrap();
+        assert_eq!(max_combo.score(max_combo.duration()).points, 955166);
+        assert_eq!(max_combo.score(max_combo.duration()).breaks, 0);
+        let failure = DemoChart::with_profile(mode, DemoProfile::Failure).unwrap();
+        close(failure.duration(), 6.58);
+        assert_eq!(failure.score(failure.duration()).breaks, 16);
+        assert_eq!(failure.health_changes().iter().find(|change| change.1 == 0.0).unwrap().0, failure.duration());
+    }
+    let chart = DemoChart::with_side_tracks(4, DemoProfile::Mixed, [true, false]).unwrap();
+    assert_eq!(chart.score(chart.duration()).points, 948057);
+    assert!(chart.hits(chart.duration()).iter().all(|hit| hit.track != 9));
+}
 #[test]
 fn curves_and_tween(){
     let keys=[Keyframe::unweighted(0.0,0.0,1.0,1.0),Keyframe::unweighted(1.0,1.0,1.0,1.0)];

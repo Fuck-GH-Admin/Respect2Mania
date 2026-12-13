@@ -16,6 +16,7 @@ pub enum Property {
     Active,
     Colour(usize),
     Alpha,
+    TextAlpha,
     Size(usize),
     MaterialAlpha,
 }
@@ -168,6 +169,7 @@ pub struct Style {
     pub colour: [Option<f64>; 4],
     pub alpha: Option<f64>,
     pub playing_alpha: Option<f64>,
+    pub text_alpha: Option<f64>,
     pub size: [Option<f64>; 2],
     pub material_alpha: Option<f64>,
 }
@@ -325,6 +327,7 @@ impl Scene {
                             style.playing_alpha = Some(value);
                         }
                     }
+                    Property::TextAlpha => style.text_alpha = Some(value),
                     Property::Size(axis) => style.size[axis] = Some(value),
                     Property::MaterialAlpha => style.material_alpha = Some(value),
                 }

@@ -9,7 +9,8 @@ use respect2mania::{
     decoration::{self, AnimatedLayer, FrameArt, MaskMode, StaticMask},
     legacy_animation::Scene,
     original_demo::{
-        DemoChart, FeverState, NotePosition, SIDE_TRACKS, TRIGGER_TRACKS, button_tracks,
+        DemoChart, DemoProfile, FeverState, NotePosition, SIDE_TRACKS, TRIGGER_TRACKS,
+        button_tracks,
     },
     scene_render::{self, Bounds, Draw, Viewport},
 };
@@ -270,6 +271,7 @@ impl OriginalNoteScene {
 pub struct StageFrame {
     pub elapsed: f64,
     pub demo_time: Option<f64>,
+    pub demo_profile: DemoProfile,
     pub keys: GearKeys,
     pub speed_tenths: u16,
     pub colours: NoteColours,
@@ -280,7 +282,7 @@ pub struct StageFrame {
 pub struct OriginalStage {
     pub gear: Option<GearScene>,
     pub notes: Option<OriginalNoteScene>,
-    chart: DemoChart,
+    charts: [DemoChart; 4],
     judgements: SourceJudgements,
     coolbombs: SourceCoolbombs,
     fever: Option<SourceFever>,
@@ -292,11 +294,19 @@ impl OriginalStage {
         notes: Option<OriginalNoteScene>,
         mode: usize,
     ) -> Result<Self, String> {
-        let chart = DemoChart::new(mode).ok_or("Unsupported original key mode")?;
+        button_tracks(mode).ok_or("Unsupported original key mode")?;
+        let sides = SIDE_TRACKS.map(|track| {
+            notes
+                .as_ref()
+                .is_none_or(|notes| notes.tracks[usize::from(track)].is_some())
+        });
+        let charts = DemoProfile::ALL.map(|profile| {
+            DemoChart::with_side_tracks(mode, profile, sides).expect("validated original key mode")
+        });
         Ok(Self {
             gear,
             notes,
-            chart,
+            charts,
             judgements: SourceJudgements::default(),
             coolbombs: SourceCoolbombs::default(),
             fever: None,
@@ -327,8 +337,10 @@ impl OriginalStage {
             || self.notes.as_ref().is_some_and(OriginalNoteScene::animated)
     }
 
-    pub fn demo_duration(&self) -> Option<f64> {
-        self.notes.as_ref().map(|_| self.chart.duration())
+    pub fn demo_durations(&self) -> Option<[f64; 4]> {
+        self.notes
+            .as_ref()
+            .map(|_| std::array::from_fn(|index| self.charts[index].duration()))
     }
 
     pub fn has_fever_flash(&self) -> bool {
@@ -344,7 +356,7 @@ impl OriginalStage {
         &self,
         width: u32,
         height: u32,
-        state: StageFrame,
+        mut state: StageFrame,
     ) -> Result<(RgbaImage, FeverState), String> {
         if !state.elapsed.is_finite()
             || state
@@ -359,33 +371,42 @@ impl OriginalStage {
             height,
         };
         let mut draws = Vec::new();
-        let fever = state.demo_time.map_or(state.fever, |time| {
-            self.chart.fever(time, state.fever.level)
-        });
+        let chart = &self.charts[state.demo_profile as usize];
+        if state.demo_profile == DemoProfile::Failure {
+            state.demo_time = state.demo_time.map(|time| time.min(chart.duration()));
+        }
+        let fever = state
+            .demo_time
+            .map_or(state.fever, |time| chart.fever(time, state.fever.level));
         if let Some(gear) = &self.gear {
             let (time, measure, keys, health_changes) = match state.demo_time {
                 Some(time) => (
                     time,
-                    Some(self.chart.measure(time)),
-                    GearKeys::from_demo(self.chart.keys(time)),
-                    self.chart.health_changes(),
+                    Some(chart.measure(time)),
+                    GearKeys::from_demo(chart.keys(time)),
+                    chart.health_changes(),
                 ),
                 None => (state.elapsed, None, state.keys, &[][..]),
             };
-            draws.extend(gear.draws(
-                view,
-                GearFrame {
-                    elapsed: time,
-                    measure,
-                    keys: &keys,
-                    speed_tenths: state.speed_tenths,
-                    health_changes,
-                    fever,
-                },
-            )?);
+            draws.extend(
+                gear.draws(
+                    view,
+                    GearFrame {
+                        elapsed: time,
+                        measure,
+                        keys: &keys,
+                        speed_tenths: state.speed_tenths,
+                        health_changes,
+                        fever,
+                        score: state
+                            .demo_time
+                            .map_or_else(Default::default, |time| chart.score(time)),
+                    },
+                )?,
+            );
         }
         if let Some(notes) = &self.notes {
-            draws.extend(notes.preview_draws(view, &state, &self.chart)?);
+            draws.extend(notes.preview_draws(view, &state, chart)?);
         }
         if let Some(source) = &self.fever {
             draws.extend(source.draws(
@@ -396,7 +417,7 @@ impl OriginalStage {
         }
         if self.visual_duration() > 0.0 {
             let (time, contacts, last) = if let Some(time) = state.demo_time {
-                let events = self.chart.hits(time);
+                let events = chart.hits(time);
                 let mut contacts = [None; 16];
                 for &hit in events {
                     contacts[usize::from(hit.track)] = hit.contact.then_some(hit);
@@ -584,6 +605,7 @@ impl AssetStore {
             &HashMap::new(),
             &HashMap::new(),
             &HashSet::new(),
+            &HashMap::new(),
             true,
         )?;
         // DJMAX assigns root Y from the chart. Keep every local descendant offset.

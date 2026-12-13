@@ -357,7 +357,7 @@ pub fn bake_slot_with_motion(
 fn project_pose(mut layer: Layer, pose: Pose, resizable: bool, beat_opacity: bool) -> Option<Layer> {
     if !pose.active { return None; }
     layer.matrix = pose.world;
-    let Style { colour, alpha, playing_alpha, size, material_alpha } = pose.style;
+    let Style { colour, alpha, playing_alpha, size, material_alpha, .. } = pose.style;
     for (index, tint) in colour[..3].iter().enumerate() {
         if let Some(tint) = tint { layer.colour[index] = (tint.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8; }
     }

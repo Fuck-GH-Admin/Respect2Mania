@@ -3,9 +3,10 @@ use super::*;
 use super::legacy_clips::ClipRoute;
 use super::original_fever::{FEVER_LEVEL_OFFSET, FEVER_START_EVENT, FEVER_STOP_EVENT, gear_event_ages};
 use super::original_health::{HealthBinding, HealthGauge};
+use super::original_score::ScoreText;
 use super::sprite_scene::{flag as optional_bool, integer as optional_integer, SpriteCache};
 use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,MotionBindings,Slot,MaskMode,StaticMask},
-    legacy_animation::{AuthoredEvents, KeyPhase, Playback, Scene}, original_demo::FeverState, scene_render::{self,Blend,Bounds,Draw,Layer,Slice,Viewport}};
+    legacy_animation::{AuthoredEvents, KeyPhase, Playback, Scene}, original_demo::{DemoScore, FeverState}, scene_render::{self,Blend,Bounds,Draw,Layer,Slice,Viewport}};
 use std::{collections::{BTreeMap,BTreeSet}, sync::atomic::{AtomicBool,Ordering}};
 
 #[derive(Default)]
@@ -130,6 +131,7 @@ pub struct GearScene {
     channels: Vec<KeyChannel>,
     speed_art: HashMap<usize, SpeedDigits>,
     health: Option<HealthGauge>,
+    score_text: Vec<(usize, ScoreText)>,
 }
 
 pub(super) struct GearFrame<'a> {
@@ -139,6 +141,7 @@ pub(super) struct GearFrame<'a> {
     pub speed_tenths: u16,
     pub health_changes: &'a [(f64, f64)],
     pub fever: FeverState,
+    pub score: DemoScore,
 }
 
 impl GearScene {
@@ -171,13 +174,13 @@ impl GearScene {
     ) -> Result<RgbaImage, String> {
         let view = Viewport { bounds: Self::VIEW, width, height };
         let draws = self.draws(view, GearFrame {
-            elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(),
+            elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: DemoScore::default(),
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
 
     pub(super) fn draws(&self, view: Viewport, frame: GearFrame<'_>) -> Result<Vec<Draw>, String> {
-        let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever } = frame;
+        let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score } = frame;
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
         }
@@ -221,7 +224,12 @@ impl GearScene {
                 }
                 Some((layer, mode))
             });
-        decoration::authored_draws(view, layers, &masks).map_err(|error| error.to_string())
+        let points = score.points.to_string();
+        let rate = format!("{:.2}%", score.rate);
+        let text = self.score_text.iter().flat_map(|(node, display)| {
+            display.layers(poses[*node], &points, &rate).map(|glyph| (glyph, MaskMode::None))
+        });
+        decoration::authored_draws(view, layers.chain(text), &masks).map_err(|error| error.to_string())
     }
 }
 
@@ -246,6 +254,7 @@ struct Bindings{
     speed_fields: HashMap<ObjectId, u16>,
     backdrops: HashSet<ObjectId>, initial_opacity: HashMap<ObjectId, u8>,
     health: Option<HealthBinding>,
+    score_text: HashMap<ObjectId, ScoreText>,
     beat_rates:HashMap<ObjectId,f64>, beat_alpha:HashMap<ObjectId,BeatOpacity>,
     triggered:HashSet<ObjectId>, clip_routes:HashMap<ObjectId,ClipRoute>, warnings:BTreeSet<String>,
     fever_sprites: HashSet<ObjectId>, fever_variants: HashMap<ObjectId, Vec<(ObjectId, usize)>>,
@@ -361,6 +370,10 @@ impl AssetStore{
                 },
                 "SteamGearControllerV2"=>{
                     if mode.is_some() {
+                        match self.read_gear_score_text(id, &data) {
+                            Ok(text) => b.score_text = text,
+                            Err(error) => { b.warnings.insert(format!("Original score text: {error}")); }
+                        }
                         for (field, divisor) in [("m_speedIcon", 10), ("m_speedIconD", 1)] {
                             if let Some(ptr) = data.get(field) {
                                 if let Some(renderer) = self.resolve_value(id.cab, ptr)? {
@@ -534,7 +547,8 @@ impl AssetStore{
                 }
             }
         }
-        let motion = self.decoration_motion(&nodes, &mut b.hidden, &b.clip_routes, &b.fever_variants, &b.forced_active, mode.is_some())?;
+        let score_text_nodes = b.score_text.iter().map(|(&node, text)| (node, text.animated_opacity.is_some())).collect();
+        let motion = self.decoration_motion(&nodes, &mut b.hidden, &b.clip_routes, &b.fever_variants, &b.forced_active, &score_text_nodes, mode.is_some())?;
         let mut channels: Vec<_> = b.channels.iter().map(|&track| KeyChannel { track, ..KeyChannel::default() }).collect();
         for clip in &motion.clips {
             if let Playback::Key { channel, phase, .. } = clip.playback {
@@ -551,6 +565,7 @@ impl AssetStore{
         let mut art = SlotSource::default();
         let mut speed_art = HashMap::new();
         let mut health_sprite = None;
+        let mut score_text = Vec::new();
         let mut masks = Vec::new();
         let mut mask_nodes = Vec::new();
         let gates = nodes.iter().map(|node| b.keys.get(&node.id).copied()).collect();
@@ -560,6 +575,9 @@ impl AssetStore{
                 return Err("Original Gear preview cancelled".into());
             }
             if !visible[index] { continue; }
+            if let Some(text) = b.score_text.remove(&node.id) {
+                score_text.push((index, text));
+            }
             for &id in &node.components{
                 if self.class_id(id)?==331{
                     if let Some(mask)=self.read_static_mask(id)?{
@@ -601,6 +619,6 @@ impl AssetStore{
             }
         }
         let health = b.health.map(|gauge| gauge.bind(&nodes, &motion, health_sprite));
-        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, health }, b.warnings.into_iter().collect()))
+        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, health, score_text }, b.warnings.into_iter().collect()))
     }
 }

@@ -405,11 +405,15 @@ impl AssetStore{
             for component in node.components{
                 match self.class_id(component)?{102=>mesh=Some(component),23=>renderer=Some(component),_=>{}}
             }
-            if let (Some(mesh),Some(renderer))=(mesh,renderer){return self.bitmap_glyphs(mesh,renderer);}
+            if let (Some(mesh),Some(renderer))=(mesh,renderer){
+                let glyphs = self.bitmap_glyphs(mesh, renderer, "0123456789")?;
+                if glyphs.len() != 10 { return Err("Combo font atlas missing decimal digits".into()); }
+                return Ok(glyphs);
+            }
         }
         Err("Bound combo TextMesh/MeshRenderer not found".into())
     }
-    fn bitmap_glyphs(&mut self,mesh:ObjectId,renderer:ObjectId)->Result<std::collections::BTreeMap<char,respect2mania::skin_effects::Glyph>,String>{
+    fn bitmap_glyphs(&mut self,mesh:ObjectId,renderer:ObjectId,characters:&str)->Result<std::collections::BTreeMap<char,respect2mania::skin_effects::Glyph>,String>{
         let mesh_object=self.read(mesh)?;
         let font=required(self.resolve_value(mesh.cab,property(&mesh_object,"m_Font")?)?,"TextMesh font")?;
         let font_object=self.read(font)?;
@@ -433,8 +437,7 @@ impl AssetStore{
         let mut result=std::collections::BTreeMap::new();
         for character in array(property(&font_object,"m_CharacterRects")?)?{
             let index=get_int(character,"index")?;
-            if !(48..=57).contains(&index){continue;}
-            let digit=char::from_u32(index as u32).ok_or("Invalid combo digit")?;
+            let Some(character_value) = u32::try_from(index).ok().and_then(char::from_u32).filter(|value| characters.contains(*value)) else { continue };
             let [x,y,w,h]=rect(field(character,"uv")?)?;
             let x0=rounded_u32(x*f64::from(atlas.width()))?;
             let y0=rounded_u32(y*f64::from(atlas.height()))?;
@@ -448,9 +451,8 @@ impl AssetStore{
             let [x,y,w,h]=rect(field(character,"vert")?)?;
             let advance=number(field(character,"advance")?)?*tracking*scale;
             let glyph=respect2mania::skin_effects::Glyph{image:Arc::new(bitmap),x:x*scale,top:(y+anchor_y)*scale,width:w*scale,height:h.abs()*scale,advance};
-            if result.insert(digit,glyph).is_some(){return Err("Duplicate combo digit".into());}
+            if result.insert(character_value,glyph).is_some(){return Err("Duplicate bitmap font character".into());}
         }
-        if result.len()!=10{return Err("Combo font atlas missing decimal digits".into());}
         Ok(result)
     }
 }
@@ -463,6 +465,10 @@ fn boolean(v:&UnityValue)->Result<bool,String>{
     v.as_bool().or_else(||v.as_i64().map(|n|n!=0)).ok_or_else(||"Invalid bool field".into())
 }
 fn rgba(v:&UnityValue)->Result<[u8;4],String>{
+    if let Some(packed) = v.as_object().and_then(|fields| fields.get("rgba")) {
+        let value = packed.as_i64().and_then(|value| u32::try_from(value).ok()).ok_or("Invalid packed RGBA colour")?;
+        return Ok(value.to_le_bytes());
+    }
     Ok(vector(v,["r","g","b","a"])?.map(|n|(n.clamp(0.0,1.0)*255.0).round_ties_even()as u8))
 }
 fn tint(img:&mut RgbaImage,colour:[u8;4]){
@@ -686,6 +692,8 @@ pub use idle_decorations::{GearKeys, GearScene};
 mod legacy_clips;
 #[path="original_health.rs"]
 mod original_health;
+#[path = "original_score.rs"]
+mod original_score;
 #[path = "sprite_scene.rs"]
 mod sprite_scene;
 #[path = "original_note_scene.rs"]

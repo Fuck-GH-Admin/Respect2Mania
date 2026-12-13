@@ -52,6 +52,7 @@ fn installed_gear_can_render_in_source_space() {
                             StageFrame {
                                 elapsed: time,
                                 demo_time: Some(time),
+                                demo_profile: Default::default(),
                                 keys: GearKeys::default(),
                                 speed_tenths: 60,
                                 colours: Default::default(),

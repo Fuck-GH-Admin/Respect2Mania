@@ -23,6 +23,7 @@ fn installed_fever_renders_original_gauge_and_effects() {
         let base = StageFrame {
             elapsed: 0.11,
             demo_time: None,
+            demo_profile: Default::default(),
             keys: Default::default(),
             speed_tenths: 60,
             colours: Default::default(),
@@ -137,6 +138,7 @@ fn installed_gear_senses_original_fever_events() {
                         StageFrame {
                             elapsed,
                             demo_time: None,
+                            demo_profile: Default::default(),
                             keys: Default::default(),
                             speed_tenths: 60,
                             colours: Default::default(),

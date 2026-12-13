@@ -153,6 +153,7 @@ impl AssetStore {
         routes: &HashMap<ObjectId, ClipRoute>,
         variants: &HashMap<ObjectId, Vec<(ObjectId, usize)>>,
         forced_active: &HashSet<ObjectId>,
+        score_text_nodes: &HashMap<ObjectId, bool>,
         authored_time: bool,
     ) -> Result<Scene, String> {
         let indices: HashMap<_, _> = nodes
@@ -180,16 +181,23 @@ impl AssetStore {
             let mut transform = None;
             for &id in &node.components {
                 match self.class_id(id)? {
-                    4 | 224 => transform = Some(id),
+                    id_type @ (4 | 224) => transform = Some((id, id_type)),
                     111 => players.push((index, id)),
                     _ => {}
                 }
             }
-            let tr = self.read(transform.ok_or("Decoration object has no Transform")?)?;
+            let (transform, transform_class) =
+                transform.ok_or("Decoration object has no Transform")?;
+            let tr = self.read(transform)?;
             let object = self.read(node.id)?;
+            let position = if transform_class == 224 && score_text_nodes.contains_key(&node.id) {
+                "m_AnchoredPosition"
+            } else {
+                "m_LocalPosition"
+            };
             authored.push(Node {
                 parent,
-                position: vector(property(&tr, "m_LocalPosition")?, ["x", "y"])?,
+                position: vector(property(&tr, position)?, ["x", "y"])?,
                 scale: vector(property(&tr, "m_LocalScale")?, ["x", "y"])?,
                 rotation: vector(property(&tr, "m_LocalRotation")?, ["x", "y", "z", "w"])?,
                 active: forced_active.contains(&node.id) || flag(&object, "m_IsActive", true)?,
@@ -378,7 +386,14 @@ impl AssetStore {
                                         enabled
                                     };
                                 }
-                                if let Some(property) = float_property(property, has_driver) {
+                                let property = if property == "alpha"
+                                    && score_text_nodes.get(&nodes[node].id) == Some(&true)
+                                {
+                                    Some(Property::TextAlpha)
+                                } else {
+                                    float_property(property, has_driver)
+                                };
+                                if let Some(property) = property {
                                     push(property, None)?;
                                 }
                             }

@@ -2,7 +2,7 @@
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 use respect2mania::{
     catalog::Catalog,
-    original_demo::{FeverState, button_tracks},
+    original_demo::{DemoProfile, FeverState, button_tracks},
 };
 use respect2mania_unity_probe::{
     AssetStore,
@@ -40,7 +40,7 @@ enum Update {
         animated: bool,
         release: Duration,
         visual_duration: Duration,
-        demo_duration: Option<f64>,
+        demo_durations: Option<[f64; 4]>,
         has_fever: bool,
         has_fever_flash: bool,
         fever_release: Duration,
@@ -54,6 +54,18 @@ enum Update {
     Failed(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FrameSelection {
+    pressed: u16,
+    effects_playing: bool,
+    speed: u16,
+    colours: NoteColours,
+    demo_playing: bool,
+    effects: PreviewEffects,
+    fever_level: u8,
+    demo_profile: DemoProfile,
+}
+
 pub struct OriginalStagePreview {
     pub request: Request,
     updates: mpsc::Receiver<Update>,
@@ -63,9 +75,9 @@ pub struct OriginalStagePreview {
     clock: Option<Instant>,
     next_frame: Instant,
     keys: GearKeys,
-    last_sample: (u16, bool, u16, NoteColours, bool, PreviewEffects, u8),
+    last_sample: Option<FrameSelection>,
     demo_start: Option<Instant>,
-    demo_duration: Option<f64>,
+    demo_durations: Option<[f64; 4]>,
     has_fever: bool,
     has_fever_flash: bool,
     fever_release: Duration,
@@ -200,7 +212,7 @@ impl OriginalStagePreview {
                             .map_or(0.0, GearScene::key_release_seconds),
                     )
                     .unwrap_or_default(),
-                    demo_duration: stage.demo_duration(),
+                    demo_durations: stage.demo_durations(),
                     has_fever,
                     has_fever_flash: stage.has_fever_flash(),
                     fever_release: Duration::try_from_secs_f64(
@@ -215,6 +227,7 @@ impl OriginalStagePreview {
                     frame: render(StageFrame {
                         elapsed: 0.0,
                         demo_time: None,
+                        demo_profile: DemoProfile::Mixed,
                         keys: GearKeys::default(),
                         speed_tenths: speed,
                         colours,
@@ -255,9 +268,9 @@ impl OriginalStagePreview {
             clock: None,
             next_frame: Instant::now(),
             keys: GearKeys::default(),
-            last_sample: (0, false, speed, colours, false, effects, 0),
+            last_sample: None,
             demo_start: None,
-            demo_duration: None,
+            demo_durations: None,
             has_fever: false,
             has_fever_flash: false,
             fever_release: Duration::ZERO,
@@ -284,6 +297,7 @@ impl OriginalStagePreview {
         speed: u16,
         colours: &mut NoteColours,
         effects: &mut PreviewEffects,
+        profile: &mut DemoProfile,
     ) {
         let now = Instant::now();
         while let Ok(update) = self.updates.try_recv() {
@@ -292,7 +306,7 @@ impl OriginalStagePreview {
                     animated,
                     release,
                     visual_duration,
-                    demo_duration,
+                    demo_durations,
                     has_fever,
                     has_fever_flash,
                     fever_release,
@@ -302,7 +316,7 @@ impl OriginalStagePreview {
                     self.animated = animated;
                     self.release = release;
                     self.visual_duration = visual_duration;
-                    self.demo_duration = demo_duration;
+                    self.demo_durations = demo_durations;
                     self.has_fever = has_fever;
                     self.has_fever_flash = has_fever_flash;
                     self.fever_release = fever_release;
@@ -337,7 +351,7 @@ impl OriginalStagePreview {
             }
         }
 
-        self.controls(ui, now, colours);
+        self.controls(ui, now, colours, profile);
         if self.request.judgement.is_some() {
             hud_controls(
                 ui,
@@ -420,23 +434,29 @@ impl OriginalStagePreview {
                 .animate_until
                 .max(now.checked_add(self.release).unwrap_or(now));
         }
-        let sample = (
-            down,
-            now < self.animate_until,
+        let sample = FrameSelection {
+            pressed: down,
+            effects_playing: now < self.animate_until,
             speed,
-            *colours,
-            demo_time.is_some(),
-            *effects,
-            self.fever.level,
-        );
-        let playing = self.animated || sample.0 != 0 || sample.1 || sample.4 || sample.6 > 0;
+            colours: *colours,
+            demo_playing: demo_time.is_some(),
+            effects: *effects,
+            fever_level: self.fever.level,
+            demo_profile: *profile,
+        };
+        let playing = self.animated
+            || sample.pressed != 0
+            || sample.effects_playing
+            || sample.demo_playing
+            || sample.fever_level > 0;
         if self.waiting || ui.input(|input| input.viewport().minimized == Some(true)) {
             return;
         }
-        if sample != self.last_sample || (playing && now >= self.next_frame) {
+        if Some(sample) != self.last_sample || (playing && now >= self.next_frame) {
             let frame = StageFrame {
                 elapsed,
                 demo_time,
+                demo_profile: *profile,
                 keys: self.keys,
                 speed_tenths: speed,
                 colours: *colours,
@@ -450,7 +470,7 @@ impl OriginalStagePreview {
             }
             self.waiting = true;
             self.next_frame = now + FRAME_INTERVAL;
-            self.last_sample = sample;
+            self.last_sample = Some(sample);
         }
         if playing {
             ui.ctx()
@@ -458,10 +478,19 @@ impl OriginalStagePreview {
         }
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, now: Instant, colours: &mut NoteColours) {
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        now: Instant,
+        colours: &mut NoteColours,
+        profile: &mut DemoProfile,
+    ) {
+        let duration = self
+            .demo_durations
+            .map(|durations| durations[*profile as usize]);
         if self
             .demo_start
-            .zip(self.demo_duration)
+            .zip(duration)
             .is_some_and(|(start, duration)| (now - start).as_secs_f64() >= duration + 0.5)
         {
             self.demo_start = None;
@@ -471,13 +500,28 @@ impl OriginalStagePreview {
             let label = if playing { "Stop demo" } else { "Play demo" };
             if ui
                 .add_enabled(
-                    self.demo_duration.is_some() && self.error.is_none(),
+                    duration.is_some() && self.error.is_none(),
                     egui::Button::new(label),
                 )
                 .clicked()
             {
                 self.demo_start = (!playing).then_some(now);
                 self.demo_fever_at = None;
+            }
+            if duration.is_some() {
+                let before = *profile;
+                let names = ["Mixed", "Max combo", "Perfect", "Failure"];
+                egui::ComboBox::from_id_salt("DJMAX demo scenario")
+                    .selected_text(names[*profile as usize])
+                    .show_ui(ui, |ui| {
+                        for (choice, name) in DemoProfile::ALL.into_iter().zip(names) {
+                            ui.selectable_value(profile, choice, name);
+                        }
+                    });
+                if *profile != before && playing {
+                    self.demo_start = Some(now);
+                    self.demo_fever_at = None;
+                }
             }
             if !playing && self.has_fever {
                 let caption = match self.fever.level {

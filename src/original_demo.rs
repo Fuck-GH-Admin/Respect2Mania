@@ -9,6 +9,7 @@ const TICKS_PER_MEASURE: u32 = 192;
 const BREAK_DAMAGE: f64 = 0.0625;
 const MAX_RECOVERY: f64 = 0.005;
 const FEVER_FULL_CHARGE: u16 = 46 * 20;
+const MAX_SCORE: u64 = 1_000_000;
 
 pub fn button_tracks(mode: usize) -> Option<&'static [u8]> {
     match mode {
@@ -45,6 +46,19 @@ struct Cue {
     missed_at: Option<f64>,
     grade: u8,
     late_key: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DemoProfile {
+    #[default]
+    Mixed,
+    MaxCombo,
+    Perfect,
+    Failure,
+}
+
+impl DemoProfile {
+    pub const ALL: [Self; 4] = [Self::Mixed, Self::MaxCombo, Self::Perfect, Self::Failure];
 }
 
 impl Cue {
@@ -195,6 +209,25 @@ impl Cue {
         }
         hits.extend(tail);
     }
+
+    fn append_scores(self, events: &mut Vec<(f64, u8)>) {
+        if let Some(missed_at) = self.missed_at {
+            let grade = u8::from(SIDE_TRACKS.contains(&self.track));
+            events.push((missed_at, grade));
+            if self.hold {
+                events.push((self.end.max(missed_at), grade));
+            }
+        } else {
+            events.push((self.start, self.grade));
+            if self.hold {
+                events.push(match self.ending {
+                    Some(HoldEnding::Broken { judgement, .. }) => (judgement, 0),
+                    Some(HoldEnding::Late { judgement, .. }) => (judgement, 1),
+                    None => (self.end, self.grade),
+                });
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -214,6 +247,15 @@ pub struct FeverState {
     pub progress: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DemoScore {
+    pub points: u32,
+    pub rate: f64,
+    pub max: u32,
+    pub other: u32,
+    pub breaks: u32,
+}
+
 impl FeverState {
     pub fn select(&mut self, level: u8, time: f64) {
         let level = level.min(6);
@@ -231,12 +273,75 @@ pub struct DemoChart {
     cues: Vec<Cue>,
     hits: Vec<DemoHit>,
     health_changes: Vec<(f64, f64)>,
+    scores: Vec<(f64, DemoScore)>,
+    duration: f64,
     clock: ChartClock,
 }
 
 impl DemoChart {
     pub fn new(mode: usize) -> Option<Self> {
+        Self::with_profile(mode, DemoProfile::Mixed)
+    }
+
+    pub fn with_profile(mode: usize, profile: DemoProfile) -> Option<Self> {
+        Self::with_side_tracks(mode, profile, [true; 2])
+    }
+
+    pub fn with_side_tracks(mode: usize, profile: DemoProfile, sides: [bool; 2]) -> Option<Self> {
         let tracks = button_tracks(mode)?;
+        let cues = Self::authored_cues(tracks, profile, sides);
+        let clock = ChartClock::new(
+            &[(0.0, HEADER_BPM), (4.0, 180.0), (20.0 / 3.0, HEADER_BPM)],
+            TICKS_PER_MEASURE,
+        )
+        .expect("valid preview chart tempos");
+        let mut hits = Vec::new();
+        let mut scores = Vec::new();
+        for cue in &cues {
+            cue.append_hits(&clock, &mut hits);
+            cue.append_scores(&mut scores);
+        }
+        hits.sort_by(|a, b| a.when.total_cmp(&b.when));
+        scores.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total = scores.len() as u64;
+        let mut grade_sum = 0;
+        let mut score = DemoScore::default();
+        let scores = scores
+            .into_iter()
+            .map(|(when, grade)| {
+                grade_sum += u64::from(grade);
+                match grade {
+                    100 => score.max += 1,
+                    0 => score.breaks += 1,
+                    _ => score.other += 1,
+                }
+                score.points = (MAX_SCORE * grade_sum / (100 * total)) as u32;
+                score.rate = grade_sum as f64 / f64::from(score.max + score.other + score.breaks);
+                (when, score)
+            })
+            .collect();
+        let health_changes = Self::record_health(&hits);
+        let mut duration = cues
+            .iter()
+            .map(|cue| cue.end.max(cue.key_interval().map_or(0.0, |(_, up)| up)))
+            .chain(hits.last().map(|hit| hit.when))
+            .fold(0.0, f64::max);
+        if profile == DemoProfile::Failure {
+            if let Some(&(when, _)) = health_changes.iter().find(|&&(_, health)| health == 0.0) {
+                duration = when;
+            }
+        }
+        Some(Self {
+            cues,
+            hits,
+            health_changes,
+            scores,
+            duration,
+            clock,
+        })
+    }
+
+    fn authored_cues(tracks: &[u8], profile: DemoProfile, sides: [bool; 2]) -> Vec<Cue> {
         let track = |index: usize| tracks[index % tracks.len()];
         let mut cues: Vec<_> = [
             (0, 1.15, 0.0, 100),
@@ -257,6 +362,17 @@ impl DemoChart {
             ..Cue::new(track(index), start, len)
         })
         .collect();
+        if profile == DemoProfile::Failure {
+            cues.truncate(4);
+            for index in 0..18 {
+                let start = f64::from(320 + 22 * index) / 100.0;
+                cues.push(Cue {
+                    missed_at: Some(start + 0.08),
+                    ..Cue::new(track(index as usize), start, 0.0)
+                });
+            }
+            return cues;
+        }
         cues.extend([
             Cue {
                 end: 6.00,
@@ -268,11 +384,16 @@ impl DemoChart {
                 end: 7.18,
                 ..Cue::new(track(0), 6.08, 1.10)
             },
-            Cue::new(SIDE_TRACKS[0], 7.42, 0.76),
-            Cue::new(track(tracks.len() - 1), 7.42 + 0.29, 0.0),
-            Cue::new(SIDE_TRACKS[1], 8.66, 0.76),
-            Cue::new(track(0), 8.66 + 0.29, 0.0),
         ]);
+        for (index, (start, opposite)) in [(7.42, track(tracks.len() - 1)), (8.66, track(0))]
+            .into_iter()
+            .enumerate()
+        {
+            if sides[index] {
+                cues.push(Cue::new(SIDE_TRACKS[index], start, 0.76));
+                cues.push(Cue::new(opposite, start + 0.29, 0.0));
+            }
+        }
         for index in 0..35 {
             let start = 10.68 + index as f64;
             cues.extend([
@@ -281,12 +402,14 @@ impl DemoChart {
                 Cue::new(track(index + 3), start + 0.71, 0.0),
             ]);
         }
-        cues.extend([
-            Cue {
+        if sides[1] {
+            cues.push(Cue {
                 end: 46.60,
                 missed_at: Some(45.70),
                 ..Cue::new(SIDE_TRACKS[1], 45.64, 0.96)
-            },
+            });
+        }
+        cues.extend([
             Cue {
                 ending: Some(HoldEnding::Broken {
                     release: 47.90,
@@ -315,18 +438,31 @@ impl DemoChart {
             });
         }
         cues.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let clock = ChartClock::new(
-            &[(0.0, HEADER_BPM), (4.0, 180.0), (20.0 / 3.0, HEADER_BPM)],
-            TICKS_PER_MEASURE,
-        )
-        .expect("valid preview chart tempos");
-        let mut hits = Vec::new();
-        for cue in &cues {
-            cue.append_hits(&clock, &mut hits);
+        for cue in &mut cues {
+            match profile {
+                DemoProfile::Perfect => {
+                    cue.grade = 100;
+                    cue.ending = None;
+                    cue.missed_at = None;
+                    cue.late_key = None;
+                }
+                DemoProfile::MaxCombo => {
+                    if !SIDE_TRACKS.contains(&cue.track) && cue.missed_at.is_some() {
+                        cue.missed_at = None;
+                        cue.late_key = None;
+                    } else if matches!(cue.ending, Some(HoldEnding::Broken { .. })) {
+                        cue.ending = None;
+                    }
+                }
+                _ => {}
+            }
         }
-        hits.sort_by(|a, b| a.when.total_cmp(&b.when));
+        cues
+    }
+
+    fn record_health(hits: &[DemoHit]) -> Vec<(f64, f64)> {
         let mut health_changes: Vec<(f64, f64)> = Vec::new();
-        for hit in &hits {
+        for hit in hits {
             let previous = health_changes.last().map_or(1.0, |&(_, health)| health);
             let health = match hit.grade {
                 0 => (previous - BREAK_DAMAGE).max(0.0),
@@ -345,16 +481,18 @@ impl DemoChart {
                 }
             }
         }
-        Some(Self {
-            cues,
-            hits,
-            health_changes,
-            clock,
-        })
+        health_changes
     }
 
     pub fn duration(&self) -> f64 {
-        self.cues.last().expect("authored demo cues").end
+        self.duration
+    }
+
+    pub fn score(&self, time: f64) -> DemoScore {
+        let end = self.scores.partition_point(|&(when, _)| when <= time);
+        self.scores[..end]
+            .last()
+            .map_or(DemoScore::default(), |&(_, score)| score)
     }
 
     pub fn hits(&self, time: f64) -> &[DemoHit] {
