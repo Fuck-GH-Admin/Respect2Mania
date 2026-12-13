@@ -187,3 +187,47 @@ fn successive_misses_do_not_restart_the_combo_break_animation() {
     assert_eq!(state.combo_at, 4000.0);
     assert_eq!(state.combo_before_break, 0);
 }
+
+#[test]
+fn original_clear_counts_combo_breaks_and_continue_penalty() {
+    use respect2mania::original_demo::{ClearEvent, DemoChart, DemoProfile};
+
+    // The authored Python demo uses the same score table for each button layout.
+    for mode in [4, 5, 6, 8] {
+        for (profile, points, best, resumed_best, breaks, grade, event) in [
+            (DemoProfile::Mixed, 938_500, 1733, 1443, 2, "A", None),
+            (
+                DemoProfile::MaxCombo,
+                955_166,
+                1970,
+                1685,
+                0,
+                "A",
+                Some(ClearEvent::MaxCombo),
+            ),
+            (
+                DemoProfile::Perfect,
+                1_000_000,
+                2025,
+                1742,
+                0,
+                "S",
+                Some(ClearEvent::Perfect),
+            ),
+        ] {
+            let chart = DemoChart::with_profile(mode, profile).unwrap();
+            let result = chart.result(0, &[]);
+            assert_eq!(
+                (result.points(), result.best_combo, result.breaks),
+                (points, best, breaks)
+            );
+            assert_eq!((result.grade(), result.clear_event()), (grade, event));
+            let resumed = chart.result(0, &[9.5]);
+            assert_eq!(
+                (resumed.points(), resumed.best_combo, resumed.breaks),
+                (points - 10_000, resumed_best, breaks)
+            );
+            assert_eq!((resumed.grade(), resumed.clear_event()), (grade, event));
+        }
+    }
+}

@@ -1,4 +1,4 @@
-//! Resume countdown animation and its original NGUI sprites.
+//! Original countdown and stage-clear animations and their NGUI sprites.
 use super::{legacy_clips::read_keys, *};
 use respect2mania::unity_curves::{self, Keyframe};
 use unity_asset_binary::reader::BinaryReader;
@@ -14,6 +14,56 @@ const COUNTDOWN_SPRITES: [&str; 5] = [
     "continue_ring",
 ];
 
+const CLEAR_SPRITES: [&str; 5] = [
+    "stageclear_title",
+    "result_001",
+    "result_ranking_bg",
+    "result_ranking_circle_yellow",
+    "result_ranking_circle_purple",
+];
+
+pub struct StageInterludes {
+    pub countdown: Result<ResumeCountdown, String>,
+    pub clear: Result<StageClear, String>,
+}
+
+pub struct StageClear {
+    pub art: [RgbaImage; 5],
+    title: Vec<Keyframe>,
+    invert: Vec<Keyframe>,
+    covers: [[Vec<Keyframe>; 2]; 2],
+    duration: f64,
+}
+
+pub struct ClearPose {
+    pub title: f64,
+    pub invert: bool,
+    pub covers: [[f64; 2]; 2],
+}
+
+impl StageClear {
+    pub fn duration(&self) -> f64 {
+        self.duration
+    }
+
+    pub fn pose(&self, elapsed: f64) -> ClearPose {
+        let sample = |keys: &[Keyframe]| {
+            unity_curves::sample(keys, elapsed, false)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0)
+        };
+        ClearPose {
+            title: sample(&self.title),
+            invert: unity_curves::sample(&self.invert, elapsed, true).unwrap_or(0.0) >= 0.5,
+            covers: self
+                .covers
+                .each_ref()
+                .map(|edges| edges.each_ref().map(|keys| sample(keys))),
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct CountdownArt {
     pub digits: [RgbaImage; 3],
     pub background: RgbaImage,
@@ -74,6 +124,22 @@ impl AssetStore {
         aa: &Path,
         schema: Option<&Path>,
     ) -> Result<ResumeCountdown, String> {
+        let (mut assets, cab) = Self::stage_resources(aa, schema)?;
+        assets.read_resume_countdown(cab)
+    }
+
+    pub fn load_stage_interludes(
+        aa: &Path,
+        schema: Option<&Path>,
+    ) -> Result<StageInterludes, String> {
+        let (mut assets, cab) = Self::stage_resources(aa, schema)?;
+        Ok(StageInterludes {
+            countdown: assets.read_resume_countdown(cab),
+            clear: assets.read_stage_clear(cab),
+        })
+    }
+
+    fn stage_resources(aa: &Path, schema: Option<&Path>) -> Result<(Self, usize), String> {
         let data = aa
             .ancestors()
             .nth(2)
@@ -89,25 +155,62 @@ impl AssetStore {
         assets.registry = Some(Arc::new(registry));
         assets.add_bundle(&data)?;
         let cab = assets.cab("resources.assets")?;
-        let clip = assets.named_stage_object(cab, 74, "PausePopupCountdown")?;
-        let animation = assets.read(clip)?;
+        Ok((assets, cab))
+    }
+
+    fn read_stage_curves(
+        &mut self,
+        cab: usize,
+        name: &str,
+    ) -> Result<HashMap<(String, String), Vec<Keyframe>>, String> {
+        let clip = self.named_stage_object(cab, 74, name)?;
+        let animation = self.read(clip)?;
         let mut curves = HashMap::new();
         for track in array(property(&animation, "m_FloatCurves")?)? {
-            let path = string(field(track, "path")?, "Countdown animation path")?;
+            let path = string(field(track, "path")?, "Stage animation path")?;
             let name = path.rsplit('/').next().unwrap_or(path);
-            let property = string(field(track, "attribute")?, "Countdown animation property")?;
+            let property = string(field(track, "attribute")?, "Stage animation property")?;
             let keys = read_keys(field(track, "curve")?, None)?;
             if !keys.is_empty() {
                 curves.insert((name.to_owned(), property.to_owned()), keys);
             }
         }
+        Ok(curves)
+    }
+
+    fn read_stage_clear(&mut self, cab: usize) -> Result<StageClear, String> {
+        let mut curves = self.read_stage_curves(cab, "StageClearAnim")?;
         let mut duration = 0.0_f64;
         let mut take = |name: &str, property: &str| {
-            let keys = curves
-                .remove(&(name.to_owned(), property.to_owned()))
-                .ok_or_else(|| format!("Missing countdown curve for {name} {property}"))?;
-            duration = duration.max(keys.last().expect("nonempty countdown curve").time);
-            Ok::<_, String>(keys)
+            take_stage_curve(&mut curves, &mut duration, name, property)
+        };
+        let title = take("StageClear", "fillAmount")?;
+        let invert = take("StageClear", "mInvert")?;
+        let mut cover = |name| {
+            Ok::<_, String>([
+                take(name, "m_leftFillAmount")?,
+                take(name, "m_rightFillAmount")?,
+            ])
+        };
+        let covers = [cover("StageCover1")?, cover("StageCover2")?];
+        if !(0.0..=30.0).contains(&duration) || duration == 0.0 {
+            return Err("Invalid original stage clear duration".into());
+        }
+        let art = self.read_ngui_sprites(cab, "Outgame_1", CLEAR_SPRITES)?;
+        Ok(StageClear {
+            art,
+            title,
+            invert,
+            covers,
+            duration,
+        })
+    }
+
+    fn read_resume_countdown(&mut self, cab: usize) -> Result<ResumeCountdown, String> {
+        let mut curves = self.read_stage_curves(cab, "PausePopupCountdown")?;
+        let mut duration = 0.0_f64;
+        let mut take = |name: &str, property: &str| {
+            take_stage_curve(&mut curves, &mut duration, name, property)
         };
         let mut digit = |name| {
             Ok::<_, String>(DigitCurves {
@@ -127,7 +230,7 @@ impl AssetStore {
             return Err("Invalid original resume countdown duration".into());
         }
         let [one, two, three, bg, ring_art] =
-            assets.read_ngui_sprites(cab, "Pause", COUNTDOWN_SPRITES)?;
+            self.read_ngui_sprites(cab, "Pause", COUNTDOWN_SPRITES)?;
         let art = CountdownArt {
             digits: [one, two, three],
             background: bg,
@@ -268,6 +371,19 @@ impl AssetStore {
         }
         Err(format!("Missing original NGUI atlas for {material_name}"))
     }
+}
+
+fn take_stage_curve(
+    curves: &mut HashMap<(String, String), Vec<Keyframe>>,
+    duration: &mut f64,
+    name: &str,
+    property: &str,
+) -> Result<Vec<Keyframe>, String> {
+    let keys = curves
+        .remove(&(name.to_owned(), property.to_owned()))
+        .ok_or_else(|| format!("Missing stage curve for {name} {property}"))?;
+    *duration = duration.max(keys.last().expect("nonempty stage curve").time);
+    Ok(keys)
 }
 
 fn interlude_registry() -> Result<InMemoryTypeTreeRegistry, String> {

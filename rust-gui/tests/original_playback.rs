@@ -26,3 +26,26 @@ fn original_resume_countdown_reads_ngui_art_and_curves() {
         assert!(sprite.pixels().any(|pixel| pixel[3] > 0));
     }
 }
+
+#[test]
+#[ignore = "requires the original DJMAX installation"]
+fn original_stage_clear_uses_its_own_animation_and_result_atlas() {
+    let aa = PathBuf::from(env::var_os("R2M_DJMAX_AA").expect("R2M_DJMAX_AA"));
+    let interludes = AssetStore::load_stage_interludes(&aa, None).unwrap();
+    let clear = interludes.clear.unwrap();
+    assert!(interludes.countdown.is_ok());
+    assert!((clear.duration() - 1.2).abs() < 1e-5);
+    let before = clear.pose(0.45);
+    let revealed = clear.pose(0.8);
+    let exiting = clear.pose(1.16);
+    assert_eq!(before.title, 0.0);
+    assert!(before.covers[0][1] > 0.9);
+    assert!(revealed.title > 0.9 && !revealed.invert);
+    assert!(exiting.title > 0.0 && exiting.title < 0.8 && exiting.invert);
+    for sprite in &clear.art {
+        assert!(sprite.pixels().any(|pixel| pixel[3] > 0));
+    }
+    for sprite in &clear.art[2..] {
+        assert_eq!(sprite.dimensions(), (362, 362));
+    }
+}

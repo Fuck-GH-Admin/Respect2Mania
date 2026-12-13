@@ -1,7 +1,7 @@
 //! Native GUI development workbench. Original note extraction uses the bounded asset adapter.
 mod export_preview;
 mod demo_playback;
-mod countdown_preview;
+mod interlude_preview;
 mod original_stage;
 #[cfg(feature = "video")]
 mod media_preview;
@@ -788,14 +788,16 @@ impl Workbench {
                 original_stage::OriginalStagePreview::start(request, catalog, ui.ctx(), speed, self.original_note_colours, self.original_preview_effects)
             });
         }
-        let fever_triggered = if let Some(original) = &mut self.original_gear {
+        let (fever_triggered, clear_triggered) = if let Some(original) = &mut self.original_gear {
             original.show(ui, speed, &mut self.original_note_colours, &mut self.original_preview_effects, &mut self.original_demo_options);
-            original.take_fever_trigger()
+            (original.take_fever_trigger(), original.take_clear_trigger())
         } else {
             ui.label("Load the DJMAX skin library.");
-            false
+            (false, None)
         };
-        if fever_triggered {
+        if let Some((event, name)) = clear_triggered.zip(self.clear_sound.clone()) {
+            self.start_audition(SoundCategory::Clear, name, event.sound().to_owned());
+        } else if fever_triggered {
             if let Some(name) = self.fever_sound.clone() {
                 self.start_audition(SoundCategory::Fever, name, "fever_start".to_owned());
             }

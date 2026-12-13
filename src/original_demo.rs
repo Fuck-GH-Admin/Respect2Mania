@@ -256,6 +256,54 @@ pub struct DemoScore {
     pub breaks: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearEvent {
+    MaxCombo,
+    Perfect,
+}
+
+impl ClearEvent {
+    pub fn sound(self) -> &'static str {
+        match self {
+            Self::MaxCombo => "maxcombo",
+            Self::Perfect => "perfect",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DemoResult {
+    pub score: DemoScore,
+    pub best_combo: u32,
+    pub breaks: u32,
+    pub continued: bool,
+}
+
+impl DemoResult {
+    pub fn grade(self) -> &'static str {
+        [(97.0, "S"), (90.0, "A"), (80.0, "B")]
+            .into_iter()
+            .find_map(|(threshold, grade)| (self.score.rate >= threshold).then_some(grade))
+            .unwrap_or("C")
+    }
+
+    pub fn clear_event(self) -> Option<ClearEvent> {
+        if self.breaks > 0 || self.best_combo == 0 {
+            None
+        } else if self.score.rate == 100.0 {
+            Some(ClearEvent::Perfect)
+        } else {
+            Some(ClearEvent::MaxCombo)
+        }
+    }
+
+    pub fn points(self) -> u32 {
+        self.score
+            .points
+            .saturating_sub(if self.continued { 10_000 } else { 0 })
+    }
+}
+
 impl FeverState {
     pub fn select(&mut self, level: u8, time: f64) {
         let level = level.min(6);
@@ -509,10 +557,30 @@ impl DemoChart {
     }
 
     pub fn fever_with_pauses(&self, time: f64, initial_level: u8, pauses: &[f64]) -> FeverState {
+        self.fever_and_combo(time, initial_level, pauses).0
+    }
+
+    pub fn result(&self, initial_level: u8, pauses: &[f64]) -> DemoResult {
+        let (_, best_combo, breaks) = self.fever_and_combo(self.duration, initial_level, pauses);
+        DemoResult {
+            score: self.score(self.duration),
+            best_combo,
+            breaks,
+            continued: !pauses.is_empty(),
+        }
+    }
+
+    fn fever_and_combo(
+        &self,
+        time: f64,
+        initial_level: u8,
+        pauses: &[f64],
+    ) -> (FeverState, u32, u32) {
         let automatic = initial_level == 0;
         let mut state = FeverState::default();
         state.select(initial_level, 0.0);
         let mut charge = 0;
+        let (mut combo, mut best_combo, mut breaks) = (0, 0, 0);
         let mut pauses = pauses
             .iter()
             .copied()
@@ -524,9 +592,15 @@ impl DemoChart {
                 state.select(0, pauses.next().expect("pending pause"));
             }
             if hit.grade == 0 {
+                combo = 0;
+                breaks += 1;
                 state.select(0, hit.when);
-            } else if automatic && hit.grade >= 60 {
-                charge += u16::from(hit.weight) * u16::from(hit.grade / 10);
+            } else {
+                combo += u32::from(state.level.clamp(1, 5));
+                best_combo = best_combo.max(combo);
+                if automatic && hit.grade >= 60 {
+                    charge += u16::from(hit.weight) * u16::from(hit.grade / 10);
+                }
             }
             if charge >= FEVER_FULL_CHARGE && hits.peek().is_none_or(|next| next.when != hit.when) {
                 charge = 0;
@@ -539,7 +613,7 @@ impl DemoChart {
             state.select(0, when);
         }
         state.progress = f64::from(charge) / f64::from(FEVER_FULL_CHARGE);
-        state
+        (state, best_combo, breaks)
     }
 
     pub fn background_start(&self) -> f64 {

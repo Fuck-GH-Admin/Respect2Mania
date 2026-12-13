@@ -19,6 +19,10 @@ pub enum Phase {
         since: Instant,
         duration: Duration,
     },
+    Clearing {
+        position: f64,
+        since: Instant,
+    },
     Failed {
         position: f64,
         since: Instant,
@@ -51,6 +55,7 @@ impl DemoPlayback {
             }
             Phase::Paused { position }
             | Phase::Resuming { position, .. }
+            | Phase::Clearing { position, .. }
             | Phase::Failed { position, .. } => position,
         })
     }
@@ -106,8 +111,11 @@ impl DemoPlayback {
                         position: duration,
                         since: now,
                     });
-                } else if position >= duration + 0.5 {
-                    self.stop();
+                } else if position >= duration {
+                    self.phase = Some(Phase::Clearing {
+                        position: duration,
+                        since: now - Duration::from_secs_f64(position - duration),
+                    });
                 } else {
                     return false;
                 }

@@ -711,4 +711,4 @@ mod original_fever;
 pub use original_fever::SourceFever;
 #[path = "stage_interlude.rs"]
 mod stage_interlude;
-pub use stage_interlude::{CountdownArt, CountdownPose, ResumeCountdown};
+pub use stage_interlude::{ClearPose, CountdownArt, CountdownPose, ResumeCountdown, StageClear, StageInterludes};

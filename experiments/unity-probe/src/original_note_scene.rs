@@ -9,7 +9,7 @@ use respect2mania::{
     decoration::{self, AnimatedLayer, FrameArt, MaskMode, StaticMask},
     legacy_animation::Scene,
     original_demo::{
-        DemoChart, DemoProfile, FeverState, NotePosition, SIDE_TRACKS, TRIGGER_TRACKS,
+        DemoChart, DemoProfile, DemoResult, FeverState, NotePosition, SIDE_TRACKS, TRIGGER_TRACKS,
         button_tracks,
     },
     scene_render::{self, Bounds, Draw, Viewport},
@@ -343,6 +343,10 @@ impl OriginalStage {
             .map(|_| std::array::from_fn(|index| self.charts[index].duration()))
     }
 
+    pub fn demo_result(&self, profile: DemoProfile, level: u8, pauses: &[f64]) -> DemoResult {
+        self.charts[profile as usize].result(level, pauses)
+    }
+
     pub fn has_fever_flash(&self) -> bool {
         self.gear.as_ref().is_some_and(GearScene::has_fever_flash)
     }
@@ -381,7 +385,15 @@ impl OriginalStage {
             state.demo_time = state.demo_time.map(|time| time.min(chart.duration()));
         }
         let fever = state.demo_time.map_or(state.fever, |time| {
-            chart.fever_with_pauses(time, state.fever.level, pauses)
+            let mut fever = chart.fever_with_pauses(time, state.fever.level, pauses);
+            if state.demo_profile != DemoProfile::Failure
+                && time >= chart.duration()
+                && fever.level > 0
+            {
+                fever.select(0, chart.duration());
+                fever.progress = 0.0;
+            }
+            fever
         });
         if let Some(gear) = &self.gear {
             let (time, measure, keys, health_changes) = match state.demo_time {

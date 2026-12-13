@@ -1,12 +1,14 @@
 //! Interactive source-space preview of Gear and notes.
-use super::countdown_preview::{CountdownCache, CountdownPreview};
 use super::demo_playback::{DemoPlayback, FAILURE_REPLAY_DELAY, Phase};
+use super::interlude_preview::{
+    ClearPreview, CountdownPreview, InterludeCache, RESULT_REVEAL_SECONDS, paint_result,
+};
 #[cfg(feature = "video")]
 use super::media_preview::MediaPreview;
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 use respect2mania::{
     catalog::Catalog,
-    original_demo::{DemoProfile, FeverState, button_tracks},
+    original_demo::{ClearEvent, DemoProfile, DemoResult, FeverState, button_tracks},
 };
 use respect2mania_unity_probe::{
     AssetStore,
@@ -27,13 +29,14 @@ use std::{
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const FRAME_SIZE: [usize; 2] = [768, 432];
+const CLEAR_LEAD: f64 = 0.45;
 
 #[derive(Default)]
 pub struct DemoOptions {
     profile: DemoProfile,
     #[cfg(feature = "video")]
     background_level: u8,
-    countdown: Option<CountdownCache>,
+    interludes: Option<InterludeCache>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -65,6 +68,7 @@ enum Update {
         generation: u64,
         image: ColorImage,
         demo_fever_at: Option<f64>,
+        demo_result: Option<DemoResult>,
     },
     Failed(String),
 }
@@ -73,6 +77,7 @@ struct FrameRequest {
     state: StageFrame,
     generation: u64,
     pauses: Arc<Vec<f64>>,
+    clearing: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,6 +111,8 @@ pub struct OriginalStagePreview {
     fever: FeverState,
     demo_fever_at: Option<f64>,
     fever_triggered: bool,
+    clear_triggered: Option<ClearEvent>,
+    demo_result: Option<DemoResult>,
     release: Duration,
     visual_duration: Duration,
     animate_until: Instant,
@@ -275,16 +282,21 @@ impl OriginalStagePreview {
                         state,
                         generation,
                         pauses,
+                        clearing,
                     }) = receive.recv()
                     {
                         if stop.load(Ordering::Relaxed) {
                             break;
                         }
+                        let demo_result = clearing.then(|| {
+                            stage.demo_result(state.demo_profile, state.fever.level, &pauses)
+                        });
                         let (image, demo_fever_at) = render(state, &pauses)?;
                         if !update(Update::Frame {
                             generation,
                             image,
                             demo_fever_at,
+                            demo_result,
                         }) {
                             break;
                         }
@@ -317,6 +329,8 @@ impl OriginalStagePreview {
             fever: FeverState::default(),
             demo_fever_at: None,
             fever_triggered: false,
+            clear_triggered: None,
+            demo_result: None,
             release: Duration::ZERO,
             visual_duration: Duration::ZERO,
             animate_until: Instant::now(),
@@ -335,6 +349,10 @@ impl OriginalStagePreview {
 
     pub fn take_fever_trigger(&mut self) -> bool {
         std::mem::take(&mut self.fever_triggered)
+    }
+
+    pub fn take_clear_trigger(&mut self) -> Option<ClearEvent> {
+        self.clear_triggered.take()
     }
 
     pub fn show(
@@ -384,6 +402,7 @@ impl OriginalStagePreview {
                     generation,
                     image,
                     demo_fever_at,
+                    demo_result,
                 } => {
                     self.waiting = false;
                     if generation != self.generation {
@@ -391,6 +410,12 @@ impl OriginalStagePreview {
                     }
                     if let Some(texture) = &mut self.texture {
                         texture.set(image, egui::TextureOptions::LINEAR);
+                    }
+                    if let Some(result) = demo_result {
+                        if self.demo_result.is_none() {
+                            self.clear_triggered = result.clear_event();
+                        }
+                        self.demo_result = Some(result);
                     }
                     if let Some((time, when)) = self.demo.position(now).zip(demo_fever_at) {
                         let age = time - when;
@@ -410,17 +435,17 @@ impl OriginalStagePreview {
 
         if self.clock.is_some() {
             if options
-                .countdown
+                .interludes
                 .as_ref()
                 .is_none_or(|cache| !cache.matches(&self.request.aa, &self.request.schema))
             {
-                options.countdown = Some(CountdownCache::load(
+                options.interludes = Some(InterludeCache::load(
                     ui.ctx(),
                     &self.request.aa,
                     &self.request.schema,
                 ));
             }
-            if let Some(cache) = &mut options.countdown {
+            if let Some(cache) = &mut options.interludes {
                 cache.poll(ui.ctx());
             }
         }
@@ -471,7 +496,12 @@ impl OriginalStagePreview {
         let keys =
             respect2mania::practice::key_labels(self.request.mode).expect("supported Gear mode");
         let tracks = button_tracks(self.request.mode).expect("supported mode");
-        let demo_time = self.demo.position(now);
+        let mut demo_time = self.demo.position(now);
+        let clearing = matches!(self.demo.phase, Some(Phase::Clearing { .. }));
+        if let Some(Phase::Clearing { position, since }) = self.demo.phase {
+            let age = now.saturating_duration_since(since).as_secs_f64();
+            demo_time = Some(position + age.min(CLEAR_LEAD));
+        }
         let down = if demo_time.is_some() || ui.ctx().wants_keyboard_input() {
             0
         } else {
@@ -514,6 +544,9 @@ impl OriginalStagePreview {
         };
         let playing = match self.demo.phase {
             Some(Phase::Playing { .. }) => true,
+            Some(Phase::Clearing { since, .. }) => {
+                now.saturating_duration_since(since).as_secs_f64() < CLEAR_LEAD
+            }
             Some(_) => false,
             None => {
                 self.animated
@@ -542,6 +575,7 @@ impl OriginalStagePreview {
                     state: frame,
                     generation: self.generation,
                     pauses: self.demo.pauses.clone(),
+                    clearing,
                 })
                 .is_err()
             {
@@ -610,38 +644,35 @@ impl OriginalStagePreview {
             }
             match self.demo.phase {
                 Some(Phase::Failed { since, .. }) => {
-                    let delay =
-                        FAILURE_REPLAY_DELAY.saturating_sub(now.saturating_duration_since(since));
-                    if !delay.is_zero() {
-                        ui.ctx().request_repaint_after(delay);
-                    }
-                    if ui
-                        .add_enabled(delay.is_zero(), egui::Button::new("Replay demo"))
-                        .clicked()
-                    {
-                        self.start_demo(now);
-                    }
+                    self.replay_control(ui, now, since, FAILURE_REPLAY_DELAY);
+                }
+                Some(Phase::Clearing { since, .. }) => {
+                    let intro = options.interludes.as_ref().and_then(InterludeCache::clear);
+                    let delay = CLEAR_LEAD
+                        + intro.map_or(0.0, ClearPreview::duration)
+                        + RESULT_REVEAL_SECONDS;
+                    self.replay_control(ui, now, since, Duration::from_secs_f64(delay));
                 }
                 Some(phase) => {
                     let label = match phase {
                         Phase::Playing { .. } => "Pause",
                         Phase::Paused { .. } => "Resume",
                         Phase::Resuming { .. } => "Cancel resume",
-                        Phase::Failed { .. } => unreachable!(),
+                        Phase::Failed { .. } | Phase::Clearing { .. } => unreachable!(),
                     };
                     let key = !ui.ctx().wants_keyboard_input()
                         && ui.input(|input| input.key_pressed(egui::Key::Escape));
                     let waiting = matches!(phase, Phase::Paused { .. })
                         && options
-                            .countdown
+                            .interludes
                             .as_ref()
-                            .is_some_and(CountdownCache::pending);
+                            .is_some_and(InterludeCache::pending);
                     let pressed =
                         ui.add_enabled(!waiting, egui::Button::new(label)).clicked() || key;
                     let countdown = options
-                        .countdown
+                        .interludes
                         .as_ref()
-                        .and_then(CountdownCache::preview)
+                        .and_then(InterludeCache::countdown)
                         .map_or(Duration::ZERO, CountdownPreview::duration);
                     if !waiting && pressed && self.demo.toggle_pause(now, countdown) {
                         self.refresh_frame();
@@ -720,6 +751,19 @@ impl OriginalStagePreview {
         self.last_sample = None;
     }
 
+    fn replay_control(&mut self, ui: &mut egui::Ui, now: Instant, since: Instant, delay: Duration) {
+        let remaining = delay.saturating_sub(now.saturating_duration_since(since));
+        if !remaining.is_zero() {
+            ui.ctx().request_repaint_after(remaining);
+        }
+        if ui
+            .add_enabled(remaining.is_zero(), egui::Button::new("Replay demo"))
+            .clicked()
+        {
+            self.start_demo(now);
+        }
+    }
+
     fn start_demo(&mut self, now: Instant) {
         self.stop_demo();
         self.demo.start(now);
@@ -730,6 +774,8 @@ impl OriginalStagePreview {
         self.refresh_frame();
         self.demo_fever_at = None;
         self.fever_triggered = false;
+        self.clear_triggered = None;
+        self.demo_result = None;
         #[cfg(feature = "video")]
         {
             self.background = None;
@@ -751,6 +797,29 @@ impl OriginalStagePreview {
         painter.rect_filled(field, 0.0, Color32::from_rgb(12, 16, 26));
         let paint =
             |texture, color| super::export_preview::paint(painter, texture, field, false, color);
+        if let Some(Phase::Clearing { since, .. }) = self.demo.phase {
+            let age = now.saturating_duration_since(since).as_secs_f64() - CLEAR_LEAD;
+            if age >= 0.0 {
+                #[cfg(feature = "video")]
+                if let Some(texture) = self.background.as_ref().and_then(MediaPreview::texture) {
+                    let brightness =
+                        (f32::from(options.background_level) * 0.45 * 255.0 / 4.0) as u8;
+                    paint(texture, Color32::from_gray(brightness));
+                }
+                let intro = options.interludes.as_ref().and_then(InterludeCache::clear);
+                let duration = intro.map_or(0.0, ClearPreview::duration);
+                if let Some(intro) = intro.filter(|_| age < duration) {
+                    intro.paint_intro(painter, field, age);
+                } else if let Some(result) = self.demo_result {
+                    paint_result(painter, field, intro, result, age - duration);
+                }
+                if age < duration + RESULT_REVEAL_SECONDS {
+                    painter.ctx().request_repaint_after(FRAME_INTERVAL);
+                }
+                return;
+            }
+            painter.ctx().request_repaint_after(FRAME_INTERVAL);
+        }
         #[cfg(feature = "video")]
         {
             if let Some(Phase::Failed { .. }) = self.demo.phase {
@@ -792,7 +861,11 @@ impl OriginalStagePreview {
             paint(texture, Color32::WHITE);
         }
         if let Some(Phase::Resuming { since, .. }) = self.demo.phase {
-            if let Some(countdown) = options.countdown.as_ref().and_then(CountdownCache::preview) {
+            if let Some(countdown) = options
+                .interludes
+                .as_ref()
+                .and_then(InterludeCache::countdown)
+            {
                 countdown.paint(
                     painter,
                     field,
