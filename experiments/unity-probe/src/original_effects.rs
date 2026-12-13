@@ -1,12 +1,12 @@
 //! Authored DJMAX hit sprites and judgement tween trees.
 use super::{
     legacy_clips::read_keys,
-    sprite_scene::{flag, integer, SpriteCache},
+    sprite_scene::{SpriteCache, flag, integer},
     *,
 };
 use respect2mania::{
     decoration::{self, FrameArt, MaskMode, StaticMask},
-    original_demo::{button_tracks, DemoHit, SIDE_TRACKS},
+    original_demo::{DemoHit, SIDE_TRACKS, button_tracks},
     osk::Skin,
     scene_render::{self, Blend, Bounds, Draw, Layer, Viewport},
     skin_effects::{JUDGEMENT_FRAME_MS, JUDGEMENT_VISIBLE_MS},
@@ -15,7 +15,7 @@ use respect2mania::{
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum JudgementDisplay {
+pub enum HudDisplay {
     #[default]
     Front,
     Back,
@@ -25,21 +25,25 @@ pub enum JudgementDisplay {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreviewEffects {
     pub hit_explosions: bool,
-    pub judgement: JudgementDisplay,
+    pub judgement: HudDisplay,
     pub judgement_position: i8,
+    pub fever: HudDisplay,
+    pub fever_position: i8,
 }
 
 impl Default for PreviewEffects {
     fn default() -> Self {
         Self {
             hit_explosions: true,
-            judgement: JudgementDisplay::Front,
+            judgement: HudDisplay::Front,
             judgement_position: 0,
+            fever: HudDisplay::Front,
+            fever_position: 0,
         }
     }
 }
 
-struct HitAnimation {
+pub(super) struct HitAnimation {
     frames: Vec<Option<(FrameArt, f64)>>,
     fps: f64,
     world: Affine,
@@ -49,7 +53,7 @@ struct HitAnimation {
 }
 
 impl HitAnimation {
-    fn layer(&self, time: f64) -> Option<Layer> {
+    pub(super) fn layer(&self, time: f64) -> Option<Layer> {
         if time < 0.0 {
             return None;
         }
@@ -114,11 +118,11 @@ impl Judgement {
         &self,
         age: f64,
         position: i8,
-        display: JudgementDisplay,
+        display: HudDisplay,
     ) -> impl Iterator<Item = (Layer, MaskMode)> + '_ {
         let time = age * self.speed;
         let offset = f64::from(position) * 40.0;
-        let visible = display != JudgementDisplay::Off && (0.0..self.duration).contains(&time);
+        let visible = display != HudDisplay::Off && (0.0..self.duration).contains(&time);
         self.sprites.iter().filter_map(move |sprite| {
             if !visible || !(0.0..sprite.tween.duration).contains(&(time * sprite.tween.speed)) {
                 return None;
@@ -170,7 +174,7 @@ impl Judgement {
         let count = (duration * 120.0).ceil().max(1.0) as usize;
         let time_at = |index| duration * (index as f64 + 0.5) / count as f64;
         let mut visible = (0..count).filter(|&index| {
-            self.layers(time_at(index), 0, JudgementDisplay::Front)
+            self.layers(time_at(index), 0, HudDisplay::Front)
                 .any(|(layer, _)| layer.colour[3] > 1)
         });
         let Some(first) = visible.next() else {
@@ -184,7 +188,7 @@ impl Judgement {
         let bounds = samples
             .iter()
             .flat_map(|&time| {
-                self.layers(time, 0, JudgementDisplay::Front)
+                self.layers(time, 0, HudDisplay::Front)
                     .map(|(layer, _)| layer.bounds())
             })
             .filter(|bounds| bounds.valid())
@@ -290,8 +294,8 @@ fn sprite_bounds(frame: &FrameArt, units: f64) -> Bounds {
     }
 }
 
-fn layer_order(order: i32, display: JudgementDisplay) -> i32 {
-    if display == JudgementDisplay::Back && order >= 200 {
+pub(super) fn layer_order(order: i32, display: HudDisplay) -> i32 {
+    if display == HudDisplay::Back && order >= 200 {
         100 + order % 100
     } else {
         order
@@ -299,15 +303,53 @@ fn layer_order(order: i32, display: JudgementDisplay) -> i32 {
 }
 
 #[derive(Clone, Copy)]
-struct StageTransform {
-    parent: Affine,
+pub(super) struct StageTransform {
+    pub parent: Affine,
     world: Affine,
     position: [f64; 2],
     scale: [f64; 2],
 }
 
+pub(super) fn read_visual_tween(
+    data: Option<&UnityObject>,
+    pose: StageTransform,
+    [r, g, b, alpha]: [f64; 4],
+    speed: f64,
+    duration: f64,
+) -> Result<VisualTween, String> {
+    let mut curves = BTreeMap::new();
+    for field in [
+        "m_positionX",
+        "m_positionY",
+        "m_scaleX",
+        "m_scaleY",
+        "m_colorR",
+        "m_colorG",
+        "m_colorB",
+        "m_colorA",
+    ] {
+        if let Some(curve) = data.and_then(|data| data.get(field)) {
+            if curve
+                .as_object()
+                .is_some_and(|object| object.contains_key("m_Curve"))
+            {
+                curves.insert(field.to_owned(), read_keys(curve, None)?);
+            }
+        }
+    }
+    Ok(VisualTween {
+        speed,
+        duration,
+        position: pose.position,
+        scale: pose.scale,
+        alpha,
+        rgb: [r, g, b],
+        curves,
+    })
+}
+
 impl AssetStore {
-    fn stage_transforms(
+    pub(super) fn stage_transforms(
         &mut self,
         nodes: &[GameNode],
     ) -> Result<HashMap<ObjectId, StageTransform>, String> {
@@ -387,7 +429,7 @@ impl AssetStore {
         Ok(result)
     }
 
-    fn source_hit_animation(
+    pub(super) fn source_hit_animation(
         &mut self,
         id: ObjectId,
         poses: &HashMap<ObjectId, StageTransform>,
@@ -396,17 +438,17 @@ impl AssetStore {
         let object = self.read(id)?;
         let fps = number(property(&object, "m_fps")?)?;
         if fps <= 0.0 {
-            return Err("Invalid Coolbomb FPS".into());
+            return Err("Invalid SpriteAnimator FPS".into());
         }
         let renderer = required(
             self.resolve_value(id.cab, property(&object, "m_targetSprite")?)?,
-            "Coolbomb renderer",
+            "SpriteAnimator renderer",
         )?;
         let data = self.read(renderer)?;
         let owner = self.owner(renderer)?;
         let world = poses
             .get(&owner)
-            .ok_or("Coolbomb renderer is outside the prefab")?
+            .ok_or("SpriteAnimator renderer is outside the prefab")?
             .world;
         let flip = [
             boolean(property(&data, "m_FlipX")?)?,
@@ -414,7 +456,7 @@ impl AssetStore {
         ];
         let refs = array(property(&object, "m_sprites")?)?;
         if refs.len() > MAX_FRAMES {
-            return Err("Coolbomb exceeds source frame budget".into());
+            return Err("SpriteAnimator exceeds source frame budget".into());
         }
         let frames = refs
             .iter()
@@ -425,7 +467,7 @@ impl AssetStore {
             })
             .collect::<Result<_, String>>()?;
         let order = i32::try_from(integer(&data, "m_SortingOrder", 0)?)
-            .map_err(|_| "Invalid Coolbomb sorting order")?;
+            .map_err(|_| "Invalid SpriteAnimator sorting order")?;
         let alpha = rgba(property(&data, "m_Color")?)?[3];
         let blend = self.material_blend(renderer, &data)?;
         Ok(HitAnimation {
@@ -605,41 +647,18 @@ impl AssetStore {
         let pose = transforms
             .get(&self.owner(renderer)?)
             .ok_or("Judgement sprite outside prefab")?;
-        let [r, g, b, alpha] = vector(property(&raw, "m_Color")?, ["r", "g", "b", "a"])?;
-        let mut curves = BTreeMap::new();
-        for field in [
-            "m_positionX",
-            "m_positionY",
-            "m_scaleX",
-            "m_scaleY",
-            "m_colorR",
-            "m_colorG",
-            "m_colorB",
-            "m_colorA",
-        ] {
-            if let Some(curve) = data.get(field) {
-                if curve
-                    .as_object()
-                    .is_some_and(|object| object.contains_key("m_Curve"))
-                {
-                    curves.insert(field.to_owned(), read_keys(curve, None)?);
-                }
-            }
-        }
         let speed = number(property(data, "m_speed")?)? * relative_speed;
         let duration = number(property(data, "m_duration")?)?;
         if speed <= 0.0 || duration <= 0.0 {
             return Ok(None);
         }
-        let tween = VisualTween {
+        let tween = read_visual_tween(
+            Some(data),
+            *pose,
+            vector(property(&raw, "m_Color")?, ["r", "g", "b", "a"])?,
             speed,
             duration,
-            position: pose.position,
-            scale: pose.scale,
-            alpha,
-            rgb: [r, g, b],
-            curves,
-        };
+        )?;
         let order = i32::try_from(integer(&raw, "m_SortingOrder", 0)?)
             .map_err(|_| "Invalid judgement sorting order")?;
         let rect = sprite_bounds(&frame, units);

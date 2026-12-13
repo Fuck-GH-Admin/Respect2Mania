@@ -48,6 +48,27 @@ fn original_demo_hold_positions_follow_chart_ticks() {
     assert!(changes.iter().any(|change| *change == (47.90, 0.9375)));
     assert!(changes.iter().all(|&(time, _)| time != 45.70 && time != 50.46));
 }
+
+#[test]
+fn original_fever_combines_same_tick_hits_and_keeps_charge_on_break() {
+    use respect2mania::original_demo::DemoChart;
+    for mode in [4, 5, 6, 8] {
+        let chart = DemoChart::new(mode).unwrap();
+        for (when, level) in [(8.95, 2), (16.39, 3), (22.510416666667, 4), (28.58, 5), (34.78125, 6), (40.989583333334, 6)] {
+            assert!(chart.fever(when - 0.001, 0).progress > 0.95);
+            let state = chart.fever(when + 0.001, 0);
+            assert_eq!(state.level, level);
+            close(state.transition_at.unwrap(), when);
+            close(state.progress, 0.0);
+        }
+        let broken = chart.fever(47.9, 0);
+        assert_eq!(broken.level, 0);
+        close(broken.progress, 740.0 / 920.0);
+        assert_eq!(broken.gear_transition_at, Some(47.9));
+        assert_eq!(chart.fever(5.5, 4).level, 4);
+        assert_eq!(chart.fever(10.0, 4).level, 0);
+    }
+}
 #[test]
 fn curves_and_tween(){
     let keys=[Keyframe::unweighted(0.0,0.0,1.0,1.0),Keyframe::unweighted(1.0,1.0,1.0,1.0)];

@@ -784,10 +784,17 @@ impl Workbench {
                 original_stage::OriginalStagePreview::start(request, catalog, ui.ctx(), speed, self.original_note_colours, self.original_preview_effects)
             });
         }
-        if let Some(original) = &mut self.original_gear {
+        let fever_triggered = if let Some(original) = &mut self.original_gear {
             original.show(ui, speed, &mut self.original_note_colours, &mut self.original_preview_effects);
+            original.take_fever_trigger()
         } else {
             ui.label("Load the DJMAX skin library.");
+            false
+        };
+        if fever_triggered {
+            if let Some(name) = self.fever_sound.clone() {
+                self.start_audition(SoundCategory::Fever, name, "fever_start".to_owned());
+            }
         }
     }
 

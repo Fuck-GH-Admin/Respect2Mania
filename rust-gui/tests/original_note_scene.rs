@@ -1,7 +1,7 @@
 use respect2mania::catalog::load_catalog;
 use respect2mania_unity_probe::{
-    prefab::{GearKeys, NoteColours, OriginalStage, StageFrame, TriggerColour},
     AssetStore,
+    prefab::{GearKeys, NoteColours, OriginalStage, StageFrame, TriggerColour},
 };
 use std::{env, path::PathBuf, time::Instant};
 
@@ -39,6 +39,7 @@ fn installed_note_scene_can_render_original_key_modes() {
                     speed_tenths: 60,
                     colours: NoteColours::default(),
                     effects: Default::default(),
+                    fever: Default::default(),
                 };
                 let preview = stage.frame(768, 432, defaults)?;
                 if preview.pixels().all(|pixel| pixel[3] == 0) {

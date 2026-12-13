@@ -1,7 +1,7 @@
 use respect2mania::{catalog::load_catalog, original_demo::button_tracks};
 use respect2mania_unity_probe::{
-    prefab::{GearKeys, JudgementDisplay, NoteColours, OriginalStage, PreviewEffects, StageFrame},
     AssetStore,
+    prefab::{GearKeys, HudDisplay, NoteColours, OriginalStage, PreviewEffects, StageFrame},
 };
 use std::{env, path::PathBuf};
 
@@ -84,6 +84,7 @@ fn source_effects_render_for_installed_skins() {
                         speed_tenths: 60,
                         colours: NoteColours::default(),
                         effects: PreviewEffects::default(),
+                        fever: Default::default(),
                     };
                     let mut visible = false;
                     for time in [0.0, 0.04, 0.08, 0.13, 0.22, 0.35, 0.50] {
@@ -109,7 +110,7 @@ fn source_effects_render_for_installed_skins() {
                     }
                     if let Some(output) = &output {
                         let options = PreviewEffects {
-                            judgement: JudgementDisplay::Back,
+                            judgement: HudDisplay::Back,
                             judgement_position: 2,
                             ..state.effects
                         };
@@ -145,7 +146,7 @@ fn source_effects_render_for_installed_skins() {
                                 .map_err(|error| error.to_string())?;
                         }
                         let disabled = PreviewEffects {
-                            judgement: JudgementDisplay::Off,
+                            judgement: HudDisplay::Off,
                             hit_explosions: false,
                             ..state.effects
                         };

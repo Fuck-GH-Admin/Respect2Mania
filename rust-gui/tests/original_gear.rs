@@ -1,7 +1,7 @@
 use respect2mania::catalog::load_catalog;
 use respect2mania_unity_probe::{
-    prefab::{GearKeys, OriginalStage, StageFrame},
     AssetStore,
+    prefab::{GearKeys, OriginalStage, StageFrame},
 };
 use std::{env, path::PathBuf, time::Instant};
 
@@ -56,6 +56,7 @@ fn installed_gear_can_render_in_source_space() {
                                 speed_tenths: 60,
                                 colours: Default::default(),
                                 effects: Default::default(),
+                                fever: Default::default(),
                             },
                         )?;
                         if let Some(dir) = &health_output {

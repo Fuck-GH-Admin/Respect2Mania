@@ -1,10 +1,11 @@
 //! Gear decoration extraction with authored automatic and beat-driven motion.
 use super::*;
 use super::legacy_clips::ClipRoute;
+use super::original_fever::{FEVER_LEVEL_OFFSET, FEVER_START_EVENT, FEVER_STOP_EVENT, gear_event_ages};
 use super::original_health::{HealthBinding, HealthGauge};
 use super::sprite_scene::{flag as optional_bool, integer as optional_integer, SpriteCache};
 use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,MotionBindings,Slot,MaskMode,StaticMask},
-    legacy_animation::{AuthoredEvents, KeyPhase, Playback, Scene}, scene_render::{self,Blend,Bounds,Draw,Layer,Slice,Viewport}};
+    legacy_animation::{AuthoredEvents, KeyPhase, Playback, Scene}, original_demo::FeverState, scene_render::{self,Blend,Bounds,Draw,Layer,Slice,Viewport}};
 use std::{collections::{BTreeMap,BTreeSet}, sync::atomic::{AtomicBool,Ordering}};
 
 #[derive(Default)]
@@ -54,7 +55,7 @@ impl GearKeys {
 
     pub(super) fn manual_hits(&self) -> [Option<respect2mania::original_demo::DemoHit>; 16] {
         std::array::from_fn(|track| self.last_pressed[track].map(|when| {
-            respect2mania::original_demo::DemoHit { when, track: track as u8, grade: 100, contact: true }
+            respect2mania::original_demo::DemoHit { when, track: track as u8, grade: 100, contact: true, weight: 2 }
         }))
     }
 
@@ -131,16 +132,37 @@ pub struct GearScene {
     health: Option<HealthGauge>,
 }
 
+pub(super) struct GearFrame<'a> {
+    pub elapsed: f64,
+    pub measure: Option<f64>,
+    pub keys: &'a GearKeys,
+    pub speed_tenths: u16,
+    pub health_changes: &'a [(f64, f64)],
+    pub fever: FeverState,
+}
+
 impl GearScene {
     pub const VIEW: Bounds = Bounds { left: -960.0, right: 960.0, bottom: -540.0, top: 540.0 };
 
     pub fn animated(&self) -> bool {
         self.motion.clips.iter().any(|clip| !matches!(clip.playback, Playback::Settled | Playback::Key { .. } | Playback::Triggered { .. }))
-            || self.art.layers.iter().any(|layer| !layer.frames.is_empty() || layer.opacity.is_some())
+            || self.art.layers.iter().any(|layer| layer.opacity.is_some() || !layer.frames.is_empty() && !matches!(layer.timing, decoration::Timing::Triggered { .. }))
     }
 
     pub fn key_release_seconds(&self) -> f64 {
         self.channels.iter().map(|channel| channel.release).fold(0.0, f64::max)
+    }
+
+    pub(super) fn has_fever_flash(&self) -> bool {
+        self.motion.clips.iter().any(|clip| {
+            matches!(clip.playback, Playback::Triggered { event, .. } if event == FEVER_LEVEL_OFFSET + 6)
+        })
+    }
+
+    pub fn fever_release_seconds(&self) -> f64 {
+        self.motion.clips.iter().filter_map(|clip| {
+            matches!(clip.playback, Playback::Triggered { event: FEVER_STOP_EVENT, .. }).then_some(clip.duration)
+        }).fold(0.0, f64::max)
     }
 
     pub fn frame(
@@ -148,14 +170,14 @@ impl GearScene {
         speed_tenths: u16,
     ) -> Result<RgbaImage, String> {
         let view = Viewport { bounds: Self::VIEW, width, height };
-        let draws = self.draws(view, elapsed, measure, keys, speed_tenths, &[])?;
+        let draws = self.draws(view, GearFrame {
+            elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(),
+        })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
 
-    pub(super) fn draws(
-        &self, view: Viewport, elapsed: f64, measure: Option<f64>, keys: &GearKeys, speed_tenths: u16,
-        health_changes: &[(f64, f64)],
-    ) -> Result<Vec<Draw>, String> {
+    pub(super) fn draws(&self, view: Viewport, frame: GearFrame<'_>) -> Result<Vec<Draw>, String> {
+        let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever } = frame;
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
         }
@@ -172,11 +194,13 @@ impl GearScene {
         });
         let health = self.health.as_ref().map(|gauge| gauge.frame(elapsed, health_changes));
         let fill_sprite = self.health.as_ref().and_then(|gauge| gauge.fill_sprite);
-        let mut authored_events = AuthoredEvents { keys: &events, ..Default::default() };
+        let mut ages = gear_event_ages(elapsed, fever);
+        let mut overrides = &[][..];
         if let Some(health) = &health {
-            authored_events.ages = &health.ages;
-            authored_events.overrides = &health.overrides;
+            ages[..health.ages.len()].copy_from_slice(&health.ages);
+            overrides = &health.overrides;
         }
+        let authored_events = AuthoredEvents { keys: &events, ages: &ages, overrides };
         let poses = self.motion.sample_authored(elapsed, measure, authored_events, hidden).map_err(|error| error.to_string())?;
         let masks: Vec<_> = self.masks.iter().zip(&self.mask_nodes).filter_map(|(mask, &index)| {
             let pose = poses[index];
@@ -188,7 +212,7 @@ impl GearScene {
         }).collect();
         let layers = self.art.layers.iter().zip(&self.art.nodes).zip(&self.art.modes).enumerate()
             .filter_map(|(sprite, ((layer, &(index, resize)), &mode))| {
-                let mut layer = layer.authored_layer(elapsed, measure, poses[index], resize)?;
+                let mut layer = layer.authored_layer(elapsed, measure, poses[index], resize, ages[FEVER_START_EVENT])?;
                 if let Some(digits) = self.speed_art.get(&sprite) {
                     digits.update(&mut layer, speed_tenths, resize);
                 }
@@ -224,6 +248,7 @@ struct Bindings{
     health: Option<HealthBinding>,
     beat_rates:HashMap<ObjectId,f64>, beat_alpha:HashMap<ObjectId,BeatOpacity>,
     triggered:HashSet<ObjectId>, clip_routes:HashMap<ObjectId,ClipRoute>, warnings:BTreeSet<String>,
+    fever_sprites: HashSet<ObjectId>, fever_variants: HashMap<ObjectId, Vec<(ObjectId, usize)>>,
 }
 impl AssetStore{
     fn owner_or_object(&mut self,id:ObjectId)->Result<ObjectId,String>{
@@ -406,11 +431,38 @@ impl AssetStore{
                     }
                 },
                 "SteamGearFeverSensingController"=>{
-                    if let Some(rows)=data.get("m_spriteAnimators"){for row in array(rows)?{if let Some(anim)=self.resolve_value(id.cab,row)?{b.triggered.insert(anim);}}}
-                    let opening = if root.path[0] == "GearVex2" { ClipRoute::FeverRest } else { ClipRoute::Event };
-                    self.route_clips(&mut b, id, &data, "m_anim", None, opening)?;
-                    self.route_clips(&mut b, id, &data, "m_stopAnim", None, ClipRoute::Event)?;
+                    if let Some(rows) = data.get("m_spriteAnimators") {
+                        for row in array(rows)? {
+                            if let Some(anim) = self.resolve_value(id.cab, row)? {
+                                if mode.is_some() { b.fever_sprites.insert(anim); }
+                                else { b.triggered.insert(anim); }
+                            }
+                        }
+                    }
+                    let settle = root.path[0] == "GearVex2";
+                    let (start, stop) = if mode.is_some() {
+                        (ClipRoute::Fever { event: FEVER_START_EVENT, settle }, ClipRoute::Fever { event: FEVER_STOP_EVENT, settle: false })
+                    } else {
+                        (if settle { ClipRoute::FeverRest } else { ClipRoute::Event }, ClipRoute::Event)
+                    };
+                    self.route_clips(&mut b, id, &data, "m_anim", None, start)?;
+                    self.route_clips(&mut b, id, &data, "m_stopAnim", None, stop)?;
                     self.route_clips(&mut b, id, &data, "m_levelAnimSets", Some("m_anim"), ClipRoute::Event)?;
+                    if let Some(rows) = data.get("m_levelAnimSets").filter(|_| mode.is_some()) {
+                        for row in array(rows)? {
+                            let Some(player) = self.resolve_value(id.cab, field(row, "m_anim")?)? else { continue; };
+                            let mut variants = Vec::new();
+                            for bind in array(field(row, "m_sets")?)? {
+                                let level = get_int(bind, "m_feverLevel")?;
+                                if (1..=6).contains(&level) {
+                                    if let Some(clip) = self.resolve_value(id.cab, field(bind, "m_clip")?)? {
+                                        variants.push((clip, FEVER_LEVEL_OFFSET + level as usize));
+                                    }
+                                }
+                            }
+                            b.fever_variants.insert(player, variants);
+                        }
+                    }
                 },
                 "SteamGearJudgSensingController"=>{
                     if let Some(rows)=data.get("m_typeSpriteAnims"){for row in array(rows)?{if let Some(anim)=self.resolve_value(id.cab,field(row,"SpriteAnim")?)?{b.triggered.insert(anim);}}}
@@ -482,7 +534,7 @@ impl AssetStore{
                 }
             }
         }
-        let motion = self.decoration_motion(&nodes, &mut b.hidden, &b.clip_routes, &b.forced_active, mode.is_some())?;
+        let motion = self.decoration_motion(&nodes, &mut b.hidden, &b.clip_routes, &b.fever_variants, &b.forced_active, mode.is_some())?;
         let mut channels: Vec<_> = b.channels.iter().map(|&track| KeyChannel { track, ..KeyChannel::default() }).collect();
         for clip in &motion.clips {
             if let Playback::Key { channel, phase, .. } = clip.playback {
@@ -517,7 +569,7 @@ impl AssetStore{
                 }
             }
             if mode.is_none() && (node.path.len()<3 || !matches!(node.path[1].as_str(),"GearPanel"|"FgPanel")){continue;}
-            let mut animators = self.sprite_animators(node, &b.beat_rates, &b.triggered)?;
+            let mut animators = self.sprite_animators(node, &b.beat_rates, &b.triggered, &b.fever_sprites)?;
             let mut alpha=b.beat_alpha.get(&node.id).copied();
             for &renderer in &node.components{
                 if b.omitted.contains(&renderer)||self.class_id(renderer)?!=212{continue;}

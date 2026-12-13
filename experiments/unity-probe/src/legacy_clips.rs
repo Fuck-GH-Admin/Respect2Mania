@@ -10,6 +10,7 @@ pub(super) enum ClipRoute {
     FeverRest,
     Event,
     Health(super::original_health::HealthEvent),
+    Fever { event: usize, settle: bool },
     Key(usize),
 }
 
@@ -150,6 +151,7 @@ impl AssetStore {
         nodes: &[GameNode],
         hidden: &mut HashSet<ObjectId>,
         routes: &HashMap<ObjectId, ClipRoute>,
+        variants: &HashMap<ObjectId, Vec<(ObjectId, usize)>>,
         forced_active: &HashSet<ObjectId>,
         authored_time: bool,
     ) -> Result<Scene, String> {
@@ -198,7 +200,8 @@ impl AssetStore {
         let mut colour_drivers = HashMap::new();
         for (owner, player) in players {
             let route = routes.get(&player).copied();
-            if matches!(route, Some(ClipRoute::Event)) {
+            let variant_clips = variants.get(&player);
+            if matches!(route, Some(ClipRoute::Event)) && variant_clips.is_none() {
                 continue;
             }
             let state = self.read(player)?;
@@ -212,22 +215,38 @@ impl AssetStore {
                     reference = self.resolve_value(player.cab, first)?;
                 }
             }
-            let sources = if matches!(route, Some(ClipRoute::Key(_))) {
+            let sources = if let Some(variants) = variant_clips {
+                let mut clips = Vec::new();
+                for &(clip, event) in variants {
+                    clips.push((
+                        self.read(clip)?,
+                        None,
+                        Some(ClipRoute::Fever {
+                            event,
+                            settle: false,
+                        }),
+                    ));
+                }
+                clips
+            } else if matches!(route, Some(ClipRoute::Key(_))) {
                 self.key_clips(player, &state, reference)?
+                    .into_iter()
+                    .map(|(clip, phase)| (clip, phase, route))
+                    .collect()
             } else if matches!(route, Some(ClipRoute::Health(_))) {
                 let mut clips = Vec::new();
                 for pointer in collection(&state, "m_Animations")? {
                     if let Some(clip) = self.resolve_value(player.cab, pointer)? {
-                        clips.push((self.read(clip)?, None));
+                        clips.push((self.read(clip)?, None, route));
                     }
                 }
                 clips
             } else if let Some(clip) = reference {
-                vec![(self.read(clip)?, None)]
+                vec![(self.read(clip)?, None, route)]
             } else {
                 continue;
             };
-            for (clip, phase) in sources {
+            for (clip, phase, route) in sources {
                 let wrap = clip
                     .get("m_WrapMode")
                     .and_then(UnityValue::as_i64)
@@ -265,9 +284,15 @@ impl AssetStore {
                             Playback::Triggered {
                                 event: event as usize,
                                 wrap: wrap_mode,
+                                settle: false,
                             }
                         }
                     }
+                    (Some(ClipRoute::Fever { event, settle }), _) => Playback::Triggered {
+                        event,
+                        wrap: wrap_mode,
+                        settle: settle && wrap != 2,
+                    },
                     (None, 2) => Playback::Loop,
                     (None, 4) => Playback::PingPong,
                     (None, _) if authored_time => Playback::Once,

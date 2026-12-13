@@ -45,6 +45,7 @@ pub enum Playback {
     Triggered {
         event: usize,
         wrap: WrapMode,
+        settle: bool,
     },
 }
 
@@ -123,6 +124,7 @@ impl Clip {
                 Some(measure) => ((measure * rate).rem_euclid(1.0) * duration, true),
                 None => idle?.time(elapsed, duration),
             },
+            Playback::Triggered { settle: true, .. } => (duration, false),
             Playback::Key { .. } | Playback::Triggered { .. } => return None,
         })
     }
@@ -144,7 +146,7 @@ impl Clip {
     }
 
     fn trigger_time(&self, event_ages: &[Option<f64>]) -> Option<(f64, bool)> {
-        let Playback::Triggered { event, wrap } = self.playback else {
+        let Playback::Triggered { event, wrap, .. } = self.playback else {
             return None;
         };
         let elapsed = *event_ages.get(event)?.as_ref()?;

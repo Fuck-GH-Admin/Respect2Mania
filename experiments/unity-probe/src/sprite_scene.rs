@@ -89,7 +89,7 @@ impl AssetStore {
                 return Err(format!(
                     "Invalid SpriteMask interaction on renderer {}",
                     renderer.path_id
-                ))
+                ));
             }
         };
         let [x, y] = frame.pivot;
@@ -151,6 +151,7 @@ impl AssetStore {
         node: &GameNode,
         beat_rates: &HashMap<ObjectId, f64>,
         excluded: &HashSet<ObjectId>,
+        triggered: &HashSet<ObjectId>,
     ) -> Result<HashMap<ObjectId, SpriteAnimation>, String> {
         let mut animators = HashMap::new();
         for &id in &node.components {
@@ -162,7 +163,8 @@ impl AssetStore {
             let beat = beat_rates.get(&id).copied();
             let automatic = flag(&object, "m_playAutomatically", false)?;
             let fps = object.get("m_fps").map(number).transpose()?.unwrap_or(0.0);
-            if beat.is_none() && (!automatic || fps <= 0.0) {
+            let event = triggered.contains(&id) && fps > 0.0;
+            if beat.is_none() && ((!automatic && !event) || fps <= 0.0) {
                 continue;
             }
             let Some(target) = self.resolve_value(id.cab, property(&object, "m_targetSprite")?)?
@@ -184,7 +186,9 @@ impl AssetStore {
                 .map(|ptr| self.resolve_value(id.cab, ptr))
                 .collect::<Result<_, _>>()?;
             let looping = flag(&object, "m_looping", false)?;
-            let timing = if let Some(rate) = beat {
+            let timing = if event {
+                Timing::Triggered { fps, looping, beat }
+            } else if let Some(rate) = beat {
                 Timing::Beat {
                     cycles_per_measure: rate,
                     idle_fps: if automatic { fps } else { 0.0 },

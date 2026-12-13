@@ -1,18 +1,22 @@
 //! Interactive source-space preview of Gear and notes.
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
-use respect2mania::{catalog::Catalog, original_demo::button_tracks};
+use respect2mania::{
+    catalog::Catalog,
+    original_demo::{FeverState, button_tracks},
+};
 use respect2mania_unity_probe::{
-    prefab::{
-        GearKeys, GearScene, JudgementDisplay, NoteColours, OriginalStage, PreviewEffects,
-        StageFrame, TriggerColour,
-    },
     AssetStore,
+    prefab::{
+        GearKeys, GearScene, HudDisplay, NoteColours, OriginalStage, PreviewEffects, StageFrame,
+        TriggerColour,
+    },
 };
 use std::{
     path::PathBuf,
     sync::{
+        Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -37,10 +41,16 @@ enum Update {
         release: Duration,
         visual_duration: Duration,
         demo_duration: Option<f64>,
+        has_fever: bool,
+        has_fever_flash: bool,
+        fever_release: Duration,
         frame: ColorImage,
         warnings: Vec<String>,
     },
-    Frame(ColorImage),
+    Frame {
+        image: ColorImage,
+        demo_fever_at: Option<f64>,
+    },
     Failed(String),
 }
 
@@ -53,9 +63,15 @@ pub struct OriginalStagePreview {
     clock: Option<Instant>,
     next_frame: Instant,
     keys: GearKeys,
-    last_sample: (u16, bool, u16, NoteColours, bool, PreviewEffects),
+    last_sample: (u16, bool, u16, NoteColours, bool, PreviewEffects, u8),
     demo_start: Option<Instant>,
     demo_duration: Option<f64>,
+    has_fever: bool,
+    has_fever_flash: bool,
+    fever_release: Duration,
+    fever: FeverState,
+    demo_fever_at: Option<f64>,
+    fever_triggered: bool,
     release: Duration,
     visual_duration: Duration,
     animate_until: Instant,
@@ -115,7 +131,7 @@ impl OriginalStagePreview {
                 sent
             };
             let run = || -> Result<(), String> {
-                let (stage, warnings) = {
+                let (stage, warnings, has_fever) = {
                     let mut store = AssetStore::new();
                     if !work.schema.is_empty() {
                         store.load_tpk(work.schema.as_ref())?;
@@ -150,16 +166,29 @@ impl OriginalStagePreview {
                             Err(error) => warnings.push(format!("{name}: {error}")),
                         }
                     }
+                    let fever = match store.load_source_fever(&work.aa) {
+                        Ok(fever) => fever,
+                        Err(error) => {
+                            warnings.push(format!("Fever: {error}"));
+                            None
+                        }
+                    };
+                    let has_fever = fever.is_some();
                     let stage = OriginalStage::new(gear, Some(notes), work.mode)?
-                        .with_effects(judgements, coolbombs);
-                    (stage, warnings)
+                        .with_effects(judgements, coolbombs)
+                        .with_fever(fever);
+                    (stage, warnings, has_fever)
                 };
                 let render = |frame| {
                     let [width, height] = FRAME_SIZE;
-                    let image = stage.frame(width as u32, height as u32, frame)?;
-                    Ok::<_, String>(ColorImage::from_rgba_unmultiplied(
-                        FRAME_SIZE,
-                        image.as_raw(),
+                    let (image, fever) =
+                        stage.frame_and_fever(width as u32, height as u32, frame)?;
+                    let demo_fever_at = fever.transition_at.filter(|_| {
+                        frame.demo_time.is_some() && frame.fever.level == 0 && fever.level != 0
+                    });
+                    Ok::<_, String>((
+                        ColorImage::from_rgba_unmultiplied(FRAME_SIZE, image.as_raw()),
+                        demo_fever_at,
                     ))
                 };
                 let message = Update::Ready {
@@ -172,6 +201,15 @@ impl OriginalStagePreview {
                     )
                     .unwrap_or_default(),
                     demo_duration: stage.demo_duration(),
+                    has_fever,
+                    has_fever_flash: stage.has_fever_flash(),
+                    fever_release: Duration::try_from_secs_f64(
+                        stage
+                            .gear
+                            .as_ref()
+                            .map_or(0.0, GearScene::fever_release_seconds),
+                    )
+                    .unwrap_or_default(),
                     visual_duration: Duration::try_from_secs_f64(stage.visual_duration())
                         .unwrap_or_default(),
                     frame: render(StageFrame {
@@ -181,12 +219,21 @@ impl OriginalStagePreview {
                         speed_tenths: speed,
                         colours,
                         effects,
-                    })?,
+                        fever: FeverState::default(),
+                    })?
+                    .0,
                     warnings,
                 };
                 if update(message) {
                     while let Ok(frame) = receive.recv() {
-                        if stop.load(Ordering::Relaxed) || !update(Update::Frame(render(frame)?)) {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let (image, demo_fever_at) = render(frame)?;
+                        if !update(Update::Frame {
+                            image,
+                            demo_fever_at,
+                        }) {
                             break;
                         }
                     }
@@ -208,9 +255,15 @@ impl OriginalStagePreview {
             clock: None,
             next_frame: Instant::now(),
             keys: GearKeys::default(),
-            last_sample: (0, false, speed, colours, false, effects),
+            last_sample: (0, false, speed, colours, false, effects, 0),
             demo_start: None,
             demo_duration: None,
+            has_fever: false,
+            has_fever_flash: false,
+            fever_release: Duration::ZERO,
+            fever: FeverState::default(),
+            demo_fever_at: None,
+            fever_triggered: false,
             release: Duration::ZERO,
             visual_duration: Duration::ZERO,
             animate_until: Instant::now(),
@@ -219,6 +272,10 @@ impl OriginalStagePreview {
             warnings: Vec::new(),
             error: None,
         })
+    }
+
+    pub fn take_fever_trigger(&mut self) -> bool {
+        std::mem::take(&mut self.fever_triggered)
     }
 
     pub fn show(
@@ -236,6 +293,9 @@ impl OriginalStagePreview {
                     release,
                     visual_duration,
                     demo_duration,
+                    has_fever,
+                    has_fever_flash,
+                    fever_release,
                     frame,
                     warnings,
                 } => {
@@ -243,6 +303,9 @@ impl OriginalStagePreview {
                     self.release = release;
                     self.visual_duration = visual_duration;
                     self.demo_duration = demo_duration;
+                    self.has_fever = has_fever;
+                    self.has_fever_flash = has_fever_flash;
+                    self.fever_release = fever_release;
                     self.warnings = warnings;
                     self.clock = Some(now);
                     self.texture = Some(ui.ctx().load_texture(
@@ -251,10 +314,20 @@ impl OriginalStagePreview {
                         egui::TextureOptions::LINEAR,
                     ));
                 }
-                Update::Frame(frame) => {
+                Update::Frame {
+                    image,
+                    demo_fever_at,
+                } => {
                     self.waiting = false;
                     if let Some(texture) = &mut self.texture {
-                        texture.set(frame, egui::TextureOptions::LINEAR);
+                        texture.set(image, egui::TextureOptions::LINEAR);
+                    }
+                    if let Some((start, when)) = self.demo_start.zip(demo_fever_at) {
+                        let age = (now - start).as_secs_f64() - when;
+                        if self.demo_fever_at != Some(when) && (0.0..0.2).contains(&age) {
+                            self.fever_triggered = true;
+                        }
+                        self.demo_fever_at = Some(when);
                     }
                 }
                 Update::Failed(error) => {
@@ -266,33 +339,22 @@ impl OriginalStagePreview {
 
         self.controls(ui, now, colours);
         if self.request.judgement.is_some() {
-            ui.horizontal(|ui| {
-                let label = match effects.judgement {
-                    JudgementDisplay::Front => "Front",
-                    JudgementDisplay::Back => "Behind notes",
-                    JudgementDisplay::Off => "Off",
-                };
-                egui::ComboBox::from_label("Judgement")
-                    .selected_text(label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut effects.judgement,
-                            JudgementDisplay::Front,
-                            "Front",
-                        );
-                        ui.selectable_value(
-                            &mut effects.judgement,
-                            JudgementDisplay::Back,
-                            "Behind notes",
-                        );
-                        ui.selectable_value(&mut effects.judgement, JudgementDisplay::Off, "Off");
-                    });
-                ui.add(
-                    egui::DragValue::new(&mut effects.judgement_position)
-                        .range(-2..=12)
-                        .prefix("Position "),
-                );
-            });
+            hud_controls(
+                ui,
+                "Judgement",
+                &mut effects.judgement,
+                &mut effects.judgement_position,
+                -2..=12,
+            );
+        }
+        if self.has_fever {
+            hud_controls(
+                ui,
+                "Fever HUD",
+                &mut effects.fever,
+                &mut effects.fever_position,
+                -5..=9,
+            );
         }
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let painter = ui.painter_at(rect);
@@ -365,8 +427,9 @@ impl OriginalStagePreview {
             *colours,
             demo_time.is_some(),
             *effects,
+            self.fever.level,
         );
-        let playing = self.animated || sample.0 != 0 || sample.1 || sample.4;
+        let playing = self.animated || sample.0 != 0 || sample.1 || sample.4 || sample.6 > 0;
         if self.waiting || ui.input(|input| input.viewport().minimized == Some(true)) {
             return;
         }
@@ -378,6 +441,7 @@ impl OriginalStagePreview {
                 speed_tenths: speed,
                 colours: *colours,
                 effects: *effects,
+                fever: self.fever,
             };
             if self.frames.try_send(frame).is_err() {
                 self.error = Some("Original stage preview worker exited".into());
@@ -413,6 +477,31 @@ impl OriginalStagePreview {
                 .clicked()
             {
                 self.demo_start = (!playing).then_some(now);
+                self.demo_fever_at = None;
+            }
+            if !playing && self.has_fever {
+                let caption = match self.fever.level {
+                    0 => "Fever".to_owned(),
+                    6 => "Fever ×5 flash".to_owned(),
+                    level => format!("Fever ×{level}"),
+                };
+                if ui
+                    .button(caption)
+                    .on_hover_text("Click to cycle the preview multiplier")
+                    .clicked()
+                {
+                    if let Some(clock) = self.clock {
+                        let level = match self.fever.level {
+                            0 => 2,
+                            5 if !self.has_fever_flash => 0,
+                            6 => 0,
+                            level => level + 1,
+                        };
+                        self.fever.select(level, (now - clock).as_secs_f64());
+                        self.fever_triggered = level != 0;
+                        self.animate_until = self.animate_until.max(now + self.fever_release);
+                    }
+                }
             }
             let note = respect2mania::layout::component_name("note", &self.request.note);
             ui.small(note);
@@ -452,4 +541,32 @@ impl OriginalStagePreview {
             }
         });
     }
+}
+
+fn hud_controls(
+    ui: &mut egui::Ui,
+    name: &str,
+    display: &mut HudDisplay,
+    position: &mut i8,
+    range: std::ops::RangeInclusive<i8>,
+) {
+    ui.horizontal(|ui| {
+        let label = match display {
+            HudDisplay::Front => "Front",
+            HudDisplay::Back => "Behind notes",
+            HudDisplay::Off => "Off",
+        };
+        egui::ComboBox::from_label(name)
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(display, HudDisplay::Front, "Front");
+                ui.selectable_value(display, HudDisplay::Back, "Behind notes");
+                ui.selectable_value(display, HudDisplay::Off, "Off");
+            });
+        ui.add(
+            egui::DragValue::new(position)
+                .range(range)
+                .prefix("Position "),
+        );
+    });
 }

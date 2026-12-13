@@ -8,6 +8,7 @@ const HEADER_BPM: f64 = 120.0;
 const TICKS_PER_MEASURE: u32 = 192;
 const BREAK_DAMAGE: f64 = 0.0625;
 const MAX_RECOVERY: f64 = 0.005;
+const FEVER_FULL_CHARGE: u16 = 46 * 20;
 
 pub fn button_tracks(mode: usize) -> Option<&'static [u8]> {
     match mode {
@@ -129,6 +130,7 @@ impl Cue {
                 track,
                 grade,
                 contact: false,
+                weight: 0,
             });
             return;
         }
@@ -137,6 +139,7 @@ impl Cue {
             track,
             grade: self.grade,
             contact: true,
+            weight: if self.hold { 1 } else { 2 },
         });
         if !self.hold {
             return;
@@ -149,6 +152,7 @@ impl Cue {
                     track,
                     grade: 0,
                     contact: false,
+                    weight: 2,
                 },
             ),
             Some(HoldEnding::Late { release, judgement }) => (
@@ -158,6 +162,7 @@ impl Cue {
                     track,
                     grade: 1,
                     contact: false,
+                    weight: 2,
                 },
             ),
             None => (
@@ -167,6 +172,7 @@ impl Cue {
                     track,
                     grade: self.grade,
                     contact: true,
+                    weight: 2,
                 },
             ),
         };
@@ -184,6 +190,7 @@ impl Cue {
                 track,
                 grade: self.grade,
                 contact: true,
+                weight: 1,
             });
         }
         hits.extend(tail);
@@ -196,6 +203,28 @@ pub struct DemoHit {
     pub track: u8,
     pub grade: u8,
     pub contact: bool,
+    pub weight: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FeverState {
+    pub level: u8,
+    pub transition_at: Option<f64>,
+    pub gear_transition_at: Option<f64>,
+    pub progress: f64,
+}
+
+impl FeverState {
+    pub fn select(&mut self, level: u8, time: f64) {
+        let level = level.min(6);
+        if (self.level == 0) != (level == 0) {
+            self.gear_transition_at = Some(time);
+        }
+        if self.level != level {
+            self.level = level;
+            self.transition_at = Some(time);
+        }
+    }
 }
 
 pub struct DemoChart {
@@ -335,6 +364,29 @@ impl DemoChart {
 
     pub fn health_changes(&self) -> &[(f64, f64)] {
         &self.health_changes
+    }
+
+    pub fn fever(&self, time: f64, initial_level: u8) -> FeverState {
+        let automatic = initial_level == 0;
+        let mut state = FeverState::default();
+        state.select(initial_level, 0.0);
+        let mut charge = 0;
+        let mut hits = self.hits(time).iter().peekable();
+        while let Some(hit) = hits.next() {
+            if hit.grade == 0 {
+                state.select(0, hit.when);
+            } else if automatic && hit.grade >= 60 {
+                charge += u16::from(hit.weight) * u16::from(hit.grade / 10);
+            }
+            if charge >= FEVER_FULL_CHARGE && hits.peek().is_none_or(|next| next.when != hit.when) {
+                charge = 0;
+                state.level = (state.level + 1).clamp(2, 6);
+                state.transition_at = Some(hit.when);
+                state.gear_transition_at = Some(hit.when);
+            }
+        }
+        state.progress = f64::from(charge) / f64::from(FEVER_FULL_CHARGE);
+        state
     }
 
     /// A displayed speed of 1.0 stores ten speed units. The original

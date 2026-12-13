@@ -46,7 +46,7 @@ pub struct FrameArt{
     pub image:Arc<RgbaImage>,pub pivot:[f64;2],pub slice:Option<Slice>,
 }
 #[derive(Clone,Copy,Debug)]
-pub enum Timing{Static,Automatic{fps:f64,looping:bool},Beat{cycles_per_measure:f64,idle_fps:f64,looping:bool}}
+pub enum Timing{Static,Automatic{fps:f64,looping:bool},Beat{cycles_per_measure:f64,idle_fps:f64,looping:bool},Triggered{fps:f64,looping:bool,beat:Option<f64>}}
 #[derive(Clone,Copy,Debug)]
 pub struct BeatOpacity{pub cycles_per_measure:f64,pub mode:u8}
 #[derive(Clone,Debug)]
@@ -104,22 +104,27 @@ impl AnimatedLayer{
         layer
     }
 
-    pub fn authored_layer(&self, elapsed: f64, measure: Option<f64>, pose: Pose, resize: bool) -> Option<Layer> {
+    pub fn authored_layer(&self, elapsed: f64, measure: Option<f64>, pose: Pose, resize: bool, trigger_age: Option<f64>) -> Option<Layer> {
         let frames = self.frames.len();
-        let automatic = |fps, looping| {
-            let index = (elapsed * fps) as usize;
+        let timed = |seconds, fps, looping| {
+            let index = (seconds * fps) as usize;
             if looping { index % frames } else { index.min(frames - 1) }
         };
+        let beat_frame = |measure: f64, rate: f64| ((measure * rate).rem_euclid(1.0) * frames as f64) as usize;
         let frame = if frames == 0 {
             usize::MAX
         } else {
             match self.timing {
                 Timing::Static => usize::MAX,
-                Timing::Automatic { fps, looping } => automatic(fps, looping),
+                Timing::Automatic { fps, looping } => timed(elapsed, fps, looping),
                 Timing::Beat { cycles_per_measure, idle_fps, looping } => match measure {
-                    Some(measure) => ((measure * cycles_per_measure).rem_euclid(1.0) * frames as f64) as usize,
-                    None if idle_fps > 0.0 => automatic(idle_fps, looping),
+                    Some(measure) => beat_frame(measure, cycles_per_measure),
+                    None if idle_fps > 0.0 => timed(elapsed, idle_fps, looping),
                     None => usize::MAX,
+                },
+                Timing::Triggered { fps, looping, beat } => match trigger_age {
+                    Some(age) => timed(age, fps, looping),
+                    None => measure.zip(beat).map_or(usize::MAX, |(measure, rate)| beat_frame(measure, rate)),
                 },
             }
         };

@@ -1,6 +1,6 @@
 //! DJMAX source note objects, sampled in their authored Unity coordinates.
 use super::{
-    idle_decorations::{GearKeys, GearScene},
+    idle_decorations::{GearFrame, GearKeys, GearScene},
     original_effects::{PreviewEffects, SourceCoolbombs, SourceJudgements},
     sprite_scene::SpriteCache,
     *,
@@ -8,7 +8,9 @@ use super::{
 use respect2mania::{
     decoration::{self, AnimatedLayer, FrameArt, MaskMode, StaticMask},
     legacy_animation::Scene,
-    original_demo::{button_tracks, DemoChart, NotePosition, SIDE_TRACKS, TRIGGER_TRACKS},
+    original_demo::{
+        DemoChart, FeverState, NotePosition, SIDE_TRACKS, TRIGGER_TRACKS, button_tracks,
+    },
     scene_render::{self, Bounds, Draw, Viewport},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,6 +115,7 @@ impl MovingSpriteScene {
                 sample.measure,
                 poses[source.node],
                 source.resizable,
+                None,
             )?;
             let width = sprite.rect.width();
             let mut height = sprite.rect.height();
@@ -271,6 +274,7 @@ pub struct StageFrame {
     pub speed_tenths: u16,
     pub colours: NoteColours,
     pub effects: PreviewEffects,
+    pub fever: FeverState,
 }
 
 pub struct OriginalStage {
@@ -279,6 +283,7 @@ pub struct OriginalStage {
     chart: DemoChart,
     judgements: SourceJudgements,
     coolbombs: SourceCoolbombs,
+    fever: Option<SourceFever>,
 }
 
 impl OriginalStage {
@@ -294,6 +299,7 @@ impl OriginalStage {
             chart,
             judgements: SourceJudgements::default(),
             coolbombs: SourceCoolbombs::default(),
+            fever: None,
         })
     }
 
@@ -304,6 +310,11 @@ impl OriginalStage {
     ) -> Self {
         self.judgements = judgements;
         self.coolbombs = coolbombs;
+        self
+    }
+
+    pub fn with_fever(mut self, fever: Option<SourceFever>) -> Self {
+        self.fever = fever;
         self
     }
 
@@ -320,7 +331,21 @@ impl OriginalStage {
         self.notes.as_ref().map(|_| self.chart.duration())
     }
 
+    pub fn has_fever_flash(&self) -> bool {
+        self.gear.as_ref().is_some_and(GearScene::has_fever_flash)
+    }
+
     pub fn frame(&self, width: u32, height: u32, state: StageFrame) -> Result<RgbaImage, String> {
+        self.frame_and_fever(width, height, state)
+            .map(|(image, _)| image)
+    }
+
+    pub fn frame_and_fever(
+        &self,
+        width: u32,
+        height: u32,
+        state: StageFrame,
+    ) -> Result<(RgbaImage, FeverState), String> {
         if !state.elapsed.is_finite()
             || state
                 .demo_time
@@ -334,6 +359,9 @@ impl OriginalStage {
             height,
         };
         let mut draws = Vec::new();
+        let fever = state.demo_time.map_or(state.fever, |time| {
+            self.chart.fever(time, state.fever.level)
+        });
         if let Some(gear) = &self.gear {
             let (time, measure, keys, health_changes) = match state.demo_time {
                 Some(time) => (
@@ -346,15 +374,25 @@ impl OriginalStage {
             };
             draws.extend(gear.draws(
                 view,
-                time,
-                measure,
-                &keys,
-                state.speed_tenths,
-                health_changes,
+                GearFrame {
+                    elapsed: time,
+                    measure,
+                    keys: &keys,
+                    speed_tenths: state.speed_tenths,
+                    health_changes,
+                    fever,
+                },
             )?);
         }
         if let Some(notes) = &self.notes {
             draws.extend(notes.preview_draws(view, &state, &self.chart)?);
+        }
+        if let Some(source) = &self.fever {
+            draws.extend(source.draws(
+                state.demo_time.unwrap_or(state.elapsed),
+                fever,
+                state.effects,
+            ));
         }
         if self.visual_duration() > 0.0 {
             let (time, contacts, last) = if let Some(time) = state.demo_time {
@@ -380,7 +418,9 @@ impl OriginalStage {
                 draws.extend(self.judgements.draws(view, time, hit, state.effects)?);
             }
         }
-        scene_render::render(view, &draws).map_err(|error| error.to_string())
+        scene_render::render(view, &draws)
+            .map(|image| (image, fever))
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -542,6 +582,7 @@ impl AssetStore {
             &nodes,
             &mut HashSet::new(),
             &HashMap::new(),
+            &HashMap::new(),
             &HashSet::new(),
             true,
         )?;
@@ -559,7 +600,7 @@ impl AssetStore {
             .enumerate()
             .filter(|(index, _)| visible[*index])
         {
-            let mut animations = self.sprite_animators(node, rates, &excluded)?;
+            let mut animations = self.sprite_animators(node, rates, &excluded, &excluded)?;
             for &id in &node.components {
                 match self.class_id(id)? {
                     331 => {

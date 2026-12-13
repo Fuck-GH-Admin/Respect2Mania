@@ -693,4 +693,7 @@ mod original_note_scene;
 pub use original_note_scene::{NoteColours, OriginalNoteScene, OriginalStage, StageFrame, TriggerColour};
 #[path = "original_effects.rs"]
 mod original_effects;
-pub use original_effects::{JudgementDisplay, PreviewEffects, SourceCoolbombs, SourceJudgements};
+pub use original_effects::{HudDisplay, PreviewEffects, SourceCoolbombs, SourceJudgements};
+#[path = "original_fever.rs"]
+mod original_fever;
+pub use original_fever::SourceFever;
