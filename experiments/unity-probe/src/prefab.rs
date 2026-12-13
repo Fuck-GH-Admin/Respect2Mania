@@ -711,7 +711,9 @@ mod original_fever;
 pub use original_fever::SourceFever;
 #[path = "result_accents.rs"]
 mod result_accents;
-pub use result_accents::ResultAccent;
+#[path = "sprite_overlay.rs"]
+mod sprite_overlay;
+pub use sprite_overlay::SpriteOverlay;
 #[path = "result_particles.rs"]
 mod result_particles;
 pub use result_particles::ResultEmitter;
@@ -721,3 +723,6 @@ pub use result_interlude::{RankFrames, ResultBadge, ResultPose, ResultRing, Resu
 #[path = "stage_interlude.rs"]
 mod stage_interlude;
 pub use stage_interlude::{ClearPose, CountdownArt, CountdownPose, ResumeCountdown, StageClear, StageInterludes};
+#[path = "stage_opening.rs"]
+mod stage_opening;
+pub use stage_opening::{Eyecatch, StageOpening};

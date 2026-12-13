@@ -50,11 +50,27 @@ impl AssetStore {
         tail_minimum: Option<f64>,
         cache: &mut SpriteCache,
     ) -> Result<Option<SourceSprite>, String> {
+        self.source_sprite_with_override(renderer, object, matrix, tail_minimum, cache, None)
+    }
+
+    pub(super) fn source_sprite_with_override(
+        &mut self,
+        renderer: ObjectId,
+        object: &UnityObject,
+        matrix: Affine,
+        tail_minimum: Option<f64>,
+        cache: &mut SpriteCache,
+        sprite_override: Option<ObjectId>,
+    ) -> Result<Option<SourceSprite>, String> {
         if !flag(object, "m_Enabled", true)? || integer(object, "m_SortingLayerID", 0)? != 0 {
             return Ok(None);
         }
-        let Some(id) = self.resolve_value(renderer.cab, property(object, "m_Sprite")?)? else {
-            return Ok(None);
+        let id = match sprite_override {
+            Some(id) => id,
+            None => match self.resolve_value(renderer.cab, property(object, "m_Sprite")?)? {
+                Some(id) => id,
+                None => return Ok(None),
+            },
         };
         let flip = [
             boolean(property(object, "m_FlipX")?)?,

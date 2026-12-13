@@ -1,10 +1,11 @@
 //! Cache the original interludes across Gear changes and paint their animation curves.
+use super::opening_preview::OpeningPreview;
 use eframe::egui::{self, pos2, vec2, Color32, ColorImage, Context, Painter, Rect, TextureHandle};
 use respect2mania::original_demo::{ClearEvent, DemoResult};
 use respect2mania_unity_probe::{
     prefab::{
-        RankFrames, ResultAccent, ResultEmitter, ResultPose, ResultScene, ResultWidget,
-        ResumeCountdown, StageClear, StageInterludes,
+        RankFrames, ResultEmitter, ResultPose, ResultScene, ResultWidget, ResumeCountdown,
+        SpriteOverlay, StageClear, StageInterludes,
     },
     AssetStore,
 };
@@ -19,6 +20,7 @@ enum Load {
     Ready {
         countdown: Option<Box<CountdownPreview>>,
         clear: Option<Box<ClearPreview>>,
+        opening: Box<OpeningPreview>,
     },
     Failed,
 }
@@ -72,6 +74,7 @@ impl InterludeCache {
                         .clear
                         .ok()
                         .map(|source| Box::new(ClearPreview::new(ctx, source, art.result.ok()))),
+                    opening: Box::new(OpeningPreview::new(ctx, art.opening)),
                 },
                 Err(mpsc::TryRecvError::Empty) => return,
                 _ => Load::Failed,
@@ -127,6 +130,13 @@ impl InterludeCache {
     pub fn clear(&self) -> Option<&ClearPreview> {
         match &self.state {
             Load::Ready { clear, .. } => clear.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn opening(&self) -> Option<&OpeningPreview> {
+        match &self.state {
+            Load::Ready { opening, .. } => Some(opening),
             _ => None,
         }
     }
@@ -327,12 +337,12 @@ impl ClearPreview {
 }
 
 struct AccentPreview {
-    source: ResultAccent,
+    source: SpriteOverlay,
     textures: Vec<TextureHandle>,
 }
 
 impl AccentPreview {
-    fn new(ctx: &Context, mut source: ResultAccent) -> Self {
+    fn new(ctx: &Context, mut source: SpriteOverlay) -> Self {
         let textures = std::mem::take(&mut source.art)
             .into_iter()
             .map(|sprite| {
@@ -655,7 +665,7 @@ fn format_points(points: u32) -> String {
     formatted
 }
 
-fn load_texture(
+pub(super) fn load_texture(
     ctx: &Context,
     label: &str,
     (width, height): (u32, u32),

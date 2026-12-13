@@ -1,5 +1,5 @@
 //! Native MaingameResultScene timing and the grade-specific NGUI animation.
-use super::{legacy_clips::read_keys, result_accents::ResultAccent, *};
+use super::{legacy_clips::read_keys, *};
 use respect2mania::{
     gear::Affine,
     original_demo::DemoScore,
@@ -114,8 +114,8 @@ pub struct ResultScene {
     pub fps: u32,
     pub ring: Option<ResultRing>,
     pub badge: Option<ResultBadge>,
-    pub shine: Option<ResultAccent>,
-    pub stars: Option<ResultAccent>,
+    pub shine: Option<SpriteOverlay>,
+    pub stars: Option<SpriteOverlay>,
     pub particles: Vec<ResultEmitter>,
 }
 

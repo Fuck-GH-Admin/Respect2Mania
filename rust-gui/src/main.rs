@@ -2,6 +2,7 @@
 mod export_preview;
 mod demo_playback;
 mod interlude_preview;
+mod opening_preview;
 mod original_stage;
 #[cfg(feature = "video")]
 mod media_preview;

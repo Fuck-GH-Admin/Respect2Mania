@@ -27,6 +27,7 @@ pub struct StageInterludes {
     pub countdown: Result<ResumeCountdown, String>,
     pub clear: Result<StageClear, String>,
     pub result: Result<ResultScene, String>,
+    pub opening: StageOpening,
 }
 
 pub struct StageClear {
@@ -140,6 +141,7 @@ impl AssetStore {
             countdown: assets.read_resume_countdown(cab),
             clear: assets.read_stage_clear(cab),
             result: assets.read_result_scene(cab),
+            opening: assets.read_stage_opening(cab),
         })
     }
 
@@ -277,7 +279,7 @@ impl AssetStore {
         Err(format!("Missing original resource {name}"))
     }
 
-    fn read_ngui_sprites<const N: usize>(
+    pub(super) fn read_ngui_sprites<const N: usize>(
         &mut self,
         cab: usize,
         material_name: &str,
@@ -421,7 +423,22 @@ fn interlude_registry() -> Result<InMemoryTypeTreeRegistry, String> {
     let schema = include_str!("../schemas/unity-6000.3.28f1-interludes.tsv");
     let mut registry = InMemoryTypeTreeRegistry::default();
     let invalid = || "Invalid built-in interlude TypeTree".to_owned();
-    for class in [1, 4, 21, 28, 48, 74, 111, 115, 198, 199, 212, 213, 224] {
+    for class in [
+        1,
+        4,
+        21,
+        28,
+        48,
+        74,
+        111,
+        115,
+        198,
+        199,
+        212,
+        213,
+        224,
+        SPRITE_ATLAS,
+    ] {
         let prefix = format!("{class}\t");
         let mut stack: Vec<TypeTreeNode> = Vec::new();
         let attach_last = |stack: &mut Vec<TypeTreeNode>| {

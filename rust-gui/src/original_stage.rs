@@ -1,5 +1,5 @@
 //! Interactive source-space preview of Gear and notes.
-use super::demo_playback::{DemoPlayback, Phase, FAILURE_REPLAY_DELAY};
+use super::demo_playback::{DemoPlayback, LeadIn, Phase, FAILURE_REPLAY_DELAY};
 use super::interlude_preview::{
     paint_result, ClearPreview, CountdownPreview, InterludeCache, RESULT_REVEAL_SECONDS,
 };
@@ -12,8 +12,8 @@ use respect2mania::{
 };
 use respect2mania_unity_probe::{
     prefab::{
-        GearKeys, GearScene, HudDisplay, NoteColours, OriginalStage, PreviewEffects, StageFrame,
-        TriggerColour,
+        GearKeys, GearScene, HudDisplay, NoteColours, OriginalStage, PreviewEffects, SpriteOverlay,
+        StageFrame, TriggerColour,
     },
     AssetStore,
 };
@@ -29,13 +29,27 @@ use std::{
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const FRAME_SIZE: [usize; 2] = [768, 432];
 const CLEAR_LEAD: f64 = 0.45;
+#[cfg(feature = "video")]
+const EYECATCH_SAMPLE_MS: f64 = 3400.0;
 
-#[derive(Default)]
 pub struct DemoOptions {
     profile: DemoProfile,
+    show_key_guide: bool,
     #[cfg(feature = "video")]
     background_level: u8,
     interludes: Option<InterludeCache>,
+}
+
+impl Default for DemoOptions {
+    fn default() -> Self {
+        Self {
+            profile: DemoProfile::default(),
+            show_key_guide: true,
+            #[cfg(feature = "video")]
+            background_level: 0,
+            interludes: None,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -77,6 +91,8 @@ struct FrameRequest {
     generation: u64,
     pauses: Arc<Vec<f64>>,
     clearing: bool,
+    guide: Option<(Arc<SpriteOverlay>, f64)>,
+    show_score: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +102,7 @@ struct FrameSelection {
     speed: u16,
     colours: NoteColours,
     demo_playing: bool,
+    lead_in: bool,
     effects: PreviewEffects,
     fever_level: u8,
     demo_profile: DemoProfile,
@@ -225,10 +242,19 @@ impl OriginalStagePreview {
                         .with_fever(fever);
                     (stage, warnings, has_fever)
                 };
-                let render = |frame: StageFrame, pauses: &[f64]| {
+                let render = |frame: StageFrame,
+                              pauses: &[f64],
+                              guide: Option<(&SpriteOverlay, f64)>,
+                              show_score| {
                     let [width, height] = FRAME_SIZE;
-                    let (image, fever) =
-                        stage.frame_and_fever(width as u32, height as u32, frame, pauses)?;
+                    let (image, fever) = stage.frame_with_guide(
+                        width as u32,
+                        height as u32,
+                        frame,
+                        pauses,
+                        guide,
+                        show_score,
+                    )?;
                     let demo_fever_at = fever.transition_at.filter(|_| {
                         frame.demo_time.is_some() && frame.fever.level == 0 && fever.level != 0
                     });
@@ -272,6 +298,8 @@ impl OriginalStagePreview {
                             fever: FeverState::default(),
                         },
                         &[],
+                        None,
+                        true,
                     )?
                     .0,
                     warnings,
@@ -282,6 +310,8 @@ impl OriginalStagePreview {
                         generation,
                         pauses,
                         clearing,
+                        guide,
+                        show_score,
                     }) = receive.recv()
                     {
                         if stop.load(Ordering::Relaxed) {
@@ -290,7 +320,12 @@ impl OriginalStagePreview {
                         let demo_result = clearing.then(|| {
                             stage.demo_result(state.demo_profile, state.fever.level, &pauses)
                         });
-                        let (image, demo_fever_at) = render(state, &pauses)?;
+                        let (image, demo_fever_at) = render(
+                            state,
+                            &pauses,
+                            guide.as_ref().map(|(guide, age)| (guide.as_ref(), *age)),
+                            show_score,
+                        )?;
                         if !update(Update::Frame {
                             generation,
                             image,
@@ -472,6 +507,7 @@ impl OriginalStagePreview {
         }
         #[cfg(feature = "video")]
         self.media_controls(ui, effects, options, now);
+        self.begin_demo(now, options);
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let painter = ui.painter_at(rect);
         self.paint_stage(&painter, rect, options, now);
@@ -504,7 +540,17 @@ impl OriginalStagePreview {
             let age = now.saturating_duration_since(since).as_secs_f64();
             demo_time = Some(position + age.min(CLEAR_LEAD));
         }
-        let down = if demo_time.is_some() || ui.ctx().wants_keyboard_input() {
+        let lead = self.demo.lead_in(now);
+        let guide = lead.as_ref().and_then(|lead| lead.guide).and_then(|age| {
+            options
+                .interludes
+                .as_ref()?
+                .opening()?
+                .guides
+                .get(&self.request.mode)
+                .map(|guide| (Arc::clone(guide), age))
+        });
+        let down = if self.demo.phase.is_some() || ui.ctx().wants_keyboard_input() {
             0
         } else {
             ui.input(|input| {
@@ -540,12 +586,14 @@ impl OriginalStagePreview {
             speed,
             colours: *colours,
             demo_playing: demo_time.is_some(),
+            lead_in: lead.is_some(),
             effects: *effects,
             fever_level: self.fever.level,
             demo_profile: options.profile,
         };
         let playing = match self.demo.phase {
             Some(Phase::Playing { .. }) => true,
+            Some(Phase::LeadIn { .. }) => guide.is_some(),
             Some(Phase::Clearing { since, .. }) => {
                 now.saturating_duration_since(since).as_secs_f64() < CLEAR_LEAD
             }
@@ -578,6 +626,8 @@ impl OriginalStagePreview {
                     generation: self.generation,
                     pauses: self.demo.pauses.clone(),
                     clearing,
+                    guide,
+                    show_score: lead.is_none(),
                 })
                 .is_err()
             {
@@ -627,7 +677,7 @@ impl OriginalStagePreview {
                 if active {
                     self.stop_demo();
                 } else {
-                    self.start_demo(now);
+                    self.start_demo();
                 }
             }
             if duration.is_some() {
@@ -641,7 +691,7 @@ impl OriginalStagePreview {
                         }
                     });
                 if *profile != before && self.demo.phase.is_some() {
-                    self.start_demo(now);
+                    self.start_demo();
                 }
             }
             match self.demo.phase {
@@ -658,12 +708,16 @@ impl OriginalStagePreview {
                     let delay = CLEAR_LEAD + intro.map_or(0.0, ClearPreview::duration) + reveal;
                     self.replay_control(ui, now, since, Duration::from_secs_f64(delay));
                 }
+                Some(Phase::Preparing) => {
+                    ui.spinner();
+                }
+                Some(Phase::LeadIn { .. }) => {}
                 Some(phase) => {
                     let label = match phase {
                         Phase::Playing { .. } => "Pause",
                         Phase::Paused { .. } => "Resume",
                         Phase::Resuming { .. } => "Cancel resume",
-                        Phase::Failed { .. } | Phase::Clearing { .. } => unreachable!(),
+                        _ => unreachable!(),
                     };
                     let key = !ui.ctx().wants_keyboard_input()
                         && ui.input(|input| input.key_pressed(egui::Key::Escape));
@@ -688,6 +742,10 @@ impl OriginalStagePreview {
                 }
                 None => {}
             }
+            ui.add_enabled(
+                self.demo.phase.is_none(),
+                egui::Checkbox::new(&mut options.show_key_guide, "Key guide"),
+            );
             if self.demo.phase.is_none() && self.has_fever {
                 let caption = match self.fever.level {
                     0 => "Fever".to_owned(),
@@ -765,13 +823,54 @@ impl OriginalStagePreview {
             .add_enabled(remaining.is_zero(), egui::Button::new("Replay demo"))
             .clicked()
         {
-            self.start_demo(now);
+            self.start_demo();
         }
     }
 
-    fn start_demo(&mut self, now: Instant) {
+    fn start_demo(&mut self) {
         self.stop_demo();
-        self.demo.start(now);
+        self.demo.prepare();
+    }
+
+    fn begin_demo(&mut self, now: Instant, options: &DemoOptions) {
+        if !matches!(self.demo.phase, Some(Phase::Preparing))
+            || options
+                .interludes
+                .as_ref()
+                .is_some_and(InterludeCache::pending)
+        {
+            return;
+        }
+        let opening = options
+            .interludes
+            .as_ref()
+            .and_then(InterludeCache::opening);
+        let guide = opening
+            .filter(|_| options.show_key_guide)
+            .and_then(|opening| opening.guides.get(&self.request.mode))
+            .map_or(0.0, |guide| guide.duration());
+        let timing = LeadIn {
+            guide,
+            ..LeadIn::default()
+        };
+        #[cfg(feature = "video")]
+        let timing = if let Some(eyecatch) = opening
+            .and_then(|opening| opening.eyecatch.as_ref())
+            .filter(|_| options.background_level > 0)
+        {
+            match &self.background {
+                Some(video) if video.texture().is_some() => LeadIn {
+                    eyecatch: eyecatch.duration(),
+                    ..timing
+                },
+                Some(video) if video.error().is_some() => timing,
+                _ => return,
+            }
+        } else {
+            timing
+        };
+        self.demo.start(now, timing);
+        self.refresh_frame();
     }
 
     fn stop_demo(&mut self) {
@@ -802,6 +901,28 @@ impl OriginalStagePreview {
         painter.rect_filled(field, 0.0, Color32::from_rgb(12, 16, 26));
         let paint =
             |texture, color| super::export_preview::paint(painter, texture, field, false, color);
+        let opening = options
+            .interludes
+            .as_ref()
+            .and_then(InterludeCache::opening);
+        let lead = self.demo.lead_in(now);
+        if lead.is_some() {
+            painter.rect_filled(field, 0.0, Color32::BLACK);
+            painter.ctx().request_repaint_after(FRAME_INTERVAL);
+        }
+        #[cfg(feature = "video")]
+        let card = lead
+            .as_ref()
+            .and_then(|lead| lead.eyecatch)
+            .zip(opening.and_then(|opening| opening.eyecatch.as_ref()))
+            .zip(self.background.as_ref().and_then(MediaPreview::texture));
+        #[cfg(feature = "video")]
+        if let Some((((time, opacity), eyecatch), video)) =
+            card.filter(|(((_, opacity), _), _)| *opacity >= 1.0)
+        {
+            eyecatch.paint(painter, field, video, time, opacity);
+            return;
+        }
         if let Some(Phase::Clearing { since, .. }) = self.demo.phase {
             let age = now.saturating_duration_since(since).as_secs_f64() - CLEAR_LEAD;
             if age >= 0.0 {
@@ -873,8 +994,21 @@ impl OriginalStagePreview {
                 }
             }
         }
+        #[cfg(feature = "video")]
+        let background_off = options.background_level == 0;
+        #[cfg(not(feature = "video"))]
+        let background_off = true;
+        if lead.is_none() && background_off && self.demo.position(now).is_some() {
+            if let Some(texture) = opening.and_then(|opening| opening.background.as_ref()) {
+                paint(texture, Color32::WHITE);
+            }
+        }
         if let Some(texture) = &self.texture {
             paint(texture, Color32::WHITE);
+        }
+        #[cfg(feature = "video")]
+        if let Some((((time, opacity), eyecatch), video)) = card {
+            eyecatch.paint(painter, field, video, time, opacity);
         }
         if let Some(Phase::Resuming { since, .. }) = self.demo.phase {
             if let Some(countdown) = options
@@ -941,11 +1075,12 @@ impl OriginalStagePreview {
         });
 
         use respect2mania_unity_probe::stage_video::StageVideo;
-        let Some(position) = self.demo.position(now) else {
+        if self.demo.phase.is_none() {
             self.background = None;
             self.failure = None;
             return;
-        };
+        }
+        let position = self.demo.position(now).unwrap_or(0.0);
         let request = &self.request;
         let preload = |kind, audio| {
             MediaPreview::preload(
@@ -971,10 +1106,34 @@ impl OriginalStagePreview {
             let background = self
                 .background
                 .get_or_insert_with(|| preload(StageVideo::Background, false));
+            if matches!(self.demo.phase, Some(Phase::Preparing))
+                && options
+                    .interludes
+                    .as_ref()
+                    .is_some_and(InterludeCache::pending)
+            {
+                return;
+            }
+            let preparing_card = matches!(self.demo.phase, Some(Phase::Preparing))
+                && options
+                    .interludes
+                    .as_ref()
+                    .and_then(InterludeCache::opening)
+                    .and_then(|opening| opening.eyecatch.as_ref())
+                    .is_some();
+            let playing_card = self
+                .demo
+                .lead_in(now)
+                .is_some_and(|lead| lead.eyecatch.is_some());
+            let sample_ms = if preparing_card || playing_card {
+                EYECATCH_SAMPLE_MS
+            } else {
+                (position - self.background_start).max(0.0) * 1000.0
+            };
             background.follow_chart(
                 ui.ctx(),
                 now,
-                (position - self.background_start).max(0.0) * 1000.0,
+                sample_ms,
                 matches!(self.demo.phase, Some(Phase::Clearing { since, .. })
                     if now.saturating_duration_since(since).as_secs_f64() >= CLEAR_LEAD),
             );

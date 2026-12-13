@@ -10,6 +10,7 @@ pub(super) enum ClipRoute {
     FeverRest,
     Event,
     ResultAccent,
+    KeyGuide(ObjectId),
     Health(super::original_health::HealthEvent),
     Fever { event: usize, settle: bool },
     Key(usize),
@@ -237,6 +238,8 @@ impl AssetStore {
                     ));
                 }
                 clips
+            } else if let Some(ClipRoute::KeyGuide(clip)) = route {
+                vec![(self.read(clip)?, None, route)]
             } else if matches!(route, Some(ClipRoute::Key(_))) {
                 self.key_clips(player, &state, reference)?
                     .into_iter()
@@ -302,7 +305,7 @@ impl AssetStore {
                         wrap: wrap_mode,
                         settle: settle && wrap != 2,
                     },
-                    (Some(ClipRoute::ResultAccent), _) => Playback::Once,
+                    (Some(ClipRoute::ResultAccent | ClipRoute::KeyGuide(_)), _) => Playback::Once,
                     (None, 2) => Playback::Loop,
                     (None, 4) => Playback::PingPong,
                     (None, _) if authored_time => Playback::Once,

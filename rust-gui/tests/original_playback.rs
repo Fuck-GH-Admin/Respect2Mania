@@ -128,3 +128,48 @@ fn original_result_reads_native_ring_layout_badge_and_all_rank_animations() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires the original DJMAX installation"]
+fn opening_and_all_button_guides_use_the_installed_sprites_and_timing() {
+    let aa = PathBuf::from(env::var_os("R2M_DJMAX_AA").expect("R2M_DJMAX_AA"));
+    let opening = AssetStore::load_stage_interludes(&aa, None)
+        .unwrap()
+        .opening;
+    assert_eq!(opening.background.unwrap().dimensions(), (1920, 1080));
+    let eyecatch = opening.eyecatch.unwrap();
+    assert_eq!(eyecatch.plate.dimensions(), (277, 124));
+    assert_eq!(eyecatch.progress.dimensions(), (2, 2));
+    assert_eq!(eyecatch.shine.dimensions(), (60, 4));
+    assert_eq!(eyecatch.duration(), 1.0);
+    assert_eq!(eyecatch.reveal(0.2), 0.0);
+    assert!((eyecatch.reveal(0.45) - 0.743433).abs() < 1e-6);
+    assert_eq!(eyecatch.reveal(0.7), 1.0);
+
+    let guides = opening.guides.unwrap();
+    for (mode, count, lane) in [
+        (4, 12, -180.0),
+        (5, 16, -192.0),
+        (6, 16, -200.0),
+        (8, 20, -200.0),
+    ] {
+        let guide = &guides[&mode];
+        assert_eq!(guide.duration(), 2.0);
+        assert!(guide.poses(0.0).is_empty());
+        let steady = guide.poses(1.0);
+        assert_eq!(steady.len(), count);
+        assert!(steady
+            .iter()
+            .all(|pose| pose.colour[3] == 204 && !pose.additive));
+        assert!(steady
+            .iter()
+            .any(|pose| (pose.matrix.0[4] - lane).abs() < 1e-6));
+        let leaving = guide.poses(1.9);
+        // 8B shoulders finish fading ahead of the six central buttons.
+        assert_eq!(leaving.len(), if mode == 8 { 16 } else { count });
+        let fade: std::collections::BTreeSet<_> =
+            leaving.iter().map(|pose| pose.colour[3]).collect();
+        assert_eq!(fade, std::collections::BTreeSet::from([2, 74]));
+        assert!(guide.poses(2.0).is_empty());
+    }
+}

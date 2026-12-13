@@ -364,8 +364,20 @@ impl OriginalStage {
         &self,
         width: u32,
         height: u32,
+        state: StageFrame,
+        pauses: &[f64],
+    ) -> Result<(RgbaImage, FeverState), String> {
+        self.frame_with_guide(width, height, state, pauses, None, true)
+    }
+
+    pub fn frame_with_guide(
+        &self,
+        width: u32,
+        height: u32,
         mut state: StageFrame,
         pauses: &[f64],
+        guide: Option<(&SpriteOverlay, f64)>,
+        show_score: bool,
     ) -> Result<(RgbaImage, FeverState), String> {
         if !state.elapsed.is_finite()
             || state
@@ -405,23 +417,23 @@ impl OriginalStage {
                 ),
                 None => (state.elapsed, None, state.keys, &[][..]),
             };
-            draws.extend(
-                gear.draws(
-                    view,
-                    GearFrame {
-                        elapsed: time,
-                        measure,
-                        keys: &keys,
-                        speed_tenths: state.speed_tenths,
-                        health_changes,
-                        fever,
-                        score: state
+            draws.extend(gear.draws(
+                view,
+                GearFrame {
+                    elapsed: time,
+                    measure,
+                    keys: &keys,
+                    speed_tenths: state.speed_tenths,
+                    health_changes,
+                    fever,
+                    score: show_score.then(|| {
+                        state
                             .demo_time
-                            .map_or_else(Default::default, |time| chart.score(time)),
-                        transparency: state.effects.gear_transparency,
-                    },
-                )?,
-            );
+                            .map_or_else(Default::default, |time| chart.score(time))
+                    }),
+                    transparency: state.effects.gear_transparency,
+                },
+            )?);
         }
         if let Some(notes) = &self.notes {
             draws.extend(notes.preview_draws(view, &state, chart)?);
@@ -456,6 +468,16 @@ impl OriginalStage {
             if let Some(hit) = last {
                 draws.extend(self.judgements.draws(view, time, hit, state.effects)?);
             }
+        }
+        if let Some((overlay, age)) = guide {
+            draws.extend(
+                decoration::authored_draws(
+                    view,
+                    overlay.layers(age).map(|layer| (layer, MaskMode::None)),
+                    &[],
+                )
+                .map_err(|error| error.to_string())?,
+            );
         }
         scene_render::render(view, &draws)
             .map(|image| (image, fever))

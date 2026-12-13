@@ -142,7 +142,7 @@ pub(super) struct GearFrame<'a> {
     pub speed_tenths: u16,
     pub health_changes: &'a [(f64, f64)],
     pub fever: FeverState,
-    pub score: DemoScore,
+    pub score: Option<DemoScore>,
     pub transparency: u8,
 }
 
@@ -189,7 +189,7 @@ impl GearScene {
     ) -> Result<RgbaImage, String> {
         let view = Viewport { bounds: Self::VIEW, width, height };
         let draws = self.draws(view, GearFrame {
-            elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: DemoScore::default(), transparency: 0,
+            elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()), transparency: 0,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
@@ -245,9 +245,10 @@ impl GearScene {
                 }
                 Some((layer, mode))
             });
-        let points = score.points.to_string();
-        let rate = format!("{:.2}%", score.rate);
-        let text = self.score_text.iter().flat_map(|(node, display)| {
+        let values = score.unwrap_or_default();
+        let points = values.points.to_string();
+        let rate = format!("{:.2}%", values.rate);
+        let text = self.score_text.iter().filter(|_| score.is_some()).flat_map(|(node, display)| {
             display.layers(poses[*node], &points, &rate).map(|glyph| (glyph, MaskMode::None))
         });
         decoration::authored_draws(view, layers.chain(text), &masks).map_err(|error| error.to_string())
