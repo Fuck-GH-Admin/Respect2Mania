@@ -691,7 +691,7 @@ fn read_sprite_mesh(rd:&UnityValue,little:bool)->Result<respect2mania::sprite_me
 #[path="idle_decorations.rs"]
 mod idle_decorations;
 pub(crate) use idle_decorations::DecorationSource;
-pub use idle_decorations::{GearKeys, GearScene};
+pub use idle_decorations::{GearKeys, GearScene, SideAlarm, SideSettings};
 #[path = "legacy_clips.rs"]
 mod legacy_clips;
 #[path="original_health.rs"]
@@ -729,3 +729,6 @@ pub use stage_opening::{Eyecatch, StageOpening};
 #[path = "stage_awards.rs"]
 mod stage_awards;
 pub use stage_awards::StageAwards;
+#[path = "original_timing.rs"]
+mod original_timing;
+pub use original_timing::{SourceTimingHud, TimingPreset, TimingSettings, TimingStyle};

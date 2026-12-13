@@ -8,12 +8,15 @@ use super::media_preview::MediaPreview;
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 use respect2mania::{
     catalog::Catalog,
-    original_demo::{button_tracks, ClearEvent, DemoProfile, DemoResult, FeverState},
+    original_demo::{
+        button_tracks, ClearEvent, DemoProfile, DemoResult, FeverState, TRIGGER_TRACKS,
+    },
 };
 use respect2mania_unity_probe::{
     prefab::{
-        GearKeys, GearScene, HudDisplay, NoteColours, OriginalStage, PreviewEffects, SpriteOverlay,
-        StageAwards, StageFrame, StageOverlays, TriggerColour,
+        GearKeys, GearScene, HudDisplay, NoteColours, OriginalStage, PreviewEffects, SideAlarm,
+        SideSettings, SourceTimingHud, SpriteOverlay, StageAwards, StageFrame, StageOverlays,
+        TimingPreset, TimingSettings, TimingStyle, TriggerColour,
     },
     AssetStore,
 };
@@ -69,6 +72,8 @@ enum Update {
         release: Duration,
         visual_duration: Duration,
         demo_durations: Option<[f64; 4]>,
+        button_centers: [Option<f64>; 16],
+        has_side_warnings: bool,
         #[cfg(feature = "video")]
         background_start: f64,
         has_fever: bool,
@@ -94,6 +99,7 @@ struct FrameRequest {
     guide: Option<(Arc<SpriteOverlay>, f64)>,
     show_score: bool,
     awards: Option<Arc<StageAwards>>,
+    timing: Option<Arc<SourceTimingHud>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,6 +110,7 @@ struct FrameSelection {
     colours: NoteColours,
     demo_playing: bool,
     lead_in: bool,
+    has_timing: bool,
     effects: PreviewEffects,
     fever_level: u8,
     demo_profile: DemoProfile,
@@ -118,6 +125,9 @@ pub struct OriginalStagePreview {
     clock: Option<Instant>,
     next_frame: Instant,
     keys: GearKeys,
+    mouse_track: Option<u8>,
+    button_centers: [Option<f64>; 16],
+    has_side_warnings: bool,
     last_sample: Option<FrameSelection>,
     demo: DemoPlayback,
     generation: u64,
@@ -270,6 +280,8 @@ impl OriginalStagePreview {
                     )
                     .unwrap_or_default(),
                     demo_durations: stage.demo_durations(),
+                    button_centers: stage.button_centers(),
+                    has_side_warnings: stage.has_side_warnings(),
                     #[cfg(feature = "video")]
                     background_start: stage.background_start(),
                     has_fever,
@@ -309,6 +321,7 @@ impl OriginalStagePreview {
                         guide,
                         show_score,
                         awards,
+                        timing,
                     }) = receive.recv()
                     {
                         if stop.load(Ordering::Relaxed) {
@@ -326,6 +339,7 @@ impl OriginalStagePreview {
                                 award: awards
                                     .as_deref()
                                     .zip(demo_result.and_then(DemoResult::clear_event)),
+                                timing: timing.as_deref(),
                             },
                         )?;
                         if !update(Update::Frame {
@@ -355,6 +369,9 @@ impl OriginalStagePreview {
             clock: None,
             next_frame: Instant::now(),
             keys: GearKeys::default(),
+            mouse_track: None,
+            button_centers: [None; 16],
+            has_side_warnings: false,
             last_sample: None,
             demo: DemoPlayback::default(),
             generation: 0,
@@ -407,6 +424,8 @@ impl OriginalStagePreview {
                     release,
                     visual_duration,
                     demo_durations,
+                    button_centers,
+                    has_side_warnings,
                     #[cfg(feature = "video")]
                     background_start,
                     has_fever,
@@ -419,6 +438,8 @@ impl OriginalStagePreview {
                     self.release = release;
                     self.visual_duration = visual_duration;
                     self.demo_durations = demo_durations;
+                    self.button_centers = button_centers;
+                    self.has_side_warnings = has_side_warnings;
                     #[cfg(feature = "video")]
                     {
                         self.background_start = background_start;
@@ -507,10 +528,27 @@ impl OriginalStagePreview {
                 -5..=9,
             );
         }
+        if self.has_side_warnings {
+            side_warning_controls(ui, &mut effects.side_display);
+        }
+        if options
+            .interludes
+            .as_ref()
+            .and_then(InterludeCache::timing)
+            .is_some()
+        {
+            timing_controls(ui, &mut effects.timing);
+        }
         #[cfg(feature = "video")]
         self.media_controls(ui, effects, options, now);
         self.begin_demo(now, options);
-        let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+        let timing = options.interludes.as_ref().and_then(InterludeCache::timing);
+        let sense = if self.demo.phase.is_none() {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::hover()
+        };
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), sense);
         let painter = ui.painter_at(rect);
         self.paint_stage(&painter, rect, options, now);
         if let Some(text) = self
@@ -553,6 +591,7 @@ impl OriginalStagePreview {
                 .get(&self.request.mode)
                 .map(|guide| (Arc::clone(guide), age))
         });
+        let pointer_hit = self.pointer_hit(ui, rect, tracks);
         let down = if self.demo.phase.is_some() || ui.ctx().wants_keyboard_input() {
             0
         } else {
@@ -570,13 +609,25 @@ impl OriginalStagePreview {
                     .fold(0, |mask, track| mask | track)
             })
         };
+        let down = down | self.mouse_track.map_or(0, |track| 1 << track);
         let previous = self.keys.pressed();
         let elapsed = (now - clock).as_secs_f64();
         self.keys.set(down, elapsed);
-        if down & !previous != 0 {
-            self.animate_until = self
-                .animate_until
-                .max(now.checked_add(self.visual_duration).unwrap_or(now));
+        if let Some(hit) = pointer_hit {
+            self.keys
+                .report_hit(hit.track, elapsed, hit.grade, hit.offset);
+            self.refresh_frame();
+        }
+        if down & !previous != 0 || pointer_hit.is_some() {
+            let timing_duration = timing
+                .filter(|_| effects.timing.style != TimingStyle::Off)
+                .map_or(Duration::ZERO, |hud| {
+                    Duration::from_secs_f64(hud.duration())
+                });
+            self.animate_until = self.animate_until.max(
+                now.checked_add(self.visual_duration.max(timing_duration))
+                    .unwrap_or(now),
+            );
         }
         if previous & !down != 0 {
             self.animate_until = self
@@ -590,6 +641,7 @@ impl OriginalStagePreview {
             colours: *colours,
             demo_playing: demo_time.is_some(),
             lead_in: lead.is_some(),
+            has_timing: timing.is_some(),
             effects: *effects,
             fever_level: self.fever.level,
             demo_profile: options.profile,
@@ -638,6 +690,7 @@ impl OriginalStagePreview {
                     guide,
                     show_score: lead.is_none(),
                     awards,
+                    timing: timing.cloned(),
                 })
                 .is_err()
             {
@@ -653,6 +706,61 @@ impl OriginalStagePreview {
             ui.ctx()
                 .request_repaint_after(self.next_frame.saturating_duration_since(now));
         }
+    }
+
+    fn pointer_hit(&mut self, ui: &egui::Ui, rect: Rect, tracks: &[u8]) -> Option<PointerHit> {
+        use egui::PointerButton::{Primary, Secondary};
+        let (position, held, left, right, mods) = ui.input(|input| {
+            (
+                input.pointer.interact_pos(),
+                input.pointer.button_down(Primary),
+                input.pointer.button_pressed(Primary),
+                input.pointer.button_pressed(Secondary),
+                input.modifiers,
+            )
+        });
+        if self.demo.phase.is_some() || !held || right {
+            self.mouse_track = None;
+        }
+        if self.demo.phase.is_some() || !(left || right) {
+            return None;
+        }
+
+        let field = stage_field(rect);
+        let position = position.filter(|&position| field.contains(position))?;
+        if field.width() <= 0.0 {
+            return None;
+        }
+        let x = f64::from((position.x - field.center().x) / field.width()) * 1920.0;
+        let candidates = if self.request.mode == 8 {
+            if mods.ctrl {
+                &TRIGGER_TRACKS[..]
+            } else {
+                &tracks[1..tracks.len() - 1]
+            }
+        } else {
+            tracks
+        };
+        let (track, _) = candidates
+            .iter()
+            .filter_map(|&track| {
+                self.button_centers[usize::from(track)].map(|center| (track, (x - center).abs()))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))?;
+        if right {
+            return Some(PointerHit {
+                track,
+                grade: 0,
+                offset: None,
+            });
+        }
+        self.mouse_track = held.then_some(track);
+        let offset = mods.shift.then_some(if x < 0.0 { -2.5 } else { 2.5 });
+        Some(PointerHit {
+            track,
+            grade: if offset.is_some() { 80 } else { 100 },
+            offset,
+        })
     }
 
     fn controls(
@@ -914,9 +1022,7 @@ impl OriginalStagePreview {
         now: Instant,
     ) {
         painter.rect_filled(rect, 0.0, Color32::from_rgb(16, 19, 28));
-        let size = egui::vec2(FRAME_SIZE[0] as f32, FRAME_SIZE[1] as f32);
-        let scale = (rect.width() / size.x).min(rect.height() / size.y);
-        let field = Rect::from_center_size(rect.center(), size * scale);
+        let field = stage_field(rect);
         painter.rect_filled(field, 0.0, Color32::from_rgb(12, 16, 26));
         let paint =
             |texture, color| super::export_preview::paint(painter, texture, field, false, color);
@@ -1164,6 +1270,93 @@ impl OriginalStagePreview {
             self.background = None;
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct PointerHit {
+    track: u8,
+    grade: u8,
+    offset: Option<f64>,
+}
+
+fn stage_field(rect: Rect) -> Rect {
+    let size = egui::vec2(FRAME_SIZE[0] as f32, FRAME_SIZE[1] as f32);
+    let scale = (rect.width() / size.x).min(rect.height() / size.y);
+    Rect::from_center_size(rect.center(), size * scale)
+}
+
+fn side_warning_controls(ui: &mut egui::Ui, settings: &mut SideSettings) {
+    let choices = [
+        (SideAlarm::Full, "Panel and light"),
+        (SideAlarm::Panel, "Panel only"),
+        (SideAlarm::Light, "Light only"),
+        (SideAlarm::Off, "Off"),
+    ];
+    ui.horizontal(|ui| {
+        let caption = choices
+            .iter()
+            .find(|(alarm, _)| *alarm == settings.alarm)
+            .map(|(_, caption)| *caption)
+            .unwrap_or("Off");
+        egui::ComboBox::from_label("Side warnings")
+            .selected_text(caption)
+            .show_ui(ui, |ui| {
+                for (alarm, label) in choices {
+                    ui.selectable_value(&mut settings.alarm, alarm, label);
+                }
+            });
+        ui.add_enabled(
+            matches!(settings.alarm, SideAlarm::Full | SideAlarm::Panel),
+            egui::DragValue::new(&mut settings.panel_position)
+                .range(-4..=6)
+                .prefix("Position "),
+        );
+    });
+}
+
+fn timing_controls(ui: &mut egui::Ui, settings: &mut TimingSettings) {
+    const STYLES: [(TimingStyle, &str); 7] = [
+        (TimingStyle::Both, "Indicator and text"),
+        (TimingStyle::Indicator, "Indicator"),
+        (TimingStyle::Text, "Text"),
+        (TimingStyle::Off, "Off"),
+        (TimingStyle::BothBack, "Indicator and text behind notes"),
+        (TimingStyle::IndicatorBack, "Indicator behind notes"),
+        (TimingStyle::TextBack, "Text behind notes"),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        let caption = STYLES
+            .iter()
+            .find(|(style, _)| *style == settings.style)
+            .map(|(_, caption)| *caption)
+            .unwrap_or("Off");
+        egui::ComboBox::from_label("Timing")
+            .selected_text(caption)
+            .show_ui(ui, |ui| {
+                for (style, caption) in STYLES {
+                    ui.selectable_value(&mut settings.style, style, caption);
+                }
+            });
+        ui.add_enabled_ui(settings.style != TimingStyle::Off, |ui| {
+            let names = ["NORMAL", "HARD", "MAX"];
+            egui::ComboBox::from_id_salt("DJMAX timing preset")
+                .selected_text(names[settings.preset as usize])
+                .show_ui(ui, |ui| {
+                    for (preset, name) in
+                        [TimingPreset::Normal, TimingPreset::Hard, TimingPreset::Max]
+                            .into_iter()
+                            .zip(names)
+                    {
+                        ui.selectable_value(&mut settings.preset, preset, name);
+                    }
+                });
+            ui.add(
+                egui::DragValue::new(&mut settings.position)
+                    .range(-6..=8)
+                    .prefix("Position "),
+            );
+        });
+    });
 }
 
 fn hud_controls(

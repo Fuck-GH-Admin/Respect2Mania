@@ -29,6 +29,7 @@ pub struct StageInterludes {
     pub result: Result<ResultScene, String>,
     pub opening: StageOpening,
     pub awards: Result<StageAwards, String>,
+    pub timing: Result<Option<SourceTimingHud>, String>,
 }
 
 pub struct StageClear {
@@ -144,6 +145,7 @@ impl AssetStore {
             result: assets.read_result_scene(cab),
             opening: assets.read_stage_opening(cab),
             awards: assets.load_stage_awards(aa),
+            timing: assets.load_source_timing(aa),
         })
     }
 

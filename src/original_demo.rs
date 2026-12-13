@@ -10,6 +10,7 @@ const BREAK_DAMAGE: f64 = 0.0625;
 const MAX_RECOVERY: f64 = 0.005;
 const FEVER_FULL_CHARGE: u16 = 46 * 20;
 const MAX_SCORE: u64 = 1_000_000;
+const SIDE_WARNING_LEAD_SECONDS: f64 = 1.5;
 
 pub fn button_tracks(mode: usize) -> Option<&'static [u8]> {
     match mode {
@@ -46,6 +47,7 @@ struct Cue {
     missed_at: Option<f64>,
     grade: u8,
     late_key: Option<(f64, f64)>,
+    timing_offset: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,6 +76,7 @@ impl Cue {
             missed_at: None,
             grade: 100,
             late_key: None,
+            timing_offset: None,
         }
     }
 
@@ -210,6 +213,26 @@ impl Cue {
         hits.extend(tail);
     }
 
+    fn append_timing(self, events: &mut Vec<TimingInput>) {
+        if let Some(when) = self.missed_at {
+            events.push(TimingInput::new(
+                when,
+                u8::from(SIDE_TRACKS.contains(&self.track)),
+                None,
+            ));
+            return;
+        }
+        events.push(TimingInput::new(self.start, self.grade, self.timing_offset));
+        if self.hold {
+            let (when, grade) = match self.ending {
+                Some(HoldEnding::Broken { judgement, .. }) => (judgement, 0),
+                Some(HoldEnding::Late { judgement, .. }) => (judgement, 1),
+                None => (self.end, self.grade),
+            };
+            events.push(TimingInput::new(when, grade, None));
+        }
+    }
+
     fn append_scores(self, events: &mut Vec<(f64, u8)>) {
         if let Some(missed_at) = self.missed_at {
             let grade = u8::from(SIDE_TRACKS.contains(&self.track));
@@ -237,6 +260,24 @@ pub struct DemoHit {
     pub grade: u8,
     pub contact: bool,
     pub weight: u8,
+}
+
+/// A tap or a long-note endpoint that the FAST/SLOW meter can observe.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimingInput {
+    pub when: f64,
+    pub grade: u8,
+    pub offset: Option<f64>,
+}
+
+impl TimingInput {
+    pub fn new(when: f64, grade: u8, offset: Option<f64>) -> Self {
+        Self {
+            when,
+            grade,
+            offset: offset.or_else(|| (grade == 100).then_some(0.0)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -322,6 +363,8 @@ pub struct DemoChart {
     hits: Vec<DemoHit>,
     health_changes: Vec<(f64, f64)>,
     scores: Vec<(f64, DemoScore)>,
+    timing: Vec<TimingInput>,
+    side_warnings: [Vec<f64>; 2],
     duration: f64,
     clock: ChartClock,
 }
@@ -345,10 +388,21 @@ impl DemoChart {
         .expect("valid preview chart tempos");
         let mut hits = Vec::new();
         let mut scores = Vec::new();
+        let mut timing = Vec::new();
+        let mut side_warnings: [Vec<f64>; 2] = Default::default();
         for cue in &cues {
             cue.append_hits(&clock, &mut hits);
             cue.append_scores(&mut scores);
+            cue.append_timing(&mut timing);
+            if let Some(side) = SIDE_TRACKS.iter().position(|&track| track == cue.track) {
+                let head_tick = (clock.tick_at(cue.start) + 0.5).floor();
+                let start_tick = (head_tick - SIDE_WARNING_LEAD_SECONDS * clock.initial_rate())
+                    .ceil()
+                    .max(0.0);
+                side_warnings[side].push(clock.time_at(start_tick));
+            }
         }
+        timing.sort_by(|a, b| a.when.total_cmp(&b.when));
         hits.sort_by(|a, b| a.when.total_cmp(&b.when));
         scores.sort_by(|a, b| a.0.total_cmp(&b.0));
         let total = scores.len() as u64;
@@ -384,6 +438,8 @@ impl DemoChart {
             hits,
             health_changes,
             scores,
+            timing,
+            side_warnings,
             duration,
             clock,
         })
@@ -407,6 +463,7 @@ impl DemoChart {
         .into_iter()
         .map(|(index, start, len, grade)| Cue {
             grade,
+            timing_offset: (grade == 80).then_some(-2.5),
             ..Cue::new(track(index), start, len)
         })
         .collect();
@@ -482,6 +539,7 @@ impl DemoChart {
             cues.push(Cue {
                 end: time + 0.12,
                 grade: 30,
+                timing_offset: Some(if index % 2 == 0 { 7.5 } else { -7.5 }),
                 ..Cue::new(track(index), time, 0.0)
             });
         }
@@ -491,6 +549,7 @@ impl DemoChart {
                 DemoProfile::Perfect => {
                     cue.grade = 100;
                     cue.ending = None;
+                    cue.timing_offset = None;
                     cue.missed_at = None;
                     cue.late_key = None;
                 }
@@ -541,6 +600,17 @@ impl DemoChart {
         self.scores[..end]
             .last()
             .map_or(DemoScore::default(), |&(_, score)| score)
+    }
+
+    pub fn timing_inputs(&self, time: f64) -> &[TimingInput] {
+        &self.timing[..self.timing.partition_point(|event| event.when <= time)]
+    }
+
+    pub fn side_warnings(&self, time: f64) -> [Option<f64>; 2] {
+        self.side_warnings.each_ref().map(|times| {
+            let end = times.partition_point(|&start| start <= time);
+            times[..end].last().map(|start| time - start)
+        })
     }
 
     pub fn hits(&self, time: f64) -> &[DemoHit] {

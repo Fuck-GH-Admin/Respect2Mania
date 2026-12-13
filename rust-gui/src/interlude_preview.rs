@@ -5,7 +5,7 @@ use respect2mania::original_demo::{ClearEvent, DemoResult};
 use respect2mania_unity_probe::{
     prefab::{
         RankFrames, ResultEmitter, ResultPose, ResultScene, ResultWidget, ResumeCountdown,
-        SpriteOverlay, StageAwards, StageClear, StageInterludes,
+        SourceTimingHud, SpriteOverlay, StageAwards, StageClear, StageInterludes,
     },
     AssetStore,
 };
@@ -22,6 +22,7 @@ enum Load {
         clear: Option<Box<ClearPreview>>,
         opening: Box<OpeningPreview>,
         awards: Option<Arc<StageAwards>>,
+        timing: Option<Arc<SourceTimingHud>>,
     },
     Failed,
 }
@@ -77,6 +78,7 @@ impl InterludeCache {
                         .map(|source| Box::new(ClearPreview::new(ctx, source, art.result.ok()))),
                     opening: Box::new(OpeningPreview::new(ctx, art.opening)),
                     awards: art.awards.ok().map(Arc::new),
+                    timing: art.timing.ok().flatten().map(Arc::new),
                 },
                 Err(mpsc::TryRecvError::Empty) => return,
                 _ => Load::Failed,
@@ -146,6 +148,13 @@ impl InterludeCache {
     pub fn awards(&self) -> Option<&Arc<StageAwards>> {
         match &self.state {
             Load::Ready { awards, .. } => awards.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn timing(&self) -> Option<&Arc<SourceTimingHud>> {
+        match &self.state {
+            Load::Ready { timing, .. } => timing.as_ref(),
             _ => None,
         }
     }

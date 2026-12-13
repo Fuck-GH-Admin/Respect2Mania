@@ -11,6 +11,7 @@ pub(super) enum ClipRoute {
     Event,
     ResultAccent,
     KeyGuide(ObjectId),
+    SideWarning(usize),
     Health(super::original_health::HealthEvent),
     Fever { event: usize, settle: bool },
     Key(usize),
@@ -300,6 +301,11 @@ impl AssetStore {
                             }
                         }
                     }
+                    (Some(ClipRoute::SideWarning(event)), _) => Playback::Triggered {
+                        event,
+                        wrap: wrap_mode,
+                        settle: false,
+                    },
                     (Some(ClipRoute::Fever { event, settle }), _) => Playback::Triggered {
                         event,
                         wrap: wrap_mode,

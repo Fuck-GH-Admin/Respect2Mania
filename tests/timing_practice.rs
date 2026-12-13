@@ -231,3 +231,32 @@ fn original_clear_counts_combo_breaks_and_continue_penalty() {
         }
     }
 }
+
+#[test]
+fn original_timing_excludes_hold_ticks_and_preserves_deviations() {
+    use respect2mania::original_demo::{DemoChart, DemoProfile, TimingInput};
+
+    let mixed = DemoChart::with_profile(4, DemoProfile::Mixed).unwrap();
+    assert_eq!(
+        mixed.timing_inputs(1.75),
+        [TimingInput::new(1.15, 100, None), TimingInput::new(1.5, 100, None)]
+    );
+    assert!(mixed.hits(1.75).len() > mixed.timing_inputs(1.75).len());
+    let events = mixed.timing_inputs(55.0);
+    assert!(events.contains(&TimingInput::new(3.51, 80, Some(-2.5))));
+    assert!(events.contains(&TimingInput::new(45.70, 1, None)));
+    assert!(events.contains(&TimingInput::new(47.90, 0, None)));
+    assert!(events.contains(&TimingInput::new(50.46, 1, None)));
+    assert!(events.contains(&TimingInput::new(51.25, 30, Some(7.5))));
+    assert!(events.contains(&TimingInput::new(51.48, 30, Some(-7.5))));
+    let perfect = DemoChart::with_profile(8, DemoProfile::Perfect).unwrap();
+    assert!(perfect.timing_inputs(55.0).iter().all(|event| event.offset == Some(0.0)));
+    assert_eq!(mixed.side_warnings(6.0), [None, None]);
+    let [left, right] = mixed.side_warnings(7.5);
+    assert!((left.unwrap() - (7.5 - 6.166666666666667)).abs() < 1e-9);
+    assert!((right.unwrap() - (7.5 - 7.15625)).abs() < 1e-9);
+    assert_eq!(
+        DemoChart::with_side_tracks(4, DemoProfile::Mixed, [true, false]).unwrap().side_warnings(8.0)[1],
+        None
+    );
+}

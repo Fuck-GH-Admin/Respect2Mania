@@ -30,6 +30,8 @@ pub struct PreviewEffects {
     pub fever: HudDisplay,
     pub fever_position: i8,
     pub gear_transparency: u8,
+    pub timing: TimingSettings,
+    pub side_display: SideSettings,
 }
 
 impl Default for PreviewEffects {
@@ -41,6 +43,8 @@ impl Default for PreviewEffects {
             fever: HudDisplay::Front,
             fever_position: 0,
             gear_transparency: 0,
+            timing: TimingSettings::default(),
+            side_display: SideSettings::default(),
         }
     }
 }
@@ -91,13 +95,16 @@ impl SourceCoolbombs {
         time: f64,
         hits: &'a [Option<DemoHit>; 16],
     ) -> impl Iterator<Item = Draw> + 'a {
-        hits.iter().flatten().filter_map(move |hit| {
-            let layer = self
-                .tracks
-                .get(&(hit.track, hit.grade == 100))?
-                .layer(time - hit.when)?;
-            Some(Draw { layer, mask: None })
-        })
+        hits.iter()
+            .flatten()
+            .filter(|hit| hit.contact)
+            .filter_map(move |hit| {
+                let layer = self
+                    .tracks
+                    .get(&(hit.track, hit.grade == 100))?
+                    .layer(time - hit.when)?;
+                Some(Draw { layer, mask: None })
+            })
     }
 }
 

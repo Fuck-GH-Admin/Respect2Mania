@@ -79,11 +79,11 @@ impl ScoreText {
     }
 }
 
-struct TmpFont {
-    point_size: f64,
-    ascent: f64,
-    descent: f64,
-    glyphs: Arc<BTreeMap<char, Glyph>>,
+pub(super) struct TmpFont {
+    pub point_size: f64,
+    pub ascent: f64,
+    pub descent: f64,
+    pub glyphs: Arc<BTreeMap<char, Glyph>>,
 }
 
 impl AssetStore {
@@ -119,7 +119,7 @@ impl AssetStore {
             }
             let font = match fonts.entry(font) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(self.read_tmp_font(font)?),
+                Entry::Vacant(entry) => entry.insert(self.read_tmp_font(font, SCORE_CHARACTERS)?),
             };
             let transform = self.transform_of(id)?;
             let transform = self.read(transform)?;
@@ -235,7 +235,11 @@ impl AssetStore {
         Ok(None)
     }
 
-    fn read_tmp_font(&mut self, font: ObjectId) -> Result<TmpFont, String> {
+    pub(super) fn read_tmp_font(
+        &mut self,
+        font: ObjectId,
+        characters: &str,
+    ) -> Result<TmpFont, String> {
         let data = self.read(font)?;
         let face = property(&data, "m_FaceInfo")?;
         let point_size = number(field(face, "m_PointSize")?)?;
@@ -252,7 +256,7 @@ impl AssetStore {
             let Some(ch) = u32::try_from(get_int(entry, "m_Unicode")?)
                 .ok()
                 .and_then(char::from_u32)
-                .filter(|ch| SCORE_CHARACTERS.contains(*ch))
+                .filter(|ch| characters.contains(*ch))
             else {
                 continue;
             };

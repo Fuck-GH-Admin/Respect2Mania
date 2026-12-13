@@ -284,6 +284,7 @@ pub struct StageOverlays<'a> {
     pub guide: Option<(&'a SpriteOverlay, f64)>,
     pub hide_score: bool,
     pub award: Option<(&'a StageAwards, respect2mania::original_demo::ClearEvent)>,
+    pub timing: Option<&'a SourceTimingHud>,
 }
 
 pub struct OriginalStage {
@@ -344,6 +345,13 @@ impl OriginalStage {
             || self.notes.as_ref().is_some_and(OriginalNoteScene::animated)
     }
 
+    pub fn button_centers(&self) -> [Option<f64>; 16] {
+        std::array::from_fn(|index| {
+            let track = self.notes.as_ref()?.tracks[index].as_ref()?;
+            track.tap.motion.nodes.first().map(|node| node.position[0])
+        })
+    }
+
     pub fn demo_durations(&self) -> Option<[f64; 4]> {
         self.notes
             .as_ref()
@@ -352,6 +360,10 @@ impl OriginalStage {
 
     pub fn demo_result(&self, profile: DemoProfile, level: u8, pauses: &[f64]) -> DemoResult {
         self.charts[profile as usize].result(level, pauses)
+    }
+
+    pub fn has_side_warnings(&self) -> bool {
+        self.gear.as_ref().is_some_and(GearScene::has_side_warnings)
     }
 
     pub fn has_fever_flash(&self) -> bool {
@@ -423,23 +435,29 @@ impl OriginalStage {
                 ),
                 None => (state.elapsed, None, state.keys, &[][..]),
             };
-            draws.extend(gear.draws(
-                view,
-                GearFrame {
-                    elapsed: time,
-                    measure,
-                    keys: &keys,
-                    speed_tenths: state.speed_tenths,
-                    health_changes,
-                    fever,
-                    score: (!overlays.hide_score).then(|| {
-                        state
+            draws.extend(
+                gear.draws(
+                    view,
+                    GearFrame {
+                        elapsed: time,
+                        measure,
+                        keys: &keys,
+                        speed_tenths: state.speed_tenths,
+                        health_changes,
+                        fever,
+                        score: (!overlays.hide_score).then(|| {
+                            state
+                                .demo_time
+                                .map_or_else(Default::default, |time| chart.score(time))
+                        }),
+                        transparency: state.effects.gear_transparency,
+                        side_warnings: state
                             .demo_time
-                            .map_or_else(Default::default, |time| chart.score(time))
-                    }),
-                    transparency: state.effects.gear_transparency,
-                },
-            )?);
+                            .map_or([None; 2], |time| chart.side_warnings(time)),
+                        side_display: state.effects.side_display,
+                    },
+                )?,
+            );
         }
         if let Some(notes) = &self.notes {
             draws.extend(notes.preview_draws(view, &state, chart)?);
@@ -474,6 +492,18 @@ impl OriginalStage {
             if let Some(hit) = last {
                 draws.extend(self.judgements.draws(view, time, hit, state.effects)?);
             }
+        }
+        if let Some(timing) = overlays.timing {
+            let (samples, elapsed) = match state.demo_time {
+                Some(time) => (chart.timing_inputs(time), time),
+                None => (state.keys.manual_timing(), state.elapsed),
+            };
+            draws.extend(
+                timing
+                    .layers(samples, elapsed, state.effects.timing)
+                    .into_iter()
+                    .map(|layer| Draw { layer, mask: None }),
+            );
         }
         if let Some((overlay, age)) = overlays.guide {
             draws.extend(

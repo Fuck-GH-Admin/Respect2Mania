@@ -1,7 +1,7 @@
 //! Gear decoration extraction with authored automatic and beat-driven motion.
 use super::*;
 use super::legacy_clips::ClipRoute;
-use super::original_fever::{FEVER_LEVEL_OFFSET, FEVER_START_EVENT, FEVER_STOP_EVENT, gear_event_ages};
+use super::original_fever::{FEVER_LEVEL_OFFSET, FEVER_START_EVENT, FEVER_STOP_EVENT, GEAR_EVENT_COUNT, gear_event_ages};
 use super::original_health::{HealthBinding, HealthGauge};
 use super::original_score::ScoreText;
 use super::sprite_scene::{flag as optional_bool, integer as optional_integer, SpriteCache};
@@ -34,16 +34,17 @@ struct KeyGate {
 pub struct GearKeys {
     pressed: u16,
     changed: [Option<f64>; 16],
-    last_pressed: [Option<f64>; 16],
+    hits: [Option<respect2mania::original_demo::DemoHit>; 16],
+    timing: Option<respect2mania::original_demo::TimingInput>,
 }
 
 impl GearKeys {
     pub fn set(&mut self, pressed: u16, time: f64) {
-        for (index, changed) in self.changed.iter_mut().enumerate() {
+        for index in 0..self.changed.len() {
             if (self.pressed ^ pressed) & (1 << index) != 0 {
-                *changed = Some(time);
+                self.changed[index] = Some(time);
                 if pressed & (1 << index) != 0 {
-                    self.last_pressed[index] = Some(time);
+                    self.report_hit(index as u8, time, 100, None);
                 }
             }
         }
@@ -54,10 +55,19 @@ impl GearKeys {
         self.pressed
     }
 
+    pub fn report_hit(&mut self, track: u8, when: f64, grade: u8, offset: Option<f64>) {
+        if let Some(slot) = self.hits.get_mut(usize::from(track)) {
+            *slot = Some(respect2mania::original_demo::DemoHit { when, track, grade, contact: grade != 0, weight: 2 });
+            self.timing = Some(respect2mania::original_demo::TimingInput::new(when, grade, offset));
+        }
+    }
+
     pub(super) fn manual_hits(&self) -> [Option<respect2mania::original_demo::DemoHit>; 16] {
-        std::array::from_fn(|track| self.last_pressed[track].map(|when| {
-            respect2mania::original_demo::DemoHit { when, track: track as u8, grade: 100, contact: true, weight: 2 }
-        }))
+        self.hits
+    }
+
+    pub(super) fn manual_timing(&self) -> &[respect2mania::original_demo::TimingInput] {
+        self.timing.as_slice()
     }
 
     pub(super) fn from_demo(keys: [Option<(bool, f64)>; 16]) -> Self {
@@ -133,6 +143,63 @@ pub struct GearScene {
     backdrops: HashMap<usize, Backdrop>,
     health: Option<HealthGauge>,
     score_text: Vec<(usize, ScoreText)>,
+    warning_nodes: Vec<Option<WarningNode>>,
+    warning_durations: [f64; 2],
+}
+
+const WARNING_EVENT_OFFSET: usize = GEAR_EVENT_COUNT;
+const WARNING_PANEL_STEP: f64 = 60.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SideAlarm {
+    #[default]
+    Full,
+    Panel,
+    Light,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SideSettings {
+    pub alarm: SideAlarm,
+    pub panel_position: i8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WarningPart { Root, Panel, Light }
+
+#[derive(Clone, Copy)]
+struct WarningNode {
+    side: usize,
+    part: WarningPart,
+}
+
+impl WarningNode {
+    fn from_path(path: &[String]) -> Option<Self> {
+        if path.get(1)?.as_str() != "FgPanel" || path.get(2)?.as_str() != "AnalogGuide" {
+            return None;
+        }
+        let side = match path.get(3)?.as_str() {
+            "AnalogGuideL" => 0,
+            "AnalogGuideR" => 1,
+            _ => return None,
+        };
+        let part = match path.get(4).map(String::as_str) {
+            None => WarningPart::Root,
+            Some("bg_glow") => WarningPart::Light,
+            Some(_) => WarningPart::Panel,
+        };
+        Some(Self { side, part })
+    }
+
+    fn visible(self, alarm: SideAlarm) -> bool {
+        match alarm {
+            SideAlarm::Full => true,
+            SideAlarm::Panel => self.part != WarningPart::Light,
+            SideAlarm::Light => self.part != WarningPart::Panel,
+            SideAlarm::Off => false,
+        }
+    }
 }
 
 pub(super) struct GearFrame<'a> {
@@ -144,6 +211,8 @@ pub(super) struct GearFrame<'a> {
     pub fever: FeverState,
     pub score: Option<DemoScore>,
     pub transparency: u8,
+    pub side_warnings: [Option<f64>; 2],
+    pub side_display: SideSettings,
 }
 
 #[derive(Clone, Copy)]
@@ -183,6 +252,22 @@ impl GearScene {
         }).fold(0.0, f64::max)
     }
 
+    pub fn has_side_warnings(&self) -> bool {
+        self.warning_durations.iter().any(|duration| *duration > 0.0)
+    }
+
+    pub fn render_side_warning(
+        &self, view: Viewport, elapsed: f64, warnings: [Option<f64>; 2], display: SideSettings,
+    ) -> Result<RgbaImage, String> {
+        let keys = GearKeys::default();
+        let draws = self.draws(view, GearFrame {
+            elapsed, measure: None, keys: &keys, speed_tenths: 60,
+            health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()),
+            transparency: 0, side_warnings: warnings, side_display: display,
+        })?;
+        scene_render::render(view, &draws).map_err(|error| error.to_string())
+    }
+
     pub fn frame(
         &self, width: u32, height: u32, elapsed: f64, measure: Option<f64>, keys: &GearKeys,
         speed_tenths: u16,
@@ -190,36 +275,57 @@ impl GearScene {
         let view = Viewport { bounds: Self::VIEW, width, height };
         let draws = self.draws(view, GearFrame {
             elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()), transparency: 0,
+            side_warnings: [None; 2], side_display: SideSettings::default(),
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
 
     pub(super) fn draws(&self, view: Viewport, frame: GearFrame<'_>) -> Result<Vec<Draw>, String> {
-        let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score, transparency } = frame;
+        let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score, transparency,
+            side_warnings, side_display } = frame;
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
         }
         let elapsed = elapsed.max(0.0);
         let events: Vec<_> = self.channels.iter().map(|channel| channel.phase(keys, elapsed)).collect();
-        let hidden = |index| self.gates.get(index).copied().flatten().is_some_and(|gate: KeyGate| {
-            let down = keys.pressed & (1 << gate.track) != 0;
-            if gate.press {
-                let fading = gate.channel.and_then(|channel| events[channel]).is_some_and(|(phase, _)| phase == KeyPhase::Release);
-                !down && !fading
-            } else {
-                down
-            }
+        let sides: [Option<f64>; 2] = std::array::from_fn(|side| {
+            side_warnings[side].filter(|age| (0.0..self.warning_durations[side]).contains(age))
         });
+        let hidden = |index: usize| {
+            if let Some(node) = self.warning_nodes[index] {
+                if sides[node.side].is_none() || !node.visible(side_display.alarm) {
+                    return true;
+                }
+            }
+            self.gates[index].is_some_and(|gate| {
+                let down = keys.pressed & (1 << gate.track) != 0;
+                if gate.press {
+                    let fading = gate.channel.and_then(|channel| events[channel])
+                        .is_some_and(|(phase, _)| phase == KeyPhase::Release);
+                    !down && !fading
+                } else {
+                    down
+                }
+            })
+        };
         let health = self.health.as_ref().map(|gauge| gauge.frame(elapsed, health_changes));
         let fill_sprite = self.health.as_ref().and_then(|gauge| gauge.fill_sprite);
-        let mut ages = gear_event_ages(elapsed, fever);
+        let mut ages = [None; GEAR_EVENT_COUNT + 2];
+        ages[..GEAR_EVENT_COUNT].copy_from_slice(&gear_event_ages(elapsed, fever));
+        ages[WARNING_EVENT_OFFSET..].copy_from_slice(&sides);
         let mut overrides = &[][..];
         if let Some(health) = &health {
             ages[..health.ages.len()].copy_from_slice(&health.ages);
             overrides = &health.overrides;
         }
         let authored_events = AuthoredEvents { keys: &events, ages: &ages, overrides };
-        let poses = self.motion.sample_authored(elapsed, measure, authored_events, hidden).map_err(|error| error.to_string())?;
+        let mut poses = self.motion.sample_authored(elapsed, measure, authored_events, hidden).map_err(|error| error.to_string())?;
+        let panel_shift = f64::from(side_display.panel_position) * WARNING_PANEL_STEP;
+        for (pose, node) in poses.iter_mut().zip(&self.warning_nodes) {
+            if node.is_some_and(|node| node.part == WarningPart::Panel) {
+                pose.world.0[5] += panel_shift;
+            }
+        }
         let masks: Vec<_> = self.masks.iter().zip(&self.mask_nodes).filter_map(|(mask, &index)| {
             let pose = poses[index];
             pose.active.then(|| {
@@ -236,7 +342,8 @@ impl GearScene {
                     pose.style.alpha = alpha;
                     pose.style.playing_alpha = alpha;
                 }
-                let mut layer = layer.authored_layer(elapsed, measure, pose, resize, ages[FEVER_START_EVENT])?;
+                let event = self.warning_nodes[index].map_or(FEVER_START_EVENT, |node| WARNING_EVENT_OFFSET + node.side);
+                let mut layer = layer.authored_layer(elapsed, measure, pose, resize, ages[event])?;
                 if let Some(digits) = self.speed_art.get(&sprite) {
                     digits.update(&mut layer, speed_tenths, resize);
                 }
@@ -279,7 +386,7 @@ struct Bindings{
     score_text: HashMap<ObjectId, ScoreText>,
     beat_rates:HashMap<ObjectId,f64>, beat_alpha:HashMap<ObjectId,BeatOpacity>,
     triggered:HashSet<ObjectId>, clip_routes:HashMap<ObjectId,ClipRoute>, warnings:BTreeSet<String>,
-    fever_sprites: HashSet<ObjectId>, fever_variants: HashMap<ObjectId, Vec<(ObjectId, usize)>>,
+    event_sprites: HashSet<ObjectId>, fever_variants: HashMap<ObjectId, Vec<(ObjectId, usize)>>,
 }
 impl AssetStore{
     fn owner_or_object(&mut self,id:ObjectId)->Result<ObjectId,String>{
@@ -470,7 +577,7 @@ impl AssetStore{
                     if let Some(rows) = data.get("m_spriteAnimators") {
                         for row in array(rows)? {
                             if let Some(anim) = self.resolve_value(id.cab, row)? {
-                                if mode.is_some() { b.fever_sprites.insert(anim); }
+                                if mode.is_some() { b.event_sprites.insert(anim); }
                                 else { b.triggered.insert(anim); }
                             }
                         }
@@ -563,15 +670,31 @@ impl AssetStore{
     ) -> Result<(BTreeMap<Slot, SlotSource>, GearScene, Vec<String>), String> {
         let nodes=self.walk_gameobjects(root)?;
         let mut b=self.gear_bindings(nodes.first().ok_or("Empty Gear prefab")?, mode)?;
-        if mode.is_some() {
-            for node in &nodes {
-                if node.path.len() == 3 && node.path[1] == "FgPanel" && node.path[2] == "AnalogGuide" {
-                    b.hidden.insert(node.id);
+        let warning_nodes: Vec<_> = nodes.iter().map(|node| {
+            mode.and_then(|_| WarningNode::from_path(&node.path))
+        }).collect();
+        for (node, binding) in nodes.iter().zip(&warning_nodes) {
+            let Some(warning) = binding else { continue };
+            for &component in &node.components {
+                if self.class_id(component)? == 111 {
+                    b.clip_routes.insert(component, ClipRoute::SideWarning(WARNING_EVENT_OFFSET + warning.side));
+                } else if self.script_name(component)?.as_deref() == Some("SpriteAnimator") {
+                    b.event_sprites.insert(component);
                 }
             }
         }
         let score_text_nodes = b.score_text.iter().map(|(&node, text)| (node, text.animated_opacity.is_some())).collect();
         let motion = self.decoration_motion(&nodes, &mut b.hidden, &b.clip_routes, &b.fever_variants, &b.forced_active, &score_text_nodes, mode.is_some())?;
+        let mut warning_durations = [0.0_f64; 2];
+        for clip in &motion.clips {
+            if let Playback::Triggered { event, .. } = clip.playback {
+                if let Some(duration) = event.checked_sub(WARNING_EVENT_OFFSET)
+                    .and_then(|side| warning_durations.get_mut(side))
+                {
+                    *duration = duration.max(clip.duration);
+                }
+            }
+        }
         let mut channels: Vec<_> = b.channels.iter().map(|&track| KeyChannel { track, ..KeyChannel::default() }).collect();
         for clip in &motion.clips {
             if let Playback::Key { channel, phase, .. } = clip.playback {
@@ -611,7 +734,7 @@ impl AssetStore{
                 }
             }
             if mode.is_none() && (node.path.len()<3 || !matches!(node.path[1].as_str(),"GearPanel"|"FgPanel")){continue;}
-            let mut animators = self.sprite_animators(node, &b.beat_rates, &b.triggered, &b.fever_sprites)?;
+            let mut animators = self.sprite_animators(node, &b.beat_rates, &b.triggered, &b.event_sprites)?;
             let mut alpha=b.beat_alpha.get(&node.id).copied();
             for &renderer in &node.components{
                 if b.omitted.contains(&renderer)||self.class_id(renderer)?!=212{continue;}
@@ -643,6 +766,6 @@ impl AssetStore{
             }
         }
         let health = b.health.map(|gauge| gauge.bind(&nodes, &motion, health_sprite));
-        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text }, b.warnings.into_iter().collect()))
+        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text, warning_nodes, warning_durations }, b.warnings.into_iter().collect()))
     }
 }
