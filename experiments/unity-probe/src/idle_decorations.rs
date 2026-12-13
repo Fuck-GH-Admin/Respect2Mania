@@ -1,5 +1,6 @@
 //! Gear decoration extraction with authored automatic and beat-driven motion.
 use super::*;
+use super::gear_fog::FogEmitter;
 use super::legacy_clips::ClipRoute;
 use super::original_fever::{FEVER_LEVEL_OFFSET, FEVER_START_EVENT, FEVER_STOP_EVENT, GEAR_EVENT_COUNT, gear_event_ages};
 use super::original_health::{HealthBinding, HealthGauge};
@@ -146,6 +147,8 @@ pub struct GearScene {
     score_text: Vec<(usize, ScoreText)>,
     warning_nodes: Vec<Option<WarningNode>>,
     warning_durations: [f64; 2],
+    fog: Option<(FogEmitter, usize)>,
+    fog_icon: Option<usize>,
 }
 
 const WARNING_EVENT_OFFSET: usize = GEAR_EVENT_COUNT;
@@ -235,6 +238,7 @@ pub(super) struct GearFrame<'a> {
     pub side_warnings: [Option<f64>; 2],
     pub side_display: SideSettings,
     pub key_light: KeyLight,
+    pub fog_time: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -278,6 +282,8 @@ impl GearScene {
         self.warning_durations.iter().any(|duration| *duration > 0.0)
     }
 
+    pub fn has_fog(&self) -> bool { self.fog.is_some() }
+
     pub fn render_side_warning(
         &self, view: Viewport, elapsed: f64, warnings: [Option<f64>; 2], display: SideSettings,
     ) -> Result<RgbaImage, String> {
@@ -285,7 +291,7 @@ impl GearScene {
         let draws = self.draws(view, GearFrame {
             elapsed, measure: None, keys: &keys, speed_tenths: 60,
             health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()),
-            transparency: 0, side_warnings: warnings, side_display: display, key_light: KeyLight::Full,
+            transparency: 0, side_warnings: warnings, side_display: display, key_light: KeyLight::Full, fog_time: None,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
@@ -297,14 +303,14 @@ impl GearScene {
         let view = Viewport { bounds: Self::VIEW, width, height };
         let draws = self.draws(view, GearFrame {
             elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()), transparency: 0,
-            side_warnings: [None; 2], side_display: SideSettings::default(), key_light: KeyLight::Full,
+            side_warnings: [None; 2], side_display: SideSettings::default(), key_light: KeyLight::Full, fog_time: None,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
 
     pub(super) fn draws(&self, view: Viewport, frame: GearFrame<'_>) -> Result<Vec<Draw>, String> {
         let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score, transparency,
-            side_warnings, side_display, key_light } = frame;
+            side_warnings, side_display, key_light, fog_time } = frame;
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
         }
@@ -361,6 +367,9 @@ impl GearScene {
         }).collect();
         let layers = self.art.layers.iter().zip(&self.art.nodes).zip(&self.art.modes).enumerate()
             .filter_map(|(sprite, ((layer, &(index, resize)), &mode))| {
+                if self.fog_icon == Some(sprite) && fog_time.is_none() {
+                    return None;
+                }
                 let mut pose = poses[index];
                 if let Some(backdrop) = self.backdrops.get(&sprite) {
                     let alpha = Some(backdrop.opacity(transparency));
@@ -387,7 +396,14 @@ impl GearScene {
         let text = self.score_text.iter().filter(|_| score.is_some()).flat_map(|(node, display)| {
             display.layers(poses[*node], &points, &rate).map(|glyph| (glyph, MaskMode::None))
         });
-        decoration::authored_draws(view, layers.chain(text), &masks).map_err(|error| error.to_string())
+        let mut draws = decoration::authored_draws(view, layers.chain(text), &masks).map_err(|error| error.to_string())?;
+        if let Some(((fog, parent), time)) = self.fog.as_ref().zip(fog_time) {
+            let origin = poses[*parent];
+            if origin.active {
+                draws.extend(fog.layers(time, origin.world).into_iter().map(|layer| Draw { layer, mask: None }));
+            }
+        }
+        Ok(draws)
     }
 }
 
@@ -412,6 +428,7 @@ struct Bindings{
     speed_fields: HashMap<ObjectId, u16>,
     backdrops: HashMap<ObjectId, Backdrop>, initial_opacity: HashMap<ObjectId, u8>,
     health: Option<HealthBinding>,
+    fog: Option<FogEmitter>,
     score_text: HashMap<ObjectId, ScoreText>,
     beat_rates:HashMap<ObjectId,f64>, beat_alpha:HashMap<ObjectId,BeatOpacity>,
     triggered:HashSet<ObjectId>, clip_routes:HashMap<ObjectId,ClipRoute>, warnings:BTreeSet<String>,
@@ -529,6 +546,10 @@ impl AssetStore{
                 },
                 "SteamGearControllerV2"=>{
                     if mode.is_some() {
+                        match self.read_fog(id, &data) {
+                            Ok(fog) => b.fog = fog,
+                            Err(error) => { b.warnings.insert(format!("Original Gear fog: {error}")); }
+                        }
                         match self.read_gear_score_text(id, &data) {
                             Ok(text) => b.score_text = text,
                             Err(error) => { b.warnings.insert(format!("Original score text: {error}")); }
@@ -547,7 +568,7 @@ impl AssetStore{
                                 if mode.is_some() && matches!(key, "m_backgroundSprite" | "m_backgroundCover") {
                                     let role = if key == "m_backgroundSprite" { Backdrop::Background } else { Backdrop::Cover };
                                     b.backdrops.insert(renderer, role);
-                                } else {
+                                } else if !b.fog.as_ref().and_then(|fog| fog.icon).is_some_and(|(icon, _)| icon == renderer) {
                                     b.omitted.insert(renderer);
                                 }
                             }
@@ -742,6 +763,7 @@ impl AssetStore{
         let mut speed_art = HashMap::new();
         let mut backdrops = HashMap::new();
         let mut health_sprite = None;
+        let mut fog_icon = None;
         let mut score_text = Vec::new();
         let mut masks = Vec::new();
         let mut mask_nodes = Vec::new();
@@ -769,7 +791,9 @@ impl AssetStore{
             for &renderer in &node.components{
                 if b.omitted.contains(&renderer)||self.class_id(renderer)?!=212{continue;}
                 let object=self.read(renderer)?;
-                let Some(mut sprite) = self.source_sprite(renderer, &object, authored[index].world, None, &mut sprite_cache)? else { continue };
+                let fog_override = b.fog.as_ref().and_then(|fog| fog.icon)
+                    .filter(|&(icon, _)| icon == renderer).map(|(_, sprite)| sprite);
+                let Some(mut sprite) = self.source_sprite_with_override(renderer, &object, authored[index].world, None, &mut sprite_cache, fog_override)? else { continue };
                 let source = if mode.is_some() {
                     if let Some(&role) = b.backdrops.get(&renderer) {
                         backdrops.insert(art.layers.len(), role);
@@ -790,12 +814,19 @@ impl AssetStore{
                 if b.health.as_ref().is_some_and(|gauge| gauge.renderer == renderer) {
                     health_sprite = Some(source.layers.len());
                 }
+                if fog_override.is_some() {
+                    fog_icon = Some(source.layers.len());
+                }
                 source.modes.push(sprite.mask);
                 source.nodes.push((index, sprite.draw_mode != 0));
                 source.layers.push(self.animate_sprite(sprite, animators.remove(&renderer), alpha.take(), &mut sprite_cache)?);
             }
         }
         let health = b.health.map(|gauge| gauge.bind(&nodes, &motion, health_sprite));
-        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text, warning_nodes, warning_durations }, b.warnings.into_iter().collect()))
+        let fog = b.fog.and_then(|emitter| {
+            let parent = nodes.iter().position(|node| node.id == emitter.parent)?;
+            Some((emitter, parent))
+        });
+        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, backdrops, health, score_text, warning_nodes, warning_durations, fog, fog_icon }, b.warnings.into_iter().collect()))
     }
 }

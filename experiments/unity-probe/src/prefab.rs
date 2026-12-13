@@ -716,6 +716,8 @@ mod sprite_overlay;
 pub use sprite_overlay::SpriteOverlay;
 #[path = "result_particles.rs"]
 mod result_particles;
+#[path = "gear_fog.rs"]
+mod gear_fog;
 pub use result_particles::ResultEmitter;
 #[path = "result_interlude.rs"]
 mod result_interlude;

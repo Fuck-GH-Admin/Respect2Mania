@@ -193,7 +193,7 @@ impl AssetStore {
     }
 }
 
-fn min_max(module: &UnityValue, name: &str) -> Result<[f64; 2], String> {
+pub(super) fn min_max(module: &UnityValue, name: &str) -> Result<[f64; 2], String> {
     let value = field(module, name)?;
     Ok([
         number(field(value, "minScalar")?)?,
@@ -205,7 +205,7 @@ fn lerp([first, last]: [f64; 2], phase: f64) -> f64 {
     first + (last - first) * phase
 }
 
-fn gradient_keys<const N: usize>(
+pub(super) fn gradient_keys<const N: usize>(
     gradient: &UnityValue,
     channels: [&str; N],
     clock: &str,
@@ -227,7 +227,7 @@ fn gradient_keys<const N: usize>(
     Ok(keys)
 }
 
-fn gradient_sample<const N: usize>(keys: &[(f64, [f64; N])], time: f64) -> [f64; N] {
+pub(super) fn gradient_sample<const N: usize>(keys: &[(f64, [f64; N])], time: f64) -> [f64; N] {
     let index = keys.partition_point(|(key, _)| *key <= time);
     if index == 0 {
         keys[0].1

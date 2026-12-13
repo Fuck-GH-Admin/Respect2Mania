@@ -38,6 +38,7 @@ const EYECATCH_SAMPLE_MS: f64 = 3400.0;
 pub struct DemoOptions {
     profile: DemoProfile,
     show_key_guide: bool,
+    show_fog: bool,
     #[cfg(feature = "video")]
     background_level: u8,
     interludes: Option<InterludeCache>,
@@ -48,6 +49,7 @@ impl Default for DemoOptions {
         Self {
             profile: DemoProfile::default(),
             show_key_guide: true,
+            show_fog: false,
             #[cfg(feature = "video")]
             background_level: 0,
             interludes: None,
@@ -74,6 +76,7 @@ enum Update {
         demo_durations: Option<[f64; 4]>,
         button_centers: [Option<f64>; 16],
         has_side_warnings: bool,
+        has_fog: bool,
         #[cfg(feature = "video")]
         background_start: f64,
         has_fever: bool,
@@ -100,6 +103,7 @@ struct FrameRequest {
     show_score: bool,
     awards: Option<Arc<StageAwards>>,
     timing: Option<Arc<SourceTimingHud>>,
+    fog_time: Option<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +115,7 @@ struct FrameSelection {
     demo_playing: bool,
     lead_in: bool,
     has_timing: bool,
+    fog: bool,
     effects: PreviewEffects,
     fever_level: u8,
     demo_profile: DemoProfile,
@@ -128,6 +133,8 @@ pub struct OriginalStagePreview {
     mouse_track: Option<u8>,
     button_centers: [Option<f64>; 16],
     has_side_warnings: bool,
+    has_fog: bool,
+    fog_start: f64,
     last_sample: Option<FrameSelection>,
     demo: DemoPlayback,
     generation: u64,
@@ -282,6 +289,7 @@ impl OriginalStagePreview {
                     demo_durations: stage.demo_durations(),
                     button_centers: stage.button_centers(),
                     has_side_warnings: stage.has_side_warnings(),
+                    has_fog: stage.gear.as_ref().is_some_and(GearScene::has_fog),
                     #[cfg(feature = "video")]
                     background_start: stage.background_start(),
                     has_fever,
@@ -322,6 +330,7 @@ impl OriginalStagePreview {
                         show_score,
                         awards,
                         timing,
+                        fog_time,
                     }) = receive.recv()
                     {
                         if stop.load(Ordering::Relaxed) {
@@ -340,6 +349,7 @@ impl OriginalStagePreview {
                                     .as_deref()
                                     .zip(demo_result.and_then(DemoResult::clear_event)),
                                 timing: timing.as_deref(),
+                                fog_time,
                             },
                         )?;
                         if !update(Update::Frame {
@@ -372,6 +382,8 @@ impl OriginalStagePreview {
             mouse_track: None,
             button_centers: [None; 16],
             has_side_warnings: false,
+            has_fog: false,
+            fog_start: 0.0,
             last_sample: None,
             demo: DemoPlayback::default(),
             generation: 0,
@@ -426,6 +438,7 @@ impl OriginalStagePreview {
                     demo_durations,
                     button_centers,
                     has_side_warnings,
+                    has_fog,
                     #[cfg(feature = "video")]
                     background_start,
                     has_fever,
@@ -440,6 +453,7 @@ impl OriginalStagePreview {
                     self.demo_durations = demo_durations;
                     self.button_centers = button_centers;
                     self.has_side_warnings = has_side_warnings;
+                    self.has_fog = has_fog;
                     #[cfg(feature = "video")]
                     {
                         self.background_start = background_start;
@@ -612,6 +626,13 @@ impl OriginalStagePreview {
         let down = down | self.mouse_track.map_or(0, |track| 1 << track);
         let previous = self.keys.pressed();
         let elapsed = (now - clock).as_secs_f64();
+        let fog_time = if self.has_fog && options.show_fog {
+            demo_time
+                .or_else(|| self.demo.phase.is_none().then_some(elapsed))
+                .map(|time| (time - self.fog_start).max(0.0))
+        } else {
+            None
+        };
         self.keys.set(down, elapsed);
         if let Some(hit) = pointer_hit {
             self.keys
@@ -642,6 +663,7 @@ impl OriginalStagePreview {
             demo_playing: demo_time.is_some(),
             lead_in: lead.is_some(),
             has_timing: timing.is_some(),
+            fog: fog_time.is_some(),
             effects: *effects,
             fever_level: self.fever.level,
             demo_profile: options.profile,
@@ -655,6 +677,7 @@ impl OriginalStagePreview {
             Some(_) => false,
             None => {
                 self.animated
+                    || sample.fog
                     || sample.pressed != 0
                     || sample.effects_playing
                     || sample.fever_level > 0
@@ -691,6 +714,7 @@ impl OriginalStagePreview {
                     show_score: lead.is_none(),
                     awards,
                     timing: timing.cloned(),
+                    fog_time,
                 })
                 .is_err()
             {
@@ -897,6 +921,18 @@ impl OriginalStagePreview {
             if self.request.gear.is_some() {
                 key_light_controls(ui, key_light);
             }
+            if self.has_fog && ui.checkbox(&mut options.show_fog, "FOG").changed() {
+                self.fog_start = self.demo.position(now).unwrap_or_else(|| {
+                    if self.demo.phase.is_some() {
+                        0.0
+                    } else {
+                        self.clock.map_or(0.0, |clock| {
+                            now.saturating_duration_since(clock).as_secs_f64()
+                        })
+                    }
+                });
+                self.refresh_frame();
+            }
             if self.request.mode == 8 {
                 use TriggerColour::*;
                 let label = match colours.trigger {
@@ -952,6 +988,7 @@ impl OriginalStagePreview {
 
     fn start_demo(&mut self) {
         self.stop_demo();
+        self.fog_start = 0.0;
         self.demo.prepare();
     }
 
@@ -998,6 +1035,9 @@ impl OriginalStagePreview {
 
     fn stop_demo(&mut self) {
         self.demo.stop();
+        self.fog_start = self
+            .clock
+            .map_or(0.0, |clock| clock.elapsed().as_secs_f64());
         self.refresh_frame();
         self.demo_fever_at = None;
         self.fever_triggered = false;

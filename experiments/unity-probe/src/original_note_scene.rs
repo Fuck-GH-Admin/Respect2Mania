@@ -285,6 +285,7 @@ pub struct StageOverlays<'a> {
     pub hide_score: bool,
     pub award: Option<(&'a StageAwards, respect2mania::original_demo::ClearEvent)>,
     pub timing: Option<&'a SourceTimingHud>,
+    pub fog_time: Option<f64>,
 }
 
 pub struct OriginalStage {
@@ -456,6 +457,7 @@ impl OriginalStage {
                             .map_or([None; 2], |time| chart.side_warnings(time)),
                         side_display: state.effects.side_display,
                         key_light: state.effects.key_light,
+                        fog_time: overlays.fog_time,
                     },
                 )?,
             );
