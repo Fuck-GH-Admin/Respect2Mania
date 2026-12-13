@@ -230,7 +230,7 @@ impl AssetStore {
         })
     }
 
-    fn material_blend(
+    pub(super) fn material_blend(
         &mut self,
         renderer: ObjectId,
         object: &UnityObject,

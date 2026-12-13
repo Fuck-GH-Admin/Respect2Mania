@@ -10,6 +10,9 @@ fn clock_and_hold_count(){
     let ticks=clock.sustain_times(0.0,1.0,0.3,Some(1.0)).unwrap();
     assert_eq!(ticks.len(),9);close(ticks[0],10.0/96.0);close(ticks[1],20.0/96.0);
     for time in &ticks[2..]{close(*time,97.0/96.0);}
+    let crossing = clock.sustain_times(3.12, 4.30, 4.30, Some(4.30)).unwrap();
+    assert_eq!(crossing.len(), 8);
+    close(*crossing.last().unwrap(), 380.0 / 96.0);
     assert!(clock.sustain_times(0.0,0.01,0.01,None).unwrap().is_empty());
     assert!(ChartClock::new(&[(1.0,120.0)],192).is_err());
     assert!(ChartClock::new(&[(0.0,120.0),(0.0,180.0)],192).is_err());
@@ -34,6 +37,11 @@ fn original_demo_hold_positions_follow_chart_ticks() {
     assert_eq!(chart.keys(5.80)[3], Some((true, 5.75)));
     assert_eq!(chart.keys(5.95)[3], Some((false, 5.94)));
     close(chart.measure_lines(4.0, 60).next().unwrap(), POOL_Y);
+    assert!(chart.hits(3.51).iter().any(|hit| hit.track == 5 && hit.grade == 80 && hit.contact));
+    let missed = chart.hits(5.68).last().unwrap();
+    assert_eq!((missed.track, missed.grade, missed.contact), (3, 0, false));
+    let timed_out = chart.hits(50.46).last().unwrap();
+    assert_eq!((timed_out.track, timed_out.grade, timed_out.contact), (4, 1, false));
 }
 #[test]
 fn curves_and_tween(){

@@ -63,7 +63,8 @@ impl ChartClock{
             if budget>100_000{return Err(invalid("Hold sample budget exceeded"));}
             let next_tick=(self.tick_at(tail.max(finish))+0.5) as i64;
             let time=self.time_at(next_tick.saturating_add(1) as f64);
-            result.extend(std::iter::repeat(time).take(budget.saturating_sub(sent) as usize));
+            let remaining = (budget - sent).max(0) as usize;
+            result.extend(std::iter::repeat(time).take(remaining));
         }
         Ok(result)
     }

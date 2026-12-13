@@ -324,6 +324,15 @@ impl AssetStore{
         if available.is_empty(){return Err("No judgment sprite found".into());}
         Ok(available)
     }
+    pub fn load_coolbomb_prefab(
+        &mut self, aa: &Path, catalogue: &respect2mania::catalog::Catalog, name: &str,
+    ) -> Result<ObjectId, String> {
+        let assets = respect2mania::catalog::read_skin_sources(aa).map_err(|error| error.to_string())?;
+        let asset = assets.iter().find(|asset| asset.category == "coolbomb" && asset.name == name)
+            .or_else(|| catalogue.get("coolbomb")?.iter().find(|asset| asset.name == name))
+            .ok_or("Selected Coolbomb not found")?;
+        self.load_prefab(aa, asset)
+    }
     fn decode_effect(&mut self,animation:ObjectId)->Result<Option<respect2mania::skin_effects::Effect>,String>{
         let object=self.read(animation)?;
         let frames=array(property(&object,"m_sprites")?)?;
@@ -677,3 +686,6 @@ mod sprite_scene;
 #[path = "original_note_scene.rs"]
 mod original_note_scene;
 pub use original_note_scene::{NoteColours, OriginalNoteScene, OriginalStage, StageFrame, TriggerColour};
+#[path = "original_effects.rs"]
+mod original_effects;
+pub use original_effects::{JudgementDisplay, PreviewEffects, SourceCoolbombs, SourceJudgements};

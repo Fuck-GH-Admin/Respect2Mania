@@ -1,6 +1,7 @@
 //! DJMAX source note objects, sampled in their authored Unity coordinates.
 use super::{
     idle_decorations::{GearKeys, GearScene},
+    original_effects::{PreviewEffects, SourceCoolbombs, SourceJudgements},
     sprite_scene::SpriteCache,
     *,
 };
@@ -267,12 +268,15 @@ pub struct StageFrame {
     pub keys: GearKeys,
     pub speed_tenths: u16,
     pub colours: NoteColours,
+    pub effects: PreviewEffects,
 }
 
 pub struct OriginalStage {
     pub gear: Option<GearScene>,
     pub notes: Option<OriginalNoteScene>,
     chart: DemoChart,
+    judgements: SourceJudgements,
+    coolbombs: SourceCoolbombs,
 }
 
 impl OriginalStage {
@@ -282,7 +286,27 @@ impl OriginalStage {
         mode: usize,
     ) -> Result<Self, String> {
         let chart = DemoChart::new(mode).ok_or("Unsupported original key mode")?;
-        Ok(Self { gear, notes, chart })
+        Ok(Self {
+            gear,
+            notes,
+            chart,
+            judgements: SourceJudgements::default(),
+            coolbombs: SourceCoolbombs::default(),
+        })
+    }
+
+    pub fn with_effects(
+        mut self,
+        judgements: SourceJudgements,
+        coolbombs: SourceCoolbombs,
+    ) -> Self {
+        self.judgements = judgements;
+        self.coolbombs = coolbombs;
+        self
+    }
+
+    pub fn visual_duration(&self) -> f64 {
+        self.judgements.duration().max(self.coolbombs.duration())
     }
 
     pub fn animated(&self) -> bool {
@@ -321,6 +345,30 @@ impl OriginalStage {
         }
         if let Some(notes) = &self.notes {
             draws.extend(notes.preview_draws(view, &state, &self.chart)?);
+        }
+        if self.visual_duration() > 0.0 {
+            let (time, contacts, last) = if let Some(time) = state.demo_time {
+                let events = self.chart.hits(time);
+                let mut contacts = [None; 16];
+                for &hit in events {
+                    contacts[usize::from(hit.track)] = hit.contact.then_some(hit);
+                }
+                (time, contacts, events.last().copied())
+            } else {
+                let contacts = state.keys.manual_hits();
+                let last = contacts
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .max_by(|a, b| a.when.total_cmp(&b.when));
+                (state.elapsed, contacts, last)
+            };
+            if state.effects.hit_explosions {
+                draws.extend(self.coolbombs.draws(time, &contacts));
+            }
+            if let Some(hit) = last {
+                draws.extend(self.judgements.draws(view, time, hit, state.effects)?);
+            }
         }
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }

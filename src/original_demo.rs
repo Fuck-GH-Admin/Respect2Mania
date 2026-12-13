@@ -39,7 +39,8 @@ struct Cue {
     end: f64,
     hold: bool,
     ending: Option<HoldEnding>,
-    missed: bool,
+    missed_at: Option<f64>,
+    grade: u8,
     late_key: Option<(f64, f64)>,
 }
 
@@ -53,7 +54,8 @@ impl Cue {
             end,
             hold,
             ending: None,
-            missed: false,
+            missed_at: None,
+            grade: 100,
             late_key: None,
         }
     }
@@ -62,7 +64,7 @@ impl Cue {
         if SIDE_TRACKS.contains(&self.track) {
             return None;
         }
-        if self.missed {
+        if self.missed_at.is_some() {
             return self.late_key;
         }
         let release = match self.ending {
@@ -90,7 +92,7 @@ impl Cue {
             Some(HoldEnding::Broken { judgement, .. }) if time >= judgement => Some(judgement),
             _ => None,
         };
-        let clipped = (self.missed && time >= self.start) || broken_at.is_some();
+        let clipped = (self.missed_at.is_some() && time >= self.start) || broken_at.is_some();
         if !clipped && (time >= self.end.min(judgement) || (!self.hold && time >= self.start)) {
             return None;
         }
@@ -115,10 +117,88 @@ impl Cue {
             clipped,
         })
     }
+
+    fn append_hits(self, clock: &ChartClock, hits: &mut Vec<DemoHit>) {
+        let track = self.track;
+        if let Some(when) = self.missed_at {
+            let grade = u8::from(SIDE_TRACKS.contains(&track));
+            hits.push(DemoHit {
+                when,
+                track,
+                grade,
+                contact: false,
+            });
+            return;
+        }
+        hits.push(DemoHit {
+            when: self.start,
+            track,
+            grade: self.grade,
+            contact: true,
+        });
+        if !self.hold {
+            return;
+        }
+        let (key_up, tail) = match self.ending {
+            Some(HoldEnding::Broken { release, judgement }) => (
+                release,
+                DemoHit {
+                    when: judgement,
+                    track,
+                    grade: 0,
+                    contact: false,
+                },
+            ),
+            Some(HoldEnding::Late { release, judgement }) => (
+                release,
+                DemoHit {
+                    when: judgement,
+                    track,
+                    grade: 1,
+                    contact: false,
+                },
+            ),
+            None => (
+                self.end,
+                DemoHit {
+                    when: self.end,
+                    track,
+                    grade: self.grade,
+                    contact: true,
+                },
+            ),
+        };
+        let finish = (tail.grade > 1).then_some(tail.when);
+        let mut tail = Some(tail);
+        for when in clock
+            .sustain_times(self.start, self.end, self.end.min(key_up), finish)
+            .expect("valid authored hold ticks")
+        {
+            if tail.is_some_and(|tail| tail.when < when) {
+                hits.extend(tail.take());
+            }
+            hits.push(DemoHit {
+                when,
+                track,
+                grade: self.grade,
+                contact: true,
+            });
+        }
+        hits.extend(tail);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DemoHit {
+    pub when: f64,
+    pub track: u8,
+    pub grade: u8,
+    pub contact: bool,
 }
 
 pub struct DemoChart {
     cues: Vec<Cue>,
+    hits: Vec<DemoHit>,
     clock: ChartClock,
 }
 
@@ -127,25 +207,28 @@ impl DemoChart {
         let tracks = button_tracks(mode)?;
         let track = |index: usize| tracks[index % tracks.len()];
         let mut cues: Vec<_> = [
-            (0, 1.15, 0.0),
-            (1, 1.50, 1.38),
-            (2, 1.90, 0.0),
-            (3, 2.30, 0.0),
-            (0, 2.65, 0.0),
-            (2, 3.12, 1.18),
-            (3, 3.51, 0.0),
-            (4, 3.51, 0.0),
-            (5, 4.58, 0.84),
-            (6, 4.58, 0.84),
-            (7, 5.27, 0.0),
+            (0, 1.15, 0.0, 100),
+            (1, 1.50, 1.38, 100),
+            (2, 1.90, 0.0, 100),
+            (3, 2.30, 0.0, 100),
+            (0, 2.65, 0.0, 100),
+            (2, 3.12, 1.18, 100),
+            (3, 3.51, 0.0, 80),
+            (4, 3.51, 0.0, 100),
+            (5, 4.58, 0.84, 100),
+            (6, 4.58, 0.84, 100),
+            (7, 5.27, 0.0, 100),
         ]
         .into_iter()
-        .map(|(index, start, len)| Cue::new(track(index), start, len))
+        .map(|(index, start, len, grade)| Cue {
+            grade,
+            ..Cue::new(track(index), start, len)
+        })
         .collect();
         cues.extend([
             Cue {
                 end: 6.00,
-                missed: true,
+                missed_at: Some(5.68),
                 late_key: Some((5.75, 5.94)),
                 ..Cue::new(track(1), 5.59, 0.41)
             },
@@ -169,7 +252,7 @@ impl DemoChart {
         cues.extend([
             Cue {
                 end: 46.60,
-                missed: true,
+                missed_at: Some(45.70),
                 ..Cue::new(SIDE_TRACKS[1], 45.64, 0.96)
             },
             Cue {
@@ -195,6 +278,7 @@ impl DemoChart {
             let time = 51.25 + index as f64 * 0.23;
             cues.push(Cue {
                 end: time + 0.12,
+                grade: 30,
                 ..Cue::new(track(index), time, 0.0)
             });
         }
@@ -204,11 +288,21 @@ impl DemoChart {
             TICKS_PER_MEASURE,
         )
         .expect("valid preview chart tempos");
-        Some(Self { cues, clock })
+        let mut hits = Vec::new();
+        for cue in &cues {
+            cue.append_hits(&clock, &mut hits);
+        }
+        hits.sort_by(|a, b| a.when.total_cmp(&b.when));
+        Some(Self { cues, hits, clock })
     }
 
     pub fn duration(&self) -> f64 {
         self.cues.last().expect("authored demo cues").end
+    }
+
+    pub fn hits(&self, time: f64) -> &[DemoHit] {
+        let index = self.hits.partition_point(|hit| hit.when <= time);
+        &self.hits[..index]
     }
 
     /// A displayed speed of 1.0 stores ten speed units. The original

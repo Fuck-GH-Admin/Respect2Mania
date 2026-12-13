@@ -38,6 +38,7 @@ fn installed_note_scene_can_render_original_key_modes() {
                     keys: GearKeys::default(),
                     speed_tenths: 60,
                     colours: NoteColours::default(),
+                    effects: Default::default(),
                 };
                 let preview = stage.frame(768, 432, defaults)?;
                 if preview.pixels().all(|pixel| pixel[3] == 0) {

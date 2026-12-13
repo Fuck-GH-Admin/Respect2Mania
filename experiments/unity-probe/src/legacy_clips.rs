@@ -37,7 +37,7 @@ fn value_component(key: &UnityValue, name: &str, axis: Option<&str>) -> Option<f
     value.as_f64()
 }
 
-fn read_keys(curve: &UnityValue, axis: Option<&str>) -> Result<Vec<Keyframe>, String> {
+pub(super) fn read_keys(curve: &UnityValue, axis: Option<&str>) -> Result<Vec<Keyframe>, String> {
     let rows = array(field(curve, "m_Curve")?)?;
     if rows.len() > 65_536 {
         return Err("AnimationClip key count exceeds budget".into());

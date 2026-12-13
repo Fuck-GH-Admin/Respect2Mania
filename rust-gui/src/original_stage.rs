@@ -2,7 +2,10 @@
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 use respect2mania::{catalog::Catalog, original_demo::button_tracks};
 use respect2mania_unity_probe::{
-    prefab::{GearKeys, GearScene, NoteColours, OriginalStage, StageFrame, TriggerColour},
+    prefab::{
+        GearKeys, GearScene, JudgementDisplay, NoteColours, OriginalStage, PreviewEffects,
+        StageFrame, TriggerColour,
+    },
     AssetStore,
 };
 use std::{
@@ -23,6 +26,8 @@ pub struct Request {
     pub schema: String,
     pub gear: Option<String>,
     pub note: String,
+    pub judgement: Option<String>,
+    pub coolbomb: Option<String>,
     pub mode: usize,
 }
 
@@ -30,6 +35,7 @@ enum Update {
     Ready {
         animated: bool,
         release: Duration,
+        visual_duration: Duration,
         demo_duration: Option<f64>,
         frame: ColorImage,
         warnings: Vec<String>,
@@ -47,10 +53,11 @@ pub struct OriginalStagePreview {
     clock: Option<Instant>,
     next_frame: Instant,
     keys: GearKeys,
-    last_sample: (u16, bool, u16, NoteColours, bool),
+    last_sample: (u16, bool, u16, NoteColours, bool, PreviewEffects),
     demo_start: Option<Instant>,
     demo_duration: Option<f64>,
     release: Duration,
+    visual_duration: Duration,
     animate_until: Instant,
     waiting: bool,
     animated: bool,
@@ -71,6 +78,7 @@ impl OriginalStagePreview {
         ctx: &Context,
         speed: u16,
         colours: NoteColours,
+        effects: PreviewEffects,
     ) -> Option<Self> {
         let gear = request.gear.as_ref().and_then(|name| {
             catalog
@@ -84,6 +92,14 @@ impl OriginalStagePreview {
             .iter()
             .find(|asset| asset.name == request.note)?
             .clone();
+        let judgement = request.judgement.as_ref().and_then(|name| {
+            catalog
+                .get("judgement")?
+                .iter()
+                .find(|asset| &asset.name == name)
+                .cloned()
+        });
+        let catalog = catalog.clone();
         let work = request.clone();
         let ctx = ctx.clone();
         let (send, updates) = mpsc::channel();
@@ -104,7 +120,7 @@ impl OriginalStagePreview {
                     if !work.schema.is_empty() {
                         store.load_tpk(work.schema.as_ref())?;
                     }
-                    let (gear, warnings) = if let Some(gear) = &gear {
+                    let (gear, mut warnings) = if let Some(gear) = &gear {
                         let root = store.load_prefab(&work.aa, gear)?;
                         let (gear, warnings) =
                             store.extract_gear_scene(root, work.mode, Some(&stop))?;
@@ -114,7 +130,29 @@ impl OriginalStagePreview {
                     };
                     let root = store.load_prefab(&work.aa, &note)?;
                     let notes = store.extract_original_note_scene(root, work.mode, Some(&stop))?;
-                    (OriginalStage::new(gear, Some(notes), work.mode)?, warnings)
+                    let mut judgements = Default::default();
+                    let mut coolbombs = Default::default();
+                    if let Some(asset) = &judgement {
+                        match store
+                            .load_prefab(&work.aa, asset)
+                            .and_then(|root| store.extract_source_judgements(root))
+                        {
+                            Ok(source) => judgements = source,
+                            Err(error) => warnings.push(format!("{}: {error}", asset.name)),
+                        }
+                    }
+                    if let Some(name) = &work.coolbomb {
+                        match store
+                            .load_coolbomb_prefab(&work.aa, &catalog, name)
+                            .and_then(|root| store.extract_source_coolbombs(root, work.mode))
+                        {
+                            Ok(source) => coolbombs = source,
+                            Err(error) => warnings.push(format!("{name}: {error}")),
+                        }
+                    }
+                    let stage = OriginalStage::new(gear, Some(notes), work.mode)?
+                        .with_effects(judgements, coolbombs);
+                    (stage, warnings)
                 };
                 let render = |frame| {
                     let [width, height] = FRAME_SIZE;
@@ -134,12 +172,15 @@ impl OriginalStagePreview {
                     )
                     .unwrap_or_default(),
                     demo_duration: stage.demo_duration(),
+                    visual_duration: Duration::try_from_secs_f64(stage.visual_duration())
+                        .unwrap_or_default(),
                     frame: render(StageFrame {
                         elapsed: 0.0,
                         demo_time: None,
                         keys: GearKeys::default(),
                         speed_tenths: speed,
                         colours,
+                        effects,
                     })?,
                     warnings,
                 };
@@ -167,10 +208,11 @@ impl OriginalStagePreview {
             clock: None,
             next_frame: Instant::now(),
             keys: GearKeys::default(),
-            last_sample: (0, false, speed, colours, false),
+            last_sample: (0, false, speed, colours, false, effects),
             demo_start: None,
             demo_duration: None,
             release: Duration::ZERO,
+            visual_duration: Duration::ZERO,
             animate_until: Instant::now(),
             waiting: false,
             animated: false,
@@ -179,19 +221,27 @@ impl OriginalStagePreview {
         })
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, speed: u16, colours: &mut NoteColours) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        speed: u16,
+        colours: &mut NoteColours,
+        effects: &mut PreviewEffects,
+    ) {
         let now = Instant::now();
         while let Ok(update) = self.updates.try_recv() {
             match update {
                 Update::Ready {
                     animated,
                     release,
+                    visual_duration,
                     demo_duration,
                     frame,
                     warnings,
                 } => {
                     self.animated = animated;
                     self.release = release;
+                    self.visual_duration = visual_duration;
                     self.demo_duration = demo_duration;
                     self.warnings = warnings;
                     self.clock = Some(now);
@@ -215,6 +265,35 @@ impl OriginalStagePreview {
         }
 
         self.controls(ui, now, colours);
+        if self.request.judgement.is_some() {
+            ui.horizontal(|ui| {
+                let label = match effects.judgement {
+                    JudgementDisplay::Front => "Front",
+                    JudgementDisplay::Back => "Behind notes",
+                    JudgementDisplay::Off => "Off",
+                };
+                egui::ComboBox::from_label("Judgement")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut effects.judgement,
+                            JudgementDisplay::Front,
+                            "Front",
+                        );
+                        ui.selectable_value(
+                            &mut effects.judgement,
+                            JudgementDisplay::Back,
+                            "Behind notes",
+                        );
+                        ui.selectable_value(&mut effects.judgement, JudgementDisplay::Off, "Off");
+                    });
+                ui.add(
+                    egui::DragValue::new(&mut effects.judgement_position)
+                        .range(-2..=12)
+                        .prefix("Position "),
+                );
+            });
+        }
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(16, 19, 28));
@@ -269,8 +348,15 @@ impl OriginalStagePreview {
         let previous = self.keys.pressed();
         let elapsed = (now - clock).as_secs_f64();
         self.keys.set(down, elapsed);
+        if down & !previous != 0 {
+            self.animate_until = self
+                .animate_until
+                .max(now.checked_add(self.visual_duration).unwrap_or(now));
+        }
         if previous & !down != 0 {
-            self.animate_until = now.checked_add(self.release).unwrap_or(now);
+            self.animate_until = self
+                .animate_until
+                .max(now.checked_add(self.release).unwrap_or(now));
         }
         let sample = (
             down,
@@ -278,6 +364,7 @@ impl OriginalStagePreview {
             speed,
             *colours,
             demo_time.is_some(),
+            *effects,
         );
         let playing = self.animated || sample.0 != 0 || sample.1 || sample.4;
         if self.waiting || ui.input(|input| input.viewport().minimized == Some(true)) {
@@ -290,6 +377,7 @@ impl OriginalStagePreview {
                 keys: self.keys,
                 speed_tenths: speed,
                 colours: *colours,
+                effects: *effects,
             };
             if self.frames.try_send(frame).is_err() {
                 self.error = Some("Original stage preview worker exited".into());

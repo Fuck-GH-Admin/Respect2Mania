@@ -119,6 +119,7 @@ struct Workbench {
     original_gear_speed: f64,
     original_gear: Option<original_stage::OriginalStagePreview>,
     original_note_colours: respect2mania_unity_probe::prefab::NoteColours,
+    original_preview_effects: respect2mania_unity_probe::prefab::PreviewEffects,
     #[cfg(feature = "video")]
     media: Option<media_preview::MediaPreview>,
     speed: f64,
@@ -167,6 +168,7 @@ impl Workbench {
             stage: None,
             show_original_gear: false, original_gear_mode: 4, original_gear_speed: 6.0, original_gear: None,
             original_note_colours: Default::default(),
+            original_preview_effects: Default::default(),
             #[cfg(feature = "video")]
             media: None,
             practice: None, sound_enabled:cfg!(feature="audio"), #[cfg(feature="audio")] audio:None,
@@ -762,20 +764,28 @@ impl Workbench {
             ui.small(keys.join("  "));
         });
         let speed = (self.original_gear_speed * 10.0).round() as u16;
-        let request = self.aa.as_ref().map(|aa| {
+        self.original_preview_effects.hit_explosions = self.components.hit_explosions;
+        let request = self.aa.as_ref().zip(self.catalog.as_ref()).map(|(aa, catalogue)| {
+            let note = self.original.as_ref().map_or_else(|| "NoteTradition".into(), |note| note.name.clone());
+            let bound_coolbomb = note.strip_prefix("Note").map(|name| format!("Coolbomb{name}"))
+                .filter(|name| catalogue["coolbomb"].iter().any(|asset| &asset.name == name));
             original_stage::Request {
                 aa: aa.clone(), schema: self.tpk.trim().to_owned(),
                 gear: self.components.gear.clone(), mode: self.original_gear_mode,
-                note: self.original.as_ref().map_or_else(|| "NoteTradition".into(), |note| note.name.clone()),
+                note,
+                judgement: self.components.judgement.clone().or_else(|| {
+                    catalogue["judgement"].iter().find(|asset| asset.name == "JudgementPixelArt").map(|asset| asset.name.clone())
+                }),
+                coolbomb: self.components.coolbomb.clone().or(bound_coolbomb),
             }
         });
         if self.original_gear.as_ref().map(|preview| &preview.request) != request.as_ref() {
             self.original_gear = request.zip(self.catalog.as_ref()).and_then(|(request, catalog)| {
-                original_stage::OriginalStagePreview::start(request, catalog, ui.ctx(), speed, self.original_note_colours)
+                original_stage::OriginalStagePreview::start(request, catalog, ui.ctx(), speed, self.original_note_colours, self.original_preview_effects)
             });
         }
         if let Some(original) = &mut self.original_gear {
-            original.show(ui, speed, &mut self.original_note_colours);
+            original.show(ui, speed, &mut self.original_note_colours, &mut self.original_preview_effects);
         } else {
             ui.label("Load the DJMAX skin library.");
         }
@@ -891,9 +901,8 @@ impl Workbench {
                 let combo = pos2(field.center().x, map_y(stage.value("ComboPosition", 140.0)));
                 stage.paint_combo(&painter, combo, scale, state);
                 if let Some(last) = state.last_hit {
-                    let alpha = (1.0 - (state.time - last.time) / 220.0).clamp(0.0, 1.0) as f32;
                     let center = pos2(field.center().x, map_y(stage.value("ScorePosition", 300.0)));
-                    stage.paint_judgement(&painter, practice::RESULT_ASSETS[last.result], center, scale, alpha);
+                    stage.paint_judgement(&painter, last.result, center, scale, state.time - last.time);
                 }
             }
             painter.text(pos2(rect.left()+10.0,rect.top()+10.0),egui::Align2::LEFT_TOP,

@@ -1,7 +1,7 @@
 //! Shared, explicit skin export component selection for CLI and native GUI.
 use crate::{prefab::DecorationSource, AssetStore};
 use respect2mania::{
-    catalog::{self, Catalog}, decoration::{Decorations, Slot}, gear::Gear, osk::Skin,
+    catalog::Catalog, decoration::{Decorations, Slot}, gear::Gear, osk::Skin,
     skin_effects, stage_layout::{self, StageForeground},
 };
 use std::{collections::BTreeMap, path::Path, sync::{Arc, atomic::AtomicBool}};
@@ -151,13 +151,14 @@ impl Components{
             for missing in skin_effects::add_judgements(skin,&source).map_err(|e|e.to_string())?{
                 warnings.push(format!("Judgement {missing} missing; osu! uses its default image"));
             }
+            match store.extract_source_judgements(root) {
+                Ok(judgements) => warnings.extend(judgements.add_osk_animations(skin)),
+                Err(error) => warnings.push(format!("{name}: judgement animation unavailable ({error})")),
+            }
         }
         if !self.hit_explosions{skin_effects::disable_hit_explosions(skin);}
         else if let Some(name)=self.coolbomb.as_deref(){
-            let all=catalog::read_skin_sources(aa).map_err(|e|e.to_string())?;
-            let asset=all.iter().find(|a|a.category=="coolbomb"&&a.name==name)
-                .or_else(||catalog.get("coolbomb").and_then(|v|v.iter().find(|a|a.name==name))).ok_or("Selected Coolbomb not found")?;
-            let root=store.load_prefab(aa,asset)?;
+            let root=store.load_coolbomb_prefab(aa,catalog,name)?;
             let effect=store.extract_coolbomb(root)?;
             skin_effects::add_coolbomb(skin,&effect).map_err(|e|e.to_string())?;
         }

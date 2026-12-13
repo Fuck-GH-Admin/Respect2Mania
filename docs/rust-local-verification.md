@@ -125,4 +125,12 @@ Linux 工作台从导出预览所用的皮肤数据读取 `LightingN`、`Lightin
 
 Linux 验证了 85 套原版音符的 4B、5B、6B 和 8B 待机及演示帧，共 340 个组合。Summer、Tradition、S16 的 84 张 960×540 画面与 Python 基准完成像素对照，按 alpha 总量归一化的最大差异为 0.109%，所有样本的可见颜色通道平均绝对误差低于 0.7／255。GUI 实测了 Bus 的长键、8B 半场键、侧轨、停止演示和返回静态预览。56 项核心测试及原版素材 GUI smoke 通过。Bus／Summer 4K 的导出条目名称、长度和 CRC 共 1019 项保持一致。
 
-本机画面和日志位于 `test-results/rust-original-notes/`。示范谱目前播放谱面和 Gear 动画，原版击中爆光、判定、动态 HUD、BGA 及开场和结算联动仍在迁移。
+本机画面和日志位于 `test-results/rust-original-notes/`。
+
+### DJMAX 击中爆光和动态判定
+
+原版预览和示范谱读取各轨道的 Coolbomb 帧及判定 Prefab，保留源资源中的帧速、混合方式、位移、淡入淡出和遮罩。可以独立关闭击中爆光，调整判定的前置、后置、隐藏和高度。修复了长键跨入更快的 BPM 段时，重新计算的判定次数少于已触发次数导致预览崩溃的问题。
+
+- 本机验证了 85 套 Coolbomb 在 4B、5B、6B、8B 下的渲染，以及全部 26 套判定的帧与导出规则。原版特效的 180 张抽样帧和 Python 基准进行了像素对照。可见颜色通道的平均绝对误差不超过 2.79／255，Default 的 BREAK 在透明度上仍有局部差异。Bus 的工作台实测覆盖了手动击键、关闭爆光和示范谱漏键。
+- `.osk` 保留静态判定图。含有效原版动画时，每种对应判定额外写入五张连续帧，采用 osu!lazer 遗留皮肤的 50 毫秒帧间隔。PixelArt 的 30 张序列帧尺寸都与 Python 版一致。Summer／PixelArt／RESPECT 样包覆盖 1K–10K，1399 个归档条目全部通过 CRC 检查，已在隔离的 osu!lazer 2026.804.2.0 中导入。
+- 本机截图、样包和验证日志保存在 `test-results/rust-original-effects/`。实际打歌中的动画验收、osu!stable 与 Windows 回归仍需完成。动态血量、Fever、计分界面、BGA 及开场和结算与示范谱的联动继续迁移。

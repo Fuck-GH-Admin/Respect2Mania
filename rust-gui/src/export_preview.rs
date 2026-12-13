@@ -5,6 +5,7 @@ use respect2mania::{
     note_design::NoteDesign,
     osk::{custom_skin, Skin},
     practice::PracticeState,
+    skin_effects::{JUDGEMENT_FRAME_MS, JUDGEMENT_VISIBLE_MS},
 };
 use respect2mania_unity_probe::{selection::Components, AssetStore};
 use std::{
@@ -30,6 +31,7 @@ pub struct PreviewImages {
     row: BTreeMap<String, String>,
     images: BTreeMap<String, (ColorImage, u32)>,
     lighting: [Vec<String>; 2],
+    judgements: [Vec<String>; 6],
     combo_overlap: Option<i32>,
     health: Option<HealthHud>,
     stable_health: bool,
@@ -210,10 +212,7 @@ impl PreviewImages {
             "StageHint",
             "StageLight",
         ];
-        let lighting = ["LightingN", "LightingL"].map(|field| {
-            let Some(prefix) = row.get(field) else {
-                return Vec::new();
-            };
+        let animation = |prefix: &str| {
             let frames: Vec<_> = (0..)
                 .map(|index| format!("{prefix}-{index}"))
                 .take_while(|name| {
@@ -222,11 +221,17 @@ impl PreviewImages {
                 })
                 .collect();
             if frames.is_empty() {
-                vec![prefix.clone()]
+                vec![prefix.to_owned()]
             } else {
                 frames
             }
+        };
+        let lighting = ["LightingN", "LightingL"].map(|field| {
+            row.get(field)
+                .map_or_else(Vec::new, |prefix| animation(prefix))
         });
+        let judgements = respect2mania::practice::RESULT_ASSETS
+            .map(|result| animation(&format!("mania-hit{result}")));
         let names = row
             .iter()
             .filter(|(field, _)| {
@@ -234,11 +239,7 @@ impl PreviewImages {
             })
             .map(|(_, name)| name.clone())
             .chain(["scorebar-bg".to_owned(), "scorebar-colour".to_owned()])
-            .chain(
-                respect2mania::practice::RESULT_ASSETS
-                    .into_iter()
-                    .map(|name| format!("mania-hit{name}")),
-            )
+            .chain(judgements.iter().flatten().cloned())
             .chain(lighting.iter().flatten().cloned())
             .chain(
                 skin.combo_overlap
@@ -263,6 +264,7 @@ impl PreviewImages {
             row,
             images,
             lighting,
+            judgements,
             combo_overlap: skin.combo_overlap,
             health: skin.health_hud,
             stable_health,
@@ -274,6 +276,7 @@ pub struct ExportPreview {
     row: BTreeMap<String, String>,
     textures: BTreeMap<String, (TextureHandle, u32)>,
     lighting: [Vec<String>; 2],
+    judgements: [Vec<String>; 6],
     combo_overlap: Option<i32>,
     health: Option<HealthHud>,
     stable_health: bool,
@@ -293,6 +296,7 @@ impl PreviewImages {
             row: self.row,
             textures,
             lighting: self.lighting,
+            judgements: self.judgements,
             combo_overlap: self.combo_overlap,
             health: self.health,
             stable_health: self.stable_health,
@@ -446,12 +450,20 @@ impl ExportPreview {
     pub fn paint_judgement(
         &self,
         painter: &Painter,
-        result: &str,
+        result: usize,
         center: egui::Pos2,
         scale: f32,
-        alpha: f32,
+        age_ms: f64,
     ) {
-        if let Some((tex, density)) = self.textures.get(&format!("mania-hit{result}")) {
+        if !(0.0..JUDGEMENT_VISIBLE_MS).contains(&age_ms) {
+            return;
+        }
+        let frames = &self.judgements[result];
+        let frame = ((age_ms / JUDGEMENT_FRAME_MS) as usize).min(frames.len().saturating_sub(1));
+        if let Some((tex, density)) = frames.get(frame).and_then(|name| self.textures.get(name)) {
+            let fade_in = (1.0 - age_ms / 20.0).max(0.0);
+            let fade_out = ((age_ms - 180.0) / 40.0).max(0.0);
+            let alpha = (1.0 - fade_in * fade_in - fade_out * fade_out) as f32;
             let size = tex.size_vec2() * (scale / (*density as f32 * LEGACY_SCALE as f32));
             let rect = Rect::from_center_size(center, size);
             paint(

@@ -31,6 +31,7 @@ struct KeyGate {
 pub struct GearKeys {
     pressed: u16,
     changed: [Option<f64>; 16],
+    last_pressed: [Option<f64>; 16],
 }
 
 impl GearKeys {
@@ -38,6 +39,9 @@ impl GearKeys {
         for (index, changed) in self.changed.iter_mut().enumerate() {
             if (self.pressed ^ pressed) & (1 << index) != 0 {
                 *changed = Some(time);
+                if pressed & (1 << index) != 0 {
+                    self.last_pressed[index] = Some(time);
+                }
             }
         }
         self.pressed = pressed;
@@ -45,6 +49,12 @@ impl GearKeys {
 
     pub fn pressed(&self) -> u16 {
         self.pressed
+    }
+
+    pub(super) fn manual_hits(&self) -> [Option<respect2mania::original_demo::DemoHit>; 16] {
+        std::array::from_fn(|track| self.last_pressed[track].map(|when| {
+            respect2mania::original_demo::DemoHit { when, track: track as u8, grade: 100, contact: true }
+        }))
     }
 
     pub(super) fn from_demo(keys: [Option<(bool, f64)>; 16]) -> Self {

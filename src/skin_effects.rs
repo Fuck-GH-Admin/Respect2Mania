@@ -4,6 +4,8 @@ use image::{RgbaImage,imageops::{self,FilterType}};
 use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
 
 pub const JUDGEMENT_MAP:[(&str,&str);6]=[("300g","MAX"),("300","100"),("200","80"),("100","60"),("50","40"),("0","BREAK")];
+pub const JUDGEMENT_FRAME_MS: f64 = 50.0;
+pub const JUDGEMENT_VISIBLE_MS: f64 = 220.0;
 #[derive(Clone,Debug)]
 pub struct Effect{pub frames:Vec<Arc<RgbaImage>>,pub fps:f64}
 #[derive(Clone,Debug)]
