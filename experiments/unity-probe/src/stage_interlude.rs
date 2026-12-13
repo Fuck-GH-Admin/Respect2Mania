@@ -28,6 +28,7 @@ pub struct StageInterludes {
     pub clear: Result<StageClear, String>,
     pub result: Result<ResultScene, String>,
     pub opening: StageOpening,
+    pub awards: Result<StageAwards, String>,
 }
 
 pub struct StageClear {
@@ -142,6 +143,7 @@ impl AssetStore {
             clear: assets.read_stage_clear(cab),
             result: assets.read_result_scene(cab),
             opening: assets.read_stage_opening(cab),
+            awards: assets.load_stage_awards(aa),
         })
     }
 

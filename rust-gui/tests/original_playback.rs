@@ -173,3 +173,45 @@ fn opening_and_all_button_guides_use_the_installed_sprites_and_timing() {
         assert!(guide.poses(2.0).is_empty());
     }
 }
+
+#[test]
+#[ignore = "requires the original DJMAX installation"]
+fn installed_max_combo_and_perfect_awards_use_their_authored_masks() {
+    use respect2mania::{original_demo::ClearEvent, scene_render::Viewport};
+    use respect2mania_unity_probe::prefab::GearScene;
+
+    let aa = PathBuf::from(env::var_os("R2M_DJMAX_AA").expect("R2M_DJMAX_AA"));
+    let out = env::var_os("R2M_STAGE_AWARD_OUTPUT").map(PathBuf::from);
+    let view = Viewport {
+        bounds: GearScene::VIEW,
+        width: 960,
+        height: 540,
+    };
+    let mut assets = AssetStore::new();
+    let awards = assets.load_stage_awards(&aa).unwrap();
+    for (label, event) in [
+        ("maxcombo", ClearEvent::MaxCombo),
+        ("perfect", ClearEvent::Perfect),
+    ] {
+        assert_eq!(awards.part_count(event), 6);
+        assert_eq!(awards.duration(event), Some(3.5));
+        let mut distinct = None;
+        for age in [0.20, 0.75, 1.50, 2.55, 3.20] {
+            let frame = awards.render(view, event, age).unwrap();
+            assert!(frame.pixels().any(|pixel| pixel[3] > 0));
+            assert_ne!(distinct.as_ref(), Some(&frame));
+            if let Some(out) = &out {
+                frame
+                    .save(out.join(format!("rust-{label}-{age:.2}.png")))
+                    .unwrap();
+            }
+            distinct = Some(frame);
+        }
+        let none = awards.render(view, event, 3.5).unwrap();
+        assert!(none.pixels().all(|pixel| pixel[3] == 0));
+    }
+    assert_ne!(
+        awards.render(view, ClearEvent::MaxCombo, 2.55).unwrap(),
+        awards.render(view, ClearEvent::Perfect, 2.55).unwrap()
+    );
+}

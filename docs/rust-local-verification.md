@@ -8,9 +8,9 @@
 | LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 待测；运行 scripts/verify_rust_catalog.py --binary <Rust开发二进制> --game <安装目录> --report <本地报告>，对照 Python 五类目录 |
 | LOCAL-03 | UnityFS 真实 bundle 目录/随机读 | 待测；--bundle-info <本地.bundle>，对照 bundle.py 的 Archive.entries；后续加入跨块数据 hash 差分 |
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 合成对象图/原版 note/effects/字体已运行；真实 Unity 脚本、TPK、SpriteAtlas、紧密网格/UV、BC7/ASTC 和实际像素差分待验收 |
-| LOCAL-05 | 视频和音频 | Linux 实际 BGA、失败视频及原版 Ogg 已通过独立预览和音频回录；双平台 miniaudio null 回调通过；原版场景联动、物理设备延迟和 Windows 视频播放待验收 |
-| LOCAL-06 | OSK 与客户端兼容 | 自定义及合成原版音符、判定、Coolbomb、连击 OSK 可生成；真实游戏和完整 Gear/饰件未验收；85 套音符、1K–10K、动画、长键、颜色、血条、上下滚与 osu!stable/lazer 实际游玩待验收 |
-| LOCAL-07 | GUI 和性能 | 双平台构建及 Linux 原版/自定义/音频测试窗口通过；真实桌面中文、输入、完整预览、额外组件、硬件后端和性能待测 |
+| LOCAL-05 | 视频和音频 | Linux 已验证实际 BGA、失败视频和原版 Ogg 的独立预览及示范谱联动。双平台 miniaudio null 回调通过。物理设备延迟和 Windows 视频播放待验收 |
+| LOCAL-06 | OSK 与客户端兼容 | 原版 85 套音符、92 套 Gear 及独立效果已通过本机抽取或渲染测试。1K–10K 样包通过归档和配置对照。osu!stable 与 osu!lazer 的完整实打、血条与上下滚验收待完成 |
+| LOCAL-07 | GUI 和性能 | 双平台开发构建和 Linux 原版、自定义及音频窗口实测通过。原版演出的开场、失败、通关与结算已有本机记录。完整功能、中文和输入、硬件后端及性能继续验收 |
 | LOCAL-08 | 最终发行 | 实现未完成；完整 EXE/AppImage、干净系统离线运行、总包 <= 10,000,000 字节、许可证与依赖清单 |
 
 不得用上述表格中的“待测”作为停止实现其他独立模块的理由。记录每次实际测试的版本、命令、平台、结果和证据链接，敏感路径按需脱敏。
@@ -189,3 +189,9 @@ Rust 从本机 `MaingameResultScene` 读取三条原版结算环填充曲线、�
 Rust 从本机读取 `eyecatch_in` 的显现曲线、`Outgame_1` 的开场素材和 `bga_off_bg`。开启 BGA 时，开场取本机 glory day 片段的 3.4 秒处作为静帧。开场显现 1 秒，淡出 0.65 秒。打开按键指引时，两段演出重叠 0.30 秒。4B、5B、6B、8B 的指引均播放 2 秒，使用 `SteamIngameKeyGuide` 对应键制的动画和 KeyGuide 图集。按键提示与 Gear 使用相同的世界坐标、排序和合成。开场结束时谱面从零开始，演示的 BGA 在谱面第 1 秒进入。工作台的 Key guide 开关默认开启，可在开始演示前关闭。
 
 Linux 用 Bus 实测了四种指引、关闭指引后直接进入谱面、开场卡片和 BGA 开始前后的画面。资源测试核对了四种指引的可见图层数与淡出曲线，验证 5B 的两个中间键和 8B 的 L/R 提示。59 项核心测试、七项 GUI 时钟和本机素材测试、无媒体和仅视频的构建检查通过。Summer／PixelArt 1K–10K 样包的 1399 个条目名称、长度和 CRC 与基准一致。截图和验证日志保存在 `test-results/rust-opening/`。
+
+### DJMAX 舞台内的 MAX COMBO 与 PERFECT PLAY
+
+Rust 从本机的两套 Gear 奖励 Prefab 读取标题、图标、亮片及对应的遮罩。每个遮罩按资源绑定的渲染器使用。全连或全准演示结束后先在 Gear 上播放 3.5 秒，随后进入 STAGE CLEAR 和结算。普通通关沿用较短的退场时序。初始高度为零的全连图标会沿源曲线展开。
+
+两套演出在五个采样时点共 10 张 960×540 画面与 Python 基准进行了对照。按可见区域归一化的最大 alpha 差异约 0.064%，可见颜色通道的最大平均绝对误差约为 0.183／255。Linux 窗口分别跑完了全连和全准演示，验证标题、图标、STAGE CLEAR 和最终分数。八项 GUI 与真实素材测试、无媒体和仅视频的构建检查均通过。同一份 Summer／PixelArt 1K–10K 样包的 1399 个文件条目与基准一致。截图、像素对照和验证日志保存在 `test-results/rust-stage-awards/`。

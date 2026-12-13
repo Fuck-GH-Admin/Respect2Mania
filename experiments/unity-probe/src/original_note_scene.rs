@@ -279,6 +279,13 @@ pub struct StageFrame {
     pub fever: FeverState,
 }
 
+#[derive(Default)]
+pub struct StageOverlays<'a> {
+    pub guide: Option<(&'a SpriteOverlay, f64)>,
+    pub hide_score: bool,
+    pub award: Option<(&'a StageAwards, respect2mania::original_demo::ClearEvent)>,
+}
+
 pub struct OriginalStage {
     pub gear: Option<GearScene>,
     pub notes: Option<OriginalNoteScene>,
@@ -367,17 +374,16 @@ impl OriginalStage {
         state: StageFrame,
         pauses: &[f64],
     ) -> Result<(RgbaImage, FeverState), String> {
-        self.frame_with_guide(width, height, state, pauses, None, true)
+        self.frame_with_overlays(width, height, state, pauses, StageOverlays::default())
     }
 
-    pub fn frame_with_guide(
+    pub fn frame_with_overlays(
         &self,
         width: u32,
         height: u32,
         mut state: StageFrame,
         pauses: &[f64],
-        guide: Option<(&SpriteOverlay, f64)>,
-        show_score: bool,
+        overlays: StageOverlays<'_>,
     ) -> Result<(RgbaImage, FeverState), String> {
         if !state.elapsed.is_finite()
             || state
@@ -426,7 +432,7 @@ impl OriginalStage {
                     speed_tenths: state.speed_tenths,
                     health_changes,
                     fever,
-                    score: show_score.then(|| {
+                    score: (!overlays.hide_score).then(|| {
                         state
                             .demo_time
                             .map_or_else(Default::default, |time| chart.score(time))
@@ -469,7 +475,7 @@ impl OriginalStage {
                 draws.extend(self.judgements.draws(view, time, hit, state.effects)?);
             }
         }
-        if let Some((overlay, age)) = guide {
+        if let Some((overlay, age)) = overlays.guide {
             draws.extend(
                 decoration::authored_draws(
                     view,
@@ -478,6 +484,9 @@ impl OriginalStage {
                 )
                 .map_err(|error| error.to_string())?,
             );
+        }
+        if let Some(((awards, event), time)) = overlays.award.zip(state.demo_time) {
+            draws.extend(awards.draws(view, event, time - chart.duration())?);
         }
         scene_render::render(view, &draws)
             .map(|image| (image, fever))

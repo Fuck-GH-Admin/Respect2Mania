@@ -702,7 +702,7 @@ mod original_score;
 mod sprite_scene;
 #[path = "original_note_scene.rs"]
 mod original_note_scene;
-pub use original_note_scene::{NoteColours, OriginalNoteScene, OriginalStage, StageFrame, TriggerColour};
+pub use original_note_scene::{NoteColours, OriginalNoteScene, OriginalStage, StageFrame, StageOverlays, TriggerColour};
 #[path = "original_effects.rs"]
 mod original_effects;
 pub use original_effects::{HudDisplay, PreviewEffects, SourceCoolbombs, SourceJudgements};
@@ -726,3 +726,6 @@ pub use stage_interlude::{ClearPose, CountdownArt, CountdownPose, ResumeCountdow
 #[path = "stage_opening.rs"]
 mod stage_opening;
 pub use stage_opening::{Eyecatch, StageOpening};
+#[path = "stage_awards.rs"]
+mod stage_awards;
+pub use stage_awards::StageAwards;
