@@ -1,5 +1,8 @@
 use respect2mania::catalog::load_catalog;
-use respect2mania_unity_probe::{prefab::GearKeys, AssetStore};
+use respect2mania_unity_probe::{
+    prefab::{GearKeys, OriginalStage, StageFrame},
+    AssetStore,
+};
 use std::{env, path::PathBuf, time::Instant};
 
 #[test]
@@ -8,6 +11,7 @@ fn installed_gear_can_render_in_source_space() {
     let aa = PathBuf::from(env::var_os("R2M_DJMAX_AA").expect("R2M_DJMAX_AA"));
     let catalogue = load_catalog(&aa).unwrap();
     let output = env::var_os("R2M_GEAR_PREVIEW_OUTPUT").map(PathBuf::from);
+    let health_output = env::var_os("R2M_GEAR_HEALTH_OUTPUT").map(PathBuf::from);
     let selected = env::var("R2M_GEAR_PREVIEW_FILTER").ok();
     let mut count = 0;
     let mut errors = Vec::new();
@@ -34,6 +38,31 @@ fn installed_gear_can_render_in_source_space() {
                         .map_err(|error| format!("{mode}B: {error}"))?;
                     if scene.pixels().all(|pixel| pixel[3] == 0) {
                         return Err(format!("fully transparent {mode}B Gear"));
+                    }
+                    let stage = OriginalStage::new(Some(gear), None, mode)?;
+                    let samples: &[f64] = if health_output.is_some() {
+                        &[5.67, 5.69, 5.72, 6.095, 6.23, 8.35, 47.92, 51.2]
+                    } else {
+                        &[5.72]
+                    };
+                    for &time in samples {
+                        let frame = stage.frame(
+                            960,
+                            540,
+                            StageFrame {
+                                elapsed: time,
+                                demo_time: Some(time),
+                                keys: GearKeys::default(),
+                                speed_tenths: 60,
+                                colours: Default::default(),
+                                effects: Default::default(),
+                            },
+                        )?;
+                        if let Some(dir) = &health_output {
+                            frame
+                                .save(dir.join(format!("{}-{mode}-{time}.png", asset.name)))
+                                .map_err(|error| error.to_string())?;
+                        }
                     }
                     warnings.extend(issues);
                 }

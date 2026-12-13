@@ -42,6 +42,10 @@ pub enum Playback {
         phase: KeyPhase,
         wrap: WrapMode,
     },
+    Triggered {
+        event: usize,
+        wrap: WrapMode,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,7 +89,10 @@ impl Clip {
             return None;
         }
         match self.playback {
-            Playback::Settled | Playback::Once | Playback::Key { .. } => None,
+            Playback::Settled
+            | Playback::Once
+            | Playback::Key { .. }
+            | Playback::Triggered { .. } => None,
             Playback::Loop => Some(self.duration),
             Playback::PingPong => Some(2.0 * self.duration),
             Playback::Beat { rate, .. } => Some(BEAT_MEASURE_SECONDS / rate),
@@ -116,7 +123,7 @@ impl Clip {
                 Some(measure) => ((measure * rate).rem_euclid(1.0) * duration, true),
                 None => idle?.time(elapsed, duration),
             },
-            Playback::Key { .. } => return None,
+            Playback::Key { .. } | Playback::Triggered { .. } => return None,
         })
     }
 
@@ -133,6 +140,14 @@ impl Clip {
         if active != phase {
             return None;
         }
+        Some(wrap.time(elapsed, self.duration))
+    }
+
+    fn trigger_time(&self, event_ages: &[Option<f64>]) -> Option<(f64, bool)> {
+        let Playback::Triggered { event, wrap } = self.playback else {
+            return None;
+        };
+        let elapsed = *event_ages.get(event)?.as_ref()?;
         Some(wrap.time(elapsed, self.duration))
     }
 }
@@ -160,6 +175,20 @@ pub struct Pose {
     pub world: Affine,
     pub active: bool,
     pub style: Style,
+}
+
+#[derive(Clone, Copy)]
+pub struct NodeOverride {
+    pub index: usize,
+    pub active: bool,
+    pub position: Option<[f64; 2]>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct AuthoredEvents<'a> {
+    pub keys: &'a [Option<(KeyPhase, f64)>],
+    pub ages: &'a [Option<f64>],
+    pub overrides: &'a [NodeOverride],
 }
 
 pub struct Scene {
@@ -224,7 +253,7 @@ impl Scene {
                 !matches!(clip.playback, Playback::Settled),
             )
         });
-        self.sample_poses(clips, |_| false)
+        self.sample_poses(clips, std::iter::empty(), &[], |_| false)
     }
 
     /// Sample original clip durations and the chart measure independently.
@@ -232,29 +261,45 @@ impl Scene {
         &self,
         elapsed: f64,
         measure: Option<f64>,
-        key_events: &[Option<(KeyPhase, f64)>],
+        events: AuthoredEvents<'_>,
         hidden: impl Fn(usize) -> bool,
     ) -> io::Result<Vec<Pose>> {
         let clips = self.clips.iter().filter_map(|clip| {
             let (time, playing) = clip.authored_time(elapsed, measure)?;
             Some((clip, time, playing))
         });
-        let key_clips = self.clips.iter().filter_map(|clip| {
-            let (time, playing) = clip.key_time(key_events)?;
+        let triggered = self.clips.iter().filter_map(|clip| {
+            let (time, playing) = clip
+                .key_time(events.keys)
+                .or_else(|| clip.trigger_time(events.ages))?;
             Some((clip, time, playing))
         });
-        self.sample_poses(clips.chain(key_clips), hidden)
+        self.sample_poses(clips, triggered, events.overrides, hidden)
     }
 
     fn sample_poses<'a>(
         &self,
-        clips: impl Iterator<Item = (&'a Clip, f64, bool)>,
+        automatic: impl Iterator<Item = (&'a Clip, f64, bool)>,
+        triggered: impl Iterator<Item = (&'a Clip, f64, bool)>,
+        overrides: &[NodeOverride],
         hidden: impl Fn(usize) -> bool,
     ) -> io::Result<Vec<Pose>> {
         let mut nodes = self.nodes.clone();
         let mut styles = vec![Style::default(); nodes.len()];
         let mut euler_z = vec![None; nodes.len()];
-        for (clip, time, playing) in clips {
+        // The live controller updates the authored pose before its feedback clips play.
+        let steps = automatic.map(Some).chain([None]).chain(triggered.map(Some));
+        for step in steps {
+            let Some((clip, time, playing)) = step else {
+                for update in overrides {
+                    let node = &mut nodes[update.index];
+                    node.active = update.active;
+                    if let Some(position) = update.position {
+                        node.position = position;
+                    }
+                }
+                continue;
+            };
             for track in &clip.tracks {
                 let step = matches!(track.property, Property::Active);
                 let Some(value) = unity_curves::sample(&track.keys, time, step) else {

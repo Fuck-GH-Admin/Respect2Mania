@@ -42,6 +42,11 @@ fn original_demo_hold_positions_follow_chart_ticks() {
     assert_eq!((missed.track, missed.grade, missed.contact), (3, 0, false));
     let timed_out = chart.hits(50.46).last().unwrap();
     assert_eq!((timed_out.track, timed_out.grade, timed_out.contact), (4, 1, false));
+    let changes = chart.health_changes();
+    assert_eq!(changes[0], (5.68, 0.9375));
+    assert_eq!(changes[1], (6.08, 0.9425));
+    assert!(changes.iter().any(|change| *change == (47.90, 0.9375)));
+    assert!(changes.iter().all(|&(time, _)| time != 45.70 && time != 50.46));
 }
 #[test]
 fn curves_and_tween(){

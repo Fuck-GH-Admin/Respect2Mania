@@ -133,4 +133,10 @@ Linux 验证了 85 套原版音符的 4B、5B、6B 和 8B 待机及演示帧，�
 
 - 本机验证了 85 套 Coolbomb 在 4B、5B、6B、8B 下的渲染，以及全部 26 套判定的帧与导出规则。原版特效的 180 张抽样帧和 Python 基准进行了像素对照。可见颜色通道的平均绝对误差不超过 2.79／255，Default 的 BREAK 在透明度上仍有局部差异。Bus 的工作台实测覆盖了手动击键、关闭爆光和示范谱漏键。
 - `.osk` 保留静态判定图。含有效原版动画时，每种对应判定额外写入五张连续帧，采用 osu!lazer 遗留皮肤的 50 毫秒帧间隔。PixelArt 的 30 张序列帧尺寸都与 Python 版一致。Summer／PixelArt／RESPECT 样包覆盖 1K–10K，1399 个归档条目全部通过 CRC 检查，已在隔离的 osu!lazer 2026.804.2.0 中导入。
-- 本机截图、样包和验证日志保存在 `test-results/rust-original-effects/`。实际打歌中的动画验收、osu!stable 与 Windows 回归仍需完成。动态血量、Fever、计分界面、BGA 及开场和结算与示范谱的联动继续迁移。
+- 本机截图、样包和验证日志保存在 `test-results/rust-original-effects/`。实际打歌中的动画验收、osu!stable 与 Windows 回归仍需完成。
+
+### DJMAX 原版 Gear 的血量动画
+
+Rust 示范谱用漏键和击中判定推动实际所选 Gear 的血量。读取 Prefab 的填充范围、补间曲线、血槽游标、掉血、回血和满血动画。血槽填充从素材的原始起点缩短，游标跟随填充。合成回归验证了血量归零、恢复满血，以及掉血动画播放途中再次掉血的触发规则。
+
+本机 92 套 Gear 在 4B、5B、6B 和 8B 下的待机和掉血帧均通过渲染。Bus、Alice、Arcaea 和 EXTENSION 2 的 128 张采样画面与 Python 基准逐帧对照，血槽区域按 alpha 总量归一化的最大差异为 0.065%，可见颜色通道的平均绝对误差均低于 2.02／255。Linux GUI 实测记录了 Bus 的满血、漏键和恢复三个画面。Bus／Summer 4K 样包的 1019 个归档条目的名称、长度和 CRC 全部与对照一致。截图和验证日志位于 `test-results/rust-original-health/`。Fever、计分界面、BGA 及开场、结算与示范谱的联动继续迁移。

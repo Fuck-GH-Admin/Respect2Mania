@@ -9,6 +9,7 @@ pub(super) enum ClipRoute {
     Beat(f64),
     FeverRest,
     Event,
+    Health(super::original_health::HealthEvent),
     Key(usize),
 }
 
@@ -213,6 +214,14 @@ impl AssetStore {
             }
             let sources = if matches!(route, Some(ClipRoute::Key(_))) {
                 self.key_clips(player, &state, reference)?
+            } else if matches!(route, Some(ClipRoute::Health(_))) {
+                let mut clips = Vec::new();
+                for pointer in collection(&state, "m_Animations")? {
+                    if let Some(clip) = self.resolve_value(player.cab, pointer)? {
+                        clips.push((self.read(clip)?, None));
+                    }
+                }
+                clips
             } else if let Some(clip) = reference {
                 vec![(self.read(clip)?, None)]
             } else {
@@ -243,6 +252,20 @@ impl AssetStore {
                             } else {
                                 wrap_mode
                             },
+                        }
+                    }
+                    (Some(ClipRoute::Health(event)), _) => {
+                        let name = clip
+                            .get("m_Name")
+                            .and_then(UnityValue::as_str)
+                            .unwrap_or("");
+                        if name.to_ascii_lowercase().ends_with("init") {
+                            Playback::Settled
+                        } else {
+                            Playback::Triggered {
+                                event: event as usize,
+                                wrap: wrap_mode,
+                            }
                         }
                     }
                     (None, 2) => Playback::Loop,

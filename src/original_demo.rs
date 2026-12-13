@@ -6,6 +6,8 @@ pub const SIDE_TRACKS: [u8; 2] = [2, 9];
 pub const TRIGGER_TRACKS: [u8; 2] = [10, 11];
 const HEADER_BPM: f64 = 120.0;
 const TICKS_PER_MEASURE: u32 = 192;
+const BREAK_DAMAGE: f64 = 0.0625;
+const MAX_RECOVERY: f64 = 0.005;
 
 pub fn button_tracks(mode: usize) -> Option<&'static [u8]> {
     match mode {
@@ -199,6 +201,7 @@ pub struct DemoHit {
 pub struct DemoChart {
     cues: Vec<Cue>,
     hits: Vec<DemoHit>,
+    health_changes: Vec<(f64, f64)>,
     clock: ChartClock,
 }
 
@@ -293,7 +296,32 @@ impl DemoChart {
             cue.append_hits(&clock, &mut hits);
         }
         hits.sort_by(|a, b| a.when.total_cmp(&b.when));
-        Some(Self { cues, hits, clock })
+        let mut health_changes: Vec<(f64, f64)> = Vec::new();
+        for hit in &hits {
+            let previous = health_changes.last().map_or(1.0, |&(_, health)| health);
+            let health = match hit.grade {
+                0 => (previous - BREAK_DAMAGE).max(0.0),
+                90..=100 => (previous + MAX_RECOVERY * f64::from(hit.grade) / 100.0).min(1.0),
+                _ => continue,
+            };
+            if health != previous {
+                if health_changes
+                    .last()
+                    .is_some_and(|&(when, _)| when == hit.when)
+                {
+                    health_changes.pop();
+                }
+                if health != health_changes.last().map_or(1.0, |&(_, value)| value) {
+                    health_changes.push((hit.when, health));
+                }
+            }
+        }
+        Some(Self {
+            cues,
+            hits,
+            health_changes,
+            clock,
+        })
     }
 
     pub fn duration(&self) -> f64 {
@@ -303,6 +331,10 @@ impl DemoChart {
     pub fn hits(&self, time: f64) -> &[DemoHit] {
         let index = self.hits.partition_point(|hit| hit.when <= time);
         &self.hits[..index]
+    }
+
+    pub fn health_changes(&self) -> &[(f64, f64)] {
+        &self.health_changes
     }
 
     /// A displayed speed of 1.0 stores ten speed units. The original

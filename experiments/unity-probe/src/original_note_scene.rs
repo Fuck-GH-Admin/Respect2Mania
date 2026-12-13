@@ -87,7 +87,9 @@ impl MovingSpriteScene {
     fn draws(&self, view: Viewport, sample: Sample) -> Result<Vec<Draw>, String> {
         let poses = self
             .motion
-            .sample_authored(sample.elapsed, sample.measure, &[], |_| false)
+            .sample_authored(sample.elapsed, sample.measure, Default::default(), |_| {
+                false
+            })
             .map_err(|error| error.to_string())?;
         let shift = |mut matrix: Affine| {
             matrix.0[5] += sample.y;
@@ -333,15 +335,23 @@ impl OriginalStage {
         };
         let mut draws = Vec::new();
         if let Some(gear) = &self.gear {
-            let (time, measure, keys) = match state.demo_time {
+            let (time, measure, keys, health_changes) = match state.demo_time {
                 Some(time) => (
                     time,
                     Some(self.chart.measure(time)),
                     GearKeys::from_demo(self.chart.keys(time)),
+                    self.chart.health_changes(),
                 ),
-                None => (state.elapsed, None, state.keys),
+                None => (state.elapsed, None, state.keys, &[][..]),
             };
-            draws.extend(gear.draws(view, time, measure, &keys, state.speed_tenths)?);
+            draws.extend(gear.draws(
+                view,
+                time,
+                measure,
+                &keys,
+                state.speed_tenths,
+                health_changes,
+            )?);
         }
         if let Some(notes) = &self.notes {
             draws.extend(notes.preview_draws(view, &state, &self.chart)?);

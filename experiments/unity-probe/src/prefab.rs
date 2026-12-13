@@ -555,15 +555,18 @@ impl AssetStore{
         if !offset.is_finite()||offset.abs()>1_000_000.0{return Err("Invalid Gear beam offset".into());}
         Ok(Some(KeyBeam{image:Arc::new(image),offset:offset as i32,colour}))
     }
+    fn gear_health_renderer(&mut self,hp:ObjectId,data:&UnityObject)->Result<Option<ObjectId>,String>{
+        let Some(progress)=self.resolve_value(hp.cab,property(data,"m_spriteProgressBar")?)? else{return Ok(None)};
+        let data=self.read(progress)?;
+        self.resolve_value(progress.cab,property(&data,"m_spriteBar")?)
+    }
     fn extract_gear_health(&mut self,controller:ObjectId)->Result<Option<(Arc<RgbaImage>,Option<HealthPlacement>)>,String>{
         let object=self.read(controller)?;
         let Some(value)=object.get("m_hp")else{return Ok(None)};
         let Some(hp)=self.resolve_value(controller.cab,value)? else{return Ok(None)};
         let data=self.read(hp)?;
         if !boolean(property(&data,"m_Enabled")?)?{return Ok(None);}
-        let Some(progress)=self.resolve_value(hp.cab,property(&data,"m_spriteProgressBar")?)? else{return Ok(None)};
-        let data=self.read(progress)?;
-        let Some(renderer)=self.resolve_value(progress.cab,property(&data,"m_spriteBar")?)? else{return Ok(None)};
+        let Some(renderer)=self.gear_health_renderer(hp,&data)? else{return Ok(None)};
         let Some((mut sprite,size,colour))=self.renderer_sprite(renderer)? else{return Ok(None)};
         tint(&mut sprite.image,colour);
         let transform=self.transform_of(renderer)?;
@@ -681,6 +684,8 @@ pub(crate) use idle_decorations::DecorationSource;
 pub use idle_decorations::{GearKeys, GearScene};
 #[path = "legacy_clips.rs"]
 mod legacy_clips;
+#[path="original_health.rs"]
+mod original_health;
 #[path = "sprite_scene.rs"]
 mod sprite_scene;
 #[path = "original_note_scene.rs"]

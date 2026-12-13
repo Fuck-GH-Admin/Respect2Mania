@@ -1,9 +1,10 @@
 //! Gear decoration extraction with authored automatic and beat-driven motion.
 use super::*;
 use super::legacy_clips::ClipRoute;
+use super::original_health::{HealthBinding, HealthGauge};
 use super::sprite_scene::{flag as optional_bool, integer as optional_integer, SpriteCache};
 use respect2mania::{decoration::{self,AnimatedLayer,BeatOpacity,Decorations,FrameArt,MotionBindings,Slot,MaskMode,StaticMask},
-    legacy_animation::{KeyPhase, Playback, Scene}, scene_render::{self,Blend,Bounds,Draw,Layer,Slice,Viewport}};
+    legacy_animation::{AuthoredEvents, KeyPhase, Playback, Scene}, scene_render::{self,Blend,Bounds,Draw,Layer,Slice,Viewport}};
 use std::{collections::{BTreeMap,BTreeSet}, sync::atomic::{AtomicBool,Ordering}};
 
 #[derive(Default)]
@@ -127,13 +128,14 @@ pub struct GearScene {
     gates: Vec<Option<KeyGate>>,
     channels: Vec<KeyChannel>,
     speed_art: HashMap<usize, SpeedDigits>,
+    health: Option<HealthGauge>,
 }
 
 impl GearScene {
     pub const VIEW: Bounds = Bounds { left: -960.0, right: 960.0, bottom: -540.0, top: 540.0 };
 
     pub fn animated(&self) -> bool {
-        self.motion.clips.iter().any(|clip| !matches!(clip.playback, Playback::Settled | Playback::Key { .. }))
+        self.motion.clips.iter().any(|clip| !matches!(clip.playback, Playback::Settled | Playback::Key { .. } | Playback::Triggered { .. }))
             || self.art.layers.iter().any(|layer| !layer.frames.is_empty() || layer.opacity.is_some())
     }
 
@@ -146,12 +148,13 @@ impl GearScene {
         speed_tenths: u16,
     ) -> Result<RgbaImage, String> {
         let view = Viewport { bounds: Self::VIEW, width, height };
-        let draws = self.draws(view, elapsed, measure, keys, speed_tenths)?;
+        let draws = self.draws(view, elapsed, measure, keys, speed_tenths, &[])?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
 
     pub(super) fn draws(
         &self, view: Viewport, elapsed: f64, measure: Option<f64>, keys: &GearKeys, speed_tenths: u16,
+        health_changes: &[(f64, f64)],
     ) -> Result<Vec<Draw>, String> {
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
@@ -167,7 +170,14 @@ impl GearScene {
                 down
             }
         });
-        let poses = self.motion.sample_authored(elapsed, measure, &events, hidden).map_err(|error| error.to_string())?;
+        let health = self.health.as_ref().map(|gauge| gauge.frame(elapsed, health_changes));
+        let fill_sprite = self.health.as_ref().and_then(|gauge| gauge.fill_sprite);
+        let mut authored_events = AuthoredEvents { keys: &events, ..Default::default() };
+        if let Some(health) = &health {
+            authored_events.ages = &health.ages;
+            authored_events.overrides = &health.overrides;
+        }
+        let poses = self.motion.sample_authored(elapsed, measure, authored_events, hidden).map_err(|error| error.to_string())?;
         let masks: Vec<_> = self.masks.iter().zip(&self.mask_nodes).filter_map(|(mask, &index)| {
             let pose = poses[index];
             pose.active.then(|| {
@@ -181,6 +191,9 @@ impl GearScene {
                 let mut layer = layer.authored_layer(elapsed, measure, poses[index], resize)?;
                 if let Some(digits) = self.speed_art.get(&sprite) {
                     digits.update(&mut layer, speed_tenths, resize);
+                }
+                if fill_sprite == Some(sprite) && health.as_ref().is_some_and(|health| !health.apply_fill(&mut layer)) {
+                    return None;
                 }
                 Some((layer, mode))
             });
@@ -208,6 +221,7 @@ struct Bindings{
     channels: Vec<u8>,
     speed_fields: HashMap<ObjectId, u16>,
     backdrops: HashSet<ObjectId>, initial_opacity: HashMap<ObjectId, u8>,
+    health: Option<HealthBinding>,
     beat_rates:HashMap<ObjectId,f64>, beat_alpha:HashMap<ObjectId,BeatOpacity>,
     triggered:HashSet<ObjectId>, clip_routes:HashMap<ObjectId,ClipRoute>, warnings:BTreeSet<String>,
 }
@@ -341,15 +355,17 @@ impl AssetStore{
                             }
                         }
                     }
-                    if let Some(hp)=data.get("m_hp").filter(|_| mode.is_none()){
+                    if let Some(hp)=data.get("m_hp"){
                         if let Some(hp)=self.resolve_value(id.cab,hp)?{
                             let hp_data=self.read(hp)?;
-                            if let Some(ptr)=hp_data.get("m_spriteProgressBar"){
-                                if let Some(progress)=self.resolve_value(hp.cab,ptr)?{
-                                    let data=self.read(progress)?;
-                                    if let Some(ptr)=data.get("m_spriteBar"){
-                                        if let Some(renderer)=self.resolve_value(progress.cab,ptr)?{b.omitted.insert(renderer);}
+                            if let Some(renderer) = self.gear_health_renderer(hp, &hp_data)? {
+                                if mode.is_some() {
+                                    b.health = self.original_health_binding(hp, &hp_data, renderer, &mut b.clip_routes)?;
+                                    if let Some(health) = &b.health {
+                                        b.forced_active.extend([health.thumb, health.full].into_iter().flatten());
                                     }
+                                } else {
+                                    b.omitted.insert(renderer);
                                 }
                             }
                         }
@@ -482,11 +498,12 @@ impl AssetStore{
         let mut slots = BTreeMap::<Slot, SlotSource>::new();
         let mut art = SlotSource::default();
         let mut speed_art = HashMap::new();
+        let mut health_sprite = None;
         let mut masks = Vec::new();
         let mut mask_nodes = Vec::new();
         let gates = nodes.iter().map(|node| b.keys.get(&node.id).copied()).collect();
         let mut sprite_cache = SpriteCache::new();
-        for (index, node) in nodes.into_iter().enumerate() {
+        for (index, node) in nodes.iter().enumerate() {
             if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return Err("Original Gear preview cancelled".into());
             }
@@ -500,7 +517,7 @@ impl AssetStore{
                 }
             }
             if mode.is_none() && (node.path.len()<3 || !matches!(node.path[1].as_str(),"GearPanel"|"FgPanel")){continue;}
-            let mut animators = self.sprite_animators(&node, &b.beat_rates, &b.triggered)?;
+            let mut animators = self.sprite_animators(node, &b.beat_rates, &b.triggered)?;
             let mut alpha=b.beat_alpha.get(&node.id).copied();
             for &renderer in &node.components{
                 if b.omitted.contains(&renderer)||self.class_id(renderer)?!=212{continue;}
@@ -523,11 +540,15 @@ impl AssetStore{
                     let [flip_x, flip_y] = sprite.flip;
                     speed_art.insert(source.layers.len(), self.speed_digits(renderer, &object, divisor, sprite.draw_mode, flip_x, flip_y)?);
                 }
+                if b.health.as_ref().is_some_and(|gauge| gauge.renderer == renderer) {
+                    health_sprite = Some(source.layers.len());
+                }
                 source.modes.push(sprite.mask);
                 source.nodes.push((index, sprite.draw_mode != 0));
                 source.layers.push(self.animate_sprite(sprite, animators.remove(&renderer), alpha.take(), &mut sprite_cache)?);
             }
         }
-        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art }, b.warnings.into_iter().collect()))
+        let health = b.health.map(|gauge| gauge.bind(&nodes, &motion, health_sprite));
+        Ok((slots, GearScene { art, motion, masks, mask_nodes, gates, channels, speed_art, health }, b.warnings.into_iter().collect()))
     }
 }
