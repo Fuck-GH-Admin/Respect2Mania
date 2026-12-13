@@ -455,6 +455,7 @@ impl OriginalStage {
                             .demo_time
                             .map_or([None; 2], |time| chart.side_warnings(time)),
                         side_display: state.effects.side_display,
+                        key_light: state.effects.key_light,
                     },
                 )?,
             );

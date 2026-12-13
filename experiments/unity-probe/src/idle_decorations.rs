@@ -28,6 +28,7 @@ struct KeyGate {
     track: u8,
     press: bool,
     channel: Option<usize>,
+    beam: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -165,6 +166,26 @@ pub struct SideSettings {
     pub panel_position: i8,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyLight {
+    #[default]
+    Full,
+    Half,
+    Quarter,
+    Off,
+}
+
+impl KeyLight {
+    fn scale(self) -> f64 {
+        match self {
+            Self::Full => 1.0,
+            Self::Half => 0.5,
+            Self::Quarter => 0.25,
+            Self::Off => 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WarningPart { Root, Panel, Light }
 
@@ -213,6 +234,7 @@ pub(super) struct GearFrame<'a> {
     pub transparency: u8,
     pub side_warnings: [Option<f64>; 2],
     pub side_display: SideSettings,
+    pub key_light: KeyLight,
 }
 
 #[derive(Clone, Copy)]
@@ -263,7 +285,7 @@ impl GearScene {
         let draws = self.draws(view, GearFrame {
             elapsed, measure: None, keys: &keys, speed_tenths: 60,
             health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()),
-            transparency: 0, side_warnings: warnings, side_display: display,
+            transparency: 0, side_warnings: warnings, side_display: display, key_light: KeyLight::Full,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
@@ -275,14 +297,14 @@ impl GearScene {
         let view = Viewport { bounds: Self::VIEW, width, height };
         let draws = self.draws(view, GearFrame {
             elapsed, measure, keys, speed_tenths, health_changes: &[], fever: FeverState::default(), score: Some(DemoScore::default()), transparency: 0,
-            side_warnings: [None; 2], side_display: SideSettings::default(),
+            side_warnings: [None; 2], side_display: SideSettings::default(), key_light: KeyLight::Full,
         })?;
         scene_render::render(view, &draws).map_err(|error| error.to_string())
     }
 
     pub(super) fn draws(&self, view: Viewport, frame: GearFrame<'_>) -> Result<Vec<Draw>, String> {
         let GearFrame { elapsed, measure, keys, speed_tenths, health_changes, fever, score, transparency,
-            side_warnings, side_display } = frame;
+            side_warnings, side_display, key_light } = frame;
         if !elapsed.is_finite() || measure.is_some_and(|measure| !measure.is_finite()) {
             return Err("Invalid source Gear time".into());
         }
@@ -298,6 +320,9 @@ impl GearScene {
                 }
             }
             self.gates[index].is_some_and(|gate| {
+                if gate.beam && key_light == KeyLight::Off {
+                    return true;
+                }
                 let down = keys.pressed & (1 << gate.track) != 0;
                 if gate.press {
                     let fading = gate.channel.and_then(|channel| events[channel])
@@ -344,6 +369,10 @@ impl GearScene {
                 }
                 let event = self.warning_nodes[index].map_or(FEVER_START_EVENT, |node| WARNING_EVENT_OFFSET + node.side);
                 let mut layer = layer.authored_layer(elapsed, measure, pose, resize, ages[event])?;
+                if self.gates[index].is_some_and(|gate| gate.beam) {
+                    layer.rect.top *= key_light.scale();
+                    layer.rect.bottom *= key_light.scale();
+                }
                 if let Some(digits) = self.speed_art.get(&sprite) {
                     digits.update(&mut layer, speed_tenths, resize);
                 }
@@ -485,7 +514,8 @@ impl AssetStore{
                                         } else {
                                             None
                                         };
-                                        b.keys.insert(owner, KeyGate { track, press, channel });
+                                        let beam = key == "m_keyPressBarAnim";
+                                        b.keys.insert(owner, KeyGate { track, press, channel, beam });
                                         if press {
                                             b.forced_active.insert(owner);
                                         }

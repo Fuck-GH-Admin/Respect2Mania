@@ -32,6 +32,7 @@ pub struct PreviewEffects {
     pub gear_transparency: u8,
     pub timing: TimingSettings,
     pub side_display: SideSettings,
+    pub key_light: KeyLight,
 }
 
 impl Default for PreviewEffects {
@@ -45,6 +46,7 @@ impl Default for PreviewEffects {
             gear_transparency: 0,
             timing: TimingSettings::default(),
             side_display: SideSettings::default(),
+            key_light: KeyLight::Full,
         }
     }
 }

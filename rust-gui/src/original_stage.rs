@@ -14,9 +14,9 @@ use respect2mania::{
 };
 use respect2mania_unity_probe::{
     prefab::{
-        GearKeys, GearScene, HudDisplay, NoteColours, OriginalStage, PreviewEffects, SideAlarm,
-        SideSettings, SourceTimingHud, SpriteOverlay, StageAwards, StageFrame, StageOverlays,
-        TimingPreset, TimingSettings, TimingStyle, TriggerColour,
+        GearKeys, GearScene, HudDisplay, KeyLight, NoteColours, OriginalStage, PreviewEffects,
+        SideAlarm, SideSettings, SourceTimingHud, SpriteOverlay, StageAwards, StageFrame,
+        StageOverlays, TimingPreset, TimingSettings, TimingStyle, TriggerColour,
     },
     AssetStore,
 };
@@ -509,7 +509,7 @@ impl OriginalStagePreview {
                 }
             }
         }
-        self.controls(ui, now, colours, options);
+        self.controls(ui, now, colours, options, &mut effects.key_light);
         if self.request.judgement.is_some() {
             hud_controls(
                 ui,
@@ -769,6 +769,7 @@ impl OriginalStagePreview {
         now: Instant,
         colours: &mut NoteColours,
         options: &mut DemoOptions,
+        key_light: &mut KeyLight,
     ) {
         let clear_lead = self.clear_lead(options);
         let profile = &mut options.profile;
@@ -893,6 +894,9 @@ impl OriginalStagePreview {
             ui.small(note);
             ui.label("Side notes");
             ui.color_edit_button_srgb(&mut colours.side);
+            if self.request.gear.is_some() {
+                key_light_controls(ui, key_light);
+            }
             if self.request.mode == 8 {
                 use TriggerColour::*;
                 let label = match colours.trigger {
@@ -1283,6 +1287,27 @@ fn stage_field(rect: Rect) -> Rect {
     let size = egui::vec2(FRAME_SIZE[0] as f32, FRAME_SIZE[1] as f32);
     let scale = (rect.width() / size.x).min(rect.height() / size.y);
     Rect::from_center_size(rect.center(), size * scale)
+}
+
+fn key_light_controls(ui: &mut egui::Ui, value: &mut KeyLight) {
+    use KeyLight::{Full, Half, Off, Quarter};
+    let labels = [
+        (Full, "Full"),
+        (Half, "Half"),
+        (Quarter, "Quarter"),
+        (Off, "Off"),
+    ];
+    let label = labels
+        .iter()
+        .find(|(choice, _)| choice == value)
+        .map_or("Full", |(_, label)| label);
+    egui::ComboBox::from_label("Key light")
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            for (choice, label) in labels {
+                ui.selectable_value(value, choice, label);
+            }
+        });
 }
 
 fn side_warning_controls(ui: &mut egui::Ui, settings: &mut SideSettings) {

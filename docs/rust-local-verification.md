@@ -203,3 +203,9 @@ Rust 从本机的两套 Gear 奖励 Prefab 读取标题、图标、亮片及对�
 侧轨面板与渐变光效读取 Gear 的 `AnalogGuideL/R` 动画。警示由各侧下一颗音符的起始 tick 提前触发，经谱面的变速映射换算时间。可选择全部、面板、光效或关闭，移动面板时光效保持原位。Linux 工作台实测了手动 FAST／SLOW，以及 Bus 演示中从左侧警示进入双侧警示的过程。
 
 五张时机提示采样和 Python 基准的可见图像边界相同。按 alpha 总量归一化的最大差异约 2.19%，主要集中在刻度和字形的采样边沿。Bus 左右侧警示的八张采样中，可见变化区域的平均颜色误差最高为 0.42／255。60 项核心测试、十项 GUI 与真实素材测试、无媒体和仅视频的构建检查通过。Summer／PixelArt 1K–10K 的 1399 项与 Bus／Summer 4K 的 1019 项归档文件均通过名称、长度和 CRC 对照。证据位于 `test-results/rust-timing-hud/` 和 `test-results/rust-side-warnings/`。
+
+侧轨改动后再次跑完本机全库回归。92 套 Gear 的 368 个键制组合及 85 套音符的 340 个键制组合均通过原版预览渲染。
+
+### DJMAX 轨道键光高度
+
+原版预览的 `Key light` 提供全高、半高、四分之一和关闭，默认全高。沿 Gear 的 `m_keyPressBarAnim` 缩放光效素材，保留原点、宽度、键帽和击中爆光。Bus 与 Arcaea 的 4B 和 8B 对照共覆盖 16 张图，另验证 8B 两个 L/R 键的键光。相较 Python 基准，键光边界最多差 1 像素，可见变化区的平均颜色误差最高为 0.81／255。Linux 工作台实测四个档位，证据保存在 `test-results/rust-key-light/`。

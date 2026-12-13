@@ -691,7 +691,7 @@ fn read_sprite_mesh(rd:&UnityValue,little:bool)->Result<respect2mania::sprite_me
 #[path="idle_decorations.rs"]
 mod idle_decorations;
 pub(crate) use idle_decorations::DecorationSource;
-pub use idle_decorations::{GearKeys, GearScene, SideAlarm, SideSettings};
+pub use idle_decorations::{GearKeys, GearScene, KeyLight, SideAlarm, SideSettings};
 #[path = "legacy_clips.rs"]
 mod legacy_clips;
 #[path="original_health.rs"]
