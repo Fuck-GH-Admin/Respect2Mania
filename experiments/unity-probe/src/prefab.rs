@@ -734,3 +734,7 @@ pub use stage_awards::StageAwards;
 #[path = "original_timing.rs"]
 mod original_timing;
 pub use original_timing::{SourceTimingHud, TimingPreset, TimingSettings, TimingStyle};
+
+#[path = "thumbnails.rs"]
+mod thumbnails;
+pub use thumbnails::{NoteShape, Thumbnail};

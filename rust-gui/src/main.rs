@@ -4,6 +4,7 @@ mod demo_playback;
 mod interlude_preview;
 mod opening_preview;
 mod original_stage;
+mod skin_library;
 #[cfg(feature = "video")]
 mod media_preview;
 
@@ -105,6 +106,7 @@ struct Workbench {
     search: String,
     category: &'static str,
     selected_asset: Option<String>,
+    skin_library: skin_library::SkinLibrary,
     design: NoteDesign,
     modes: [bool;10],
     keys: usize,
@@ -163,11 +165,11 @@ impl Workbench {
         Self {
             game: String::new(), catalog: None, aa:None, original, components:Components::default(), sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
             tpk:String::new(),load_lr:false,loading: None, search: String::new(),
-            category: "note", selected_asset: None, design: NoteDesign::default(),
+            category: "note", selected_asset: None, skin_library: Default::default(), design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
             name: "Respect2Mania Custom".into(), output: String::new(),
             custom_name: false,
-            status: "Rust development build — original and custom note export; other components pending.".into(),
+            status: "Load your local DJMAX installation to browse original skins.".into(),
             preview_key: None, textures: Vec::new(), note_clock: Instant::now(), speed: practice::DEFAULT_SPEED,
             stage: None,
             show_original_gear: false, original_gear_mode: 4, original_gear_speed: 6.0, original_gear: None,
@@ -207,6 +209,7 @@ impl Workbench {
                 self.game = path.to_string_lossy().into_owned();
                 self.catalog = Some(catalog);
                 self.selected_asset = None;
+                self.skin_library = Default::default();
                 self.aa=Some(aa);
                 self.components=Components::default();
                 #[cfg(feature = "video")]
@@ -523,7 +526,8 @@ impl Workbench {
         for (key,label) in [("note","Notes"),("gear","Gear"),("judgement","Judgement"),("coolbomb","Coolbomb"),("combo","Combo")] {
             if ui.selectable_label(self.category==key,label).clicked(){self.category=key;self.selected_asset=None;}
         }
-        ui.text_edit_singleline(&mut self.search);
+        let search_hint = if self.category == "note" { "Search name, 球 or 砖" } else { "Search skins" };
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(search_hint));
         ui.label("Optional local TPK path");ui.text_edit_singleline(&mut self.tpk);
         ui.checkbox(&mut self.load_lr,"Use DJMAX 8B L/R artwork (reload original notes to change)");
         if self.category=="note"{
@@ -536,18 +540,8 @@ impl Workbench {
         if self.original_loading.is_some(){ui.spinner();}
         if ui.add_enabled(self.original_loading.is_none(),egui::Button::new("Use custom notes")).clicked(){self.use_custom();}
         ui.label(match &self.original{Some(original)=>format!("Active: {}{}",original.name,if original.lr{" (8B L/R)"}else{""}),None=>"Active: custom notes".into()});
-        if let Some(catalog)=&self.catalog {
-            let search=self.search.to_lowercase();
-            egui::ScrollArea::vertical().show(ui,|ui|{
-                for item in &catalog[self.category]{
-                    let visible=respect2mania::layout::component_name(item.category,&item.name);
-                    if !visible.to_lowercase().contains(&search)&&!item.name.to_lowercase().contains(&search){continue;}
-                    if ui.selectable_label(self.selected_asset.as_ref()==Some(&item.name),visible).clicked(){self.selected_asset=Some(item.name.clone());}
-                    if self.selected_asset.as_ref()==Some(&item.name){
-                        ui.small(format!("{} bundles | {}",item.bundles.len(),item.resource_type));
-                    }
-                }
-            });
+        if let Some((catalog, aa)) = self.catalog.as_ref().zip(self.aa.as_deref()) {
+            self.skin_library.show(ui, aa, &self.tpk, &catalog[self.category], &mut self.selected_asset, &self.search, self.category);
         } else { ui.small("Load your local game to browse its catalog."); }
     }
     fn right(&mut self,ui:&mut egui::Ui) {
