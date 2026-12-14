@@ -48,3 +48,9 @@ bash packaging/rust/windows-exe.sh "$CARGO_TARGET_DIR/$target/release/respect2ma
 ```
 
 用 `Respect2Mania-windows-x86_64.exe --extract <新目录>` 取出原有组件。若要更换 ABI 兼容的 FFmpeg DLL，在解开的目录中替换后运行 `Respect2Mania-workbench.exe`。CI 保留对应源码、编译选项和 DLL 导入清单。 [FFmpeg 分发说明](https://www.ffmpeg.org/legal.html)
+
+## 从 Rust 源码调试
+
+Linux 安装构建工具后运行 `./launch.sh`。脚本准备上文固定的原生依赖，用 Cargo 编译并启动当前工作树。也可设置 `MINIAUDIO_DIR` 和 `FFMPEG_DIR` 复用已有的构建目录。
+
+Windows 开发机使用 Rust 1.99.0 的 `x86_64-pc-windows-gnu` target，PATH 中需要 MinGW-w64 的 `gcc.exe`。用上面的命令或 CI 构建 miniaudio 和 Windows FFmpeg，保留头文件、导入库和 DLL。把目录放在 `build/miniaudio-source` 与 `build/ffmpeg-windows/install`，或分别设置 `MINIAUDIO_DIR` 和 `FFMPEG_DIR`，即可从项目目录运行 `launch.cmd`。给脚本传 `--version` 可检查源码构建是否启动。

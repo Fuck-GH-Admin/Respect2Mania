@@ -17,7 +17,7 @@
 
 ## 快速上手
 
-Rust 开发版的界面和操作见[带截图的 Rust 工作台使用手册](docs/rust-user-guide.md)。Linux 候选包的构建和依赖审计见 [Rust 发行构建](docs/rust-distribution.md)。
+Rust 开发版的界面和操作见[带截图的 Rust 工作台使用手册](docs/rust-user-guide.md)。Linux 与 Windows 候选包的构建和依赖审计见 [Rust 发行构建](docs/rust-distribution.md)。
 
 首次打开会出现使用引导。高亮框指向当前步骤用到的控件，可以点击里面的按钮。用「上一步」「下一步」浏览，也可以点「跳过」。以后点窗口右上角的「使用引导」可以从头查看，右下角的「说明书」回到本页。
 
@@ -97,7 +97,9 @@ OSK 预览的「下落」和「上滚」也决定导出的舞台布置。上滚�
 
 ## 从源码运行和验证
 
-需要 Python 3.13 或 uv。Linux 运行 bash launch.sh，Windows 双击 launch.cmd。启动脚本会为项目安装依赖。
+在 `dev` 分支直接从 Rust 源码运行工作台。Linux 使用 `./launch.sh`，首次运行会准备固定版本的 miniaudio 和 FFmpeg。Windows 准备开发工具及媒体构建目录后运行 `launch.cmd`。脚本可接收工作台的命令行参数，例如 `./launch.sh --version`。依赖和编译步骤见 [Rust 发行构建](docs/rust-distribution.md)。
+
+历史 Python 版可在 `main` 分支使用原来的启动脚本。下方保留 Python 回归命令，供对照 Rust 的输出。
 
 ### 独立 osu!lazer 测试客户端
 
