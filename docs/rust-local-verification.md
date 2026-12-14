@@ -369,3 +369,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 旧候选在读 UnityPy 1.25.4 自带的 `lzma.tpk` 时因包版本为 2 而退出。Rust 现可读取 v2 的版本化公共字符串表并沿用现有的类型树解析器。v2 读取支持无压缩、LZ4、LZMA 和 Brotli，复用依赖树中的解码库。外部类型库仍由用户按需选择。 [TPK 格式的参考实现](https://github.com/K0lb3/tpk_ar/blob/master/tpk_ar/string.py)
 - DJMAX 的 `resources.assets` 缺少内置 TypeTree。使用 v2 类型库后，该文件中实际抽取的 3 张 BC7 和 2 张 RGBA32 纹理与 UnityPy 解码后的 RGBA 像素逐字节一致。将同一份类型库重新压缩成 LZ4、Brotli 或无压缩版本，从三种包读取的真实 RGBA32 样本与原始 LZMA 包逐字节相同。Summer 的 4K、5K、6K、8K、10K 样包和 Fever／Clear 音效列表也与使用原包自带 TypeTree 的结果一致。七项 Unity 适配器测试通过。
 - Ubuntu 24.04 的 AppImage 和 Windows 10 普通账号的 EXE 分别在断网环境通过窗口自检，并成功用 v2 类型库导出真实 Bus／Summer 4K 静帧上滚皮肤。两个样包的 649 项文件名称与 `skin.ini` 一致，8 张键帽贴图存在最大值为 1 的通道差。全部文件通过 CRC 校验。AppImage 为 6,298,104 字节，Windows EXE 为 5,552,128 字节，清单为 `asInvoker`。候选包和日志位于 `test-results/rust-real-bundles/tpk/final/`。
+
+## 音符配色保存与 Python 版继承
+
+- Rust 工作台将音符大小、默认球／砖样式和颜色、各键数的逐轨样式及配色写入当前用户的 `Respect2Mania/note-design.json`。配置目录与使用引导共用。首次运行会读取 Python 版在 Linux 保存的配置文件或 Windows 的当前用户注册表。修改后将 Rust 配置完整写入并替换旧文件。 [Qt 平台配置位置](https://doc.qt.io/qt-6/qsettings.html#platform-specific-notes)
+- 用 Python 实际写入 Linux 测试配置，AppImage 打开后显示原来的 73%。改成 84% 后退出并重新打开，界面仍显示 84%，球／砖颜色和 4K、8K 的逐轨配置一致。Windows 10 断网普通账号同样从注册表读到 73%，改到 84% 后重启，验证了 Rust 配置优先，再次修改到 85% 并检查持久化。测试结束恢复了注册表中的原值。
+- Ubuntu 24.04 断网窗口自检通过。导出的 Bus／Summer 4K 静帧上滚皮肤与改动前逐字节相同。61 项核心测试及 13 项 GUI 测试通过。AppImage 为 6,322,680 字节，EXE 为 5,574,144 字节，Windows 清单为 `asInvoker`。候选包、截图和日志见 `test-results/rust-note-preferences/`。

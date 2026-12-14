@@ -7,6 +7,7 @@ mod opening_preview;
 mod original_stage;
 mod skin_library;
 mod onboarding;
+mod preferences;
 mod theme;
 #[cfg(feature = "video")]
 mod media_preview;
@@ -16,6 +17,7 @@ use egui_file_dialog::{DialogState, FileDialog};
 use export_preview::{ExportPreview, PreviewRequest, StagePreview, TrialHit};
 use locale::{tr, tr_format};
 use onboarding::{Anchors, Guide, Step};
+use preferences::NoteSettings;
 #[cfg(feature = "video")]
 use respect2mania_unity_probe::stage_video::StageVideo;
 use respect2mania::{
@@ -195,6 +197,8 @@ struct Workbench {
     skin_library: skin_library::SkinLibrary,
     guide: Guide,
     design: NoteDesign,
+    note_settings: NoteSettings,
+    note_settings_error: Option<String>,
     modes: [bool;10],
     keys: usize,
     upscroll: bool,
@@ -247,16 +251,22 @@ impl Workbench {
         });
         let mut components = Components::default();
         components.gear_variant.seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
+        let (note_settings, loaded_design) = NoteSettings::open(smoke.is_none());
+        let (design, note_settings_error) = match loaded_design {
+            Ok(design) => (design, None),
+            Err(error) => (NoteDesign::default(), Some(tr_format!("Could not load the saved note palette ({error})", "无法加载已保存的音符配色（{error}）"))),
+        };
+        let shown_layout = PreviewLayout::new(4, false, false, &design);
         Self {
             game: String::new(), catalog: None, aa:None, notes, components, unbind_decorations: false, independent_coolbomb: false, sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,requested_note:None,original_loading:None, export_loading:None,
             tpk:String::new(),loading: None, search: String::new(),
-            category: "note", skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design: NoteDesign::default(),
+            category: "note", skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design, note_settings, note_settings_error,
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
             name: "Respect2Mania Custom".into(), last_save_directory: None, file_dialog: None,
             custom_name: false,
             status: tr("Load your local DJMAX installation to browse original skins.", "请定位本机的 DJMAX 安装目录以浏览原版皮肤。").into(),
             preview_key: None, textures: Vec::new(),
-            shown_layout: PreviewLayout::new(4, false, false, &NoteDesign::default()),
+            shown_layout,
             note_clock: Instant::now(), speed: practice::DEFAULT_SPEED,
             stage: None, pending_stage: None, previous_stage: None,
             show_original_gear: false, original_gear_mode: 4, original_gear_speed: 6.0, original_gear: None,
@@ -965,7 +975,11 @@ impl Workbench {
         (locate, library)
     }
     fn right(&mut self,ui:&mut egui::Ui) {
+        let previous_design = self.design.clone();
         ui.heading(tr("Note export", "音符设置"));
+        if let Some(error) = &self.note_settings_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
         ui.add_enabled_ui(matches!(self.notes, NoteArtwork::Custom),|ui|{
         ui.horizontal(|ui|{
             ui.selectable_value(&mut self.design.shape,Shape::Ball,tr("Ball", "球"));
@@ -1026,6 +1040,9 @@ impl Workbench {
         if tracks!=original {
             if tracks.iter().all(|track|*track==TrackDesign::default()){self.design.tracks.remove(&self.keys);}
             else{self.design.tracks.insert(self.keys,tracks);}
+        }
+        if self.design != previous_design {
+            self.note_settings.queue_save();
         }
         ui.separator();
         ui.label(tr("Additional export components", "导出组件"));
@@ -1124,6 +1141,16 @@ impl Workbench {
         #[cfg(feature="audio")]
         if self.audition.is_some()||self.audition_loading.is_some(){
             if ui.button(tr("Stop sound preview", "停止试听")).clicked(){self.stop_audition();self.status=tr("Sound preview stopped.", "已停止试听。").into();}
+        }
+    }
+
+    fn save_note_settings(&mut self) {
+        if self.note_settings.remaining_delay().is_some() {
+            self.note_settings_error = self.note_settings.flush(&self.design).err().map(|error| {
+                let message = tr_format!("Could not save the note palette ({error})", "无法保存音符配色（{error}）");
+                eprintln!("{message}");
+                message
+            });
         }
     }
 
@@ -1624,7 +1651,23 @@ impl eframe::App for Workbench{
         } else if let Some(Err(error)) = self.guide.show(ctx, Anchors { locate, library, preview, modes, export }) {
             self.status = tr_format!("Could not save guide completion ({error})", "无法保存引导完成状态（{error}）");
         }
+        if let Some(delay) = self.note_settings.remaining_delay() {
+            if delay.is_zero() {
+                self.save_note_settings();
+            } else {
+                ctx.request_repaint_after(delay);
+            }
+        }
         self.finish_smoke(ctx);
+    }
+    #[cfg(not(windows))]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_note_settings();
+    }
+
+    #[cfg(windows)]
+    fn on_exit(&mut self) {
+        self.save_note_settings();
     }
 }
 fn window_options() -> eframe::NativeOptions {

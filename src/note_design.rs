@@ -6,14 +6,17 @@ use std::sync::Arc;
 
 pub type Colour = [u8; 3];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "note-settings", derive(serde::Serialize, serde::Deserialize), serde(rename_all = "lowercase"))]
 pub enum Shape { #[default] Ball, Brick }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "note-settings", derive(serde::Serialize, serde::Deserialize))]
 pub struct TrackDesign {
     pub shape: Option<Shape>,
     pub note_colour: Option<Colour>,
     pub track_colour: Option<Colour>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "note-settings", derive(serde::Serialize, serde::Deserialize))]
 pub struct NoteDesign {
     pub scale: u8,
     pub shape: Shape,

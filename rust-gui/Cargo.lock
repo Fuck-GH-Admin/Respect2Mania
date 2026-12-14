@@ -2177,6 +2177,7 @@ version = "0.1.11"
 dependencies = [
  "image",
  "lz4_flex 0.11.6",
+ "serde",
  "texture2ddecoder",
  "windows-sys 0.59.0",
  "winreg",
@@ -2203,7 +2204,9 @@ dependencies = [
  "respect2mania-audio",
  "respect2mania-unity-probe",
  "respect2mania-video",
+ "serde_json",
  "wgpu",
+ "winreg",
 ]
 
 [[package]]

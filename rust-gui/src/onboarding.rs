@@ -274,20 +274,7 @@ impl Guide {
 }
 
 fn config_marker() -> Option<PathBuf> {
-    let absolute_env = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let base = if cfg!(windows) {
-        absolute_env("APPDATA").or_else(|| absolute_env("LOCALAPPDATA"))
-    } else if cfg!(target_os = "macos") {
-        absolute_env("HOME").map(|home| home.join("Library/Application Support"))
-    } else {
-        absolute_env("XDG_CONFIG_HOME")
-            .or_else(|| absolute_env("HOME").map(|home| home.join(".config")))
-    };
-    base.map(|base| base.join("Respect2Mania/onboarding-seen"))
+    crate::preferences::config_directory().map(|dir| dir.join("onboarding-seen"))
 }
 
 fn save_marker(path: &Path) -> io::Result<()> {

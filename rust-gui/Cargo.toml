@@ -16,7 +16,8 @@ directories = "=6.0.0"
 egui-file-dialog = { version = "=0.10.0", default-features = false }
 respect2mania-audio = { path = "../rust-audio", optional = true, default-features = false }
 respect2mania-video = { path = "../rust-video", optional = true }
-respect2mania = { path = ".." }
+respect2mania = { path = "..", features = ["note-settings"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
 image = { version = "=0.25.6", default-features = false, optional = true }
 # Reuse the verified bounded asset adapter; no new parser or renderer.
 respect2mania-unity-probe = { path = "../experiments/unity-probe" }
@@ -27,6 +28,7 @@ eframe = { version = "=0.31.1", default-features = false, features = ["glow", "d
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "=0.31.1", default-features = false, features = ["wgpu", "default_fonts"] }
 wgpu = { version = "=24.0.5", default-features = false, features = ["dx12"] }
+winreg = { version = "=0.55.0", default-features = false }
 
 [profile.release]
 opt-level = "s"

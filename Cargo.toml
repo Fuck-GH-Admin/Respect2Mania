@@ -6,7 +6,11 @@ rust-version = "1.85"
 license = "MIT"
 description = "DJMAX RESPECT V to osu!mania skin converter (Rust rewrite)"
 
+[features]
+note-settings = ["dep:serde"]
+
 [dependencies]
+serde = { version = "=1.0.230", default-features = false, features = ["derive", "std"], optional = true }
 # Alloc is required by the pinned upstream crate's build; use only selected decode entrypoints.
 texture2ddecoder = { version = "=0.1.2", default-features = false, features = ["alloc"] }
 # PNG only; no image default formats or rayon.
