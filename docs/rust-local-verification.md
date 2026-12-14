@@ -282,3 +282,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Linux 读取本机 85 套音符与同名 Coolbomb，逐套导出 4K 和启用 L／R 的 8K。85 个归档都通过 CRC，包含可见的爆光帧，8K 固定八条等宽轨道。Summer 的默认爆光与显式指定 CoolbombSummer 的 PNG 逐字节一致，另验证了独立选用 Tradition、由 osu! 使用自己的默认爆光，以及关闭爆光时写入透明图。
 - Linux 桌面工作台中，在 Summer 已加载时切换 L／R，预览只更换 8K 最外侧两列的贴图。通过两个保存窗口分别导出手选 Tradition 和恢复跟随 Summer 的皮肤。两包的爆光 PNG 与各自命令行导出逐字节一致，均保留 8K L／R。60 项核心测试和原版音符 GUI smoke 通过。样包、画面对照和验证记录位于 `test-results/rust-effect-binding/`。
 - 原版音符命令行导出默认使用同名 Coolbomb。`--coolbomb <name>` 可指定组件，`--coolbomb none` 交给 osu! 自选爆光，`--no-hit-explosions` 则隐藏爆光。
+
+## 命令行迁移验收
+
+- Linux 已验证 `--list`、`--game` 和 `--output`。目录列表与 Python 基准逐字节一致，包含 85 套音符、92 套 Gear 和两类音效列表。默认导出、中文目录和自定义标题、1K／3K／10K 上滚、自定义和客户端默认音符均通过归档检查。Fever 和 Clear 的三个默认 Ogg 随包导出。
+- Ubuntu 24.04 断网容器运行 AppImage，完成 DJMAX 目录枚举、Summer 4K／8K 导出及原生窗口自检。Windows 10 离线普通账号通过单文件 EXE 的帮助、Steam 自动定位、手动定位、中文文件名导出和窗口自检。Windows 直接从虚拟光驱读取素材曾出现中断，导出验证使用同一套只读测试素材的本地副本。Windows 和 Linux 的 Summer 样包均有 929 项，928 个素材文件逐字节一致，`skin.ini` 仅有指定标题差异。
+- Ubuntu 24.04 AppImage 实际为 6,195,704 字节，Windows x86_64 EXE 为 5,434,880 字节，Windows 清单继续使用 `asInvoker`。60 项核心测试与 4 项 Unity 适配器测试通过。候选包、归档和日志位于 `test-results/rust-cli/`。

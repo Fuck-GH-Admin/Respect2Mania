@@ -31,4 +31,15 @@ Respect2Mania 从本机 DJMAX RESPECT V 读取皮肤素材，生成 osu!mania �
 - `Use Gear health slot (lazer)` 将 osu!lazer 的实时血量填到 Gear 血槽。为 osu!stable 导出时取消勾选，使用舞台侧边血条。常规单舞台 10K 需要 osu!lazer。
 - `Scan local sound packs` 读取 Fever 和 Clear 预设。选定后可以按事件试听，导出会把对应的本机 Ogg 文件写入皮肤。
 
+## 命令行
+
+发行程序接受原有的 `--list` 和 `--output` 参数。省略 `--game` 时，从 Steam 查找 DJMAX。单独传入 `--game` 可直接打开指定安装位置的工作台。
+
+```sh
+./launch.sh --list
+./launch.sh --output 'Summer 4K-8K.osk' --note NoteSummer --gear GearBus --coolbomb follow --modes 4 8
+```
+
+Windows 可将 `./launch.sh` 换成本地 EXE 路径，Linux 也可直接运行 AppImage。`--output` 接受 `.osk` 路径或现有目录，`--name` 可覆盖皮肤名称。用 `--help` 查看逐组件参数。`--note custom` 选用内置音符，`--note none` 让 osu! 使用自己的音符。为兼容原有脚本，`--output` 缺省仍选用 Tradition 的 Coolbomb，指定 `--coolbomb follow` 可跟随所选音符。
+
 后续调整控件名称或位置时，同步更新这里的步骤、版本和两张工作台截图。

@@ -1278,15 +1278,24 @@ fn windows_graphics() -> eframe::egui_wgpu::WgpuConfiguration {
 fn main()->eframe::Result{
     let args:Vec<_>=std::env::args_os().skip(1).collect();
     if args.len()==1&&args[0]=="--version"{println!("Respect2Mania GUI v{} (Rust dev)",env!("CARGO_PKG_VERSION"));return Ok(());}
-    if args.first().is_some_and(|argument| argument == "--note-export") {
-        match respect2mania_unity_probe::export_cli::export(&args) {
-            Ok(path) => println!("{}", path.display()),
+    let (smoke, fixture, options) = match args.as_slice() {
+        [flag, report] if flag == "--smoke" => (Some(PathBuf::from(report)), None, None),
+        [flag, report, bundle] if flag == "--smoke-original" => (Some(PathBuf::from(report)), Some(PathBuf::from(bundle)), None),
+        _ => match respect2mania_unity_probe::export_cli::run(&args) {
+            Ok(Some(options)) => (None, None, Some(options)),
+            Ok(None) => return Ok(()),
             Err(error) => { eprintln!("{error}"); std::process::exit(1); }
+        },
+    };
+    eframe::run_native("Respect2Mania Rust dev", window_options(), Box::new(move |cc| {
+        let mut app = Workbench::new(cc, smoke, fixture);
+        if let Some(options) = options {
+            if let Some(path) = options.tpk { app.tpk = path.to_string_lossy().into_owned(); }
+            if let Some(path) = options.game {
+                app.game = path.to_string_lossy().into_owned();
+                app.start_load(Some(path));
+            }
         }
-        return Ok(());
-    }
-    let (smoke,fixture)=if args.len()==2&&args[0]=="--smoke"{(Some(PathBuf::from(&args[1])),None)}
-        else if args.len()==3&&args[0]=="--smoke-original"{(Some(PathBuf::from(&args[1])),Some(PathBuf::from(&args[2])))}
-        else if args.is_empty(){(None,None)}else{eprintln!("Usage: respect2mania-gui [--note-export <game> <note> <output.osk> | --smoke report.txt | --smoke-original report.txt fixture.bundle]");std::process::exit(2)};
-    eframe::run_native("Respect2Mania Rust dev",window_options(),Box::new(move|cc|Ok(Box::new(Workbench::new(cc,smoke,fixture)))))
+        Ok(Box::new(app))
+    }))
 }

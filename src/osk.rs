@@ -71,21 +71,34 @@ impl Skin {
         })
     }
 }
+
+fn mania_row(mode: usize, upscroll: bool) -> io::Result<Vec<(String, String)>> {
+    let widths = column_widths(mode).ok_or_else(|| invalid("无效键数。"))?;
+    let mut row = Vec::new();
+    pair(&mut row, "ColumnStart", 320 - widths.iter().sum::<u32>() / 2);
+    pair(&mut row, "ColumnWidth", widths.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+    for (key, value) in [("HitPosition", "405"), ("JudgementLine", "1"), ("NoteBodyStyle", "0"),
+        ("NoteFlipWhenUpsideDownT", "1"), ("KeysUnderNotes", "1")]
+    {
+        pair(&mut row, key, value);
+    }
+    if upscroll { pair(&mut row, "UpsideDown", "1"); }
+    Ok(row)
+}
+
+pub fn default_note_skin(modes: &[usize], upscroll: bool) -> io::Result<Skin> {
+    let rows = modes.iter().map(|&mode| Ok((mode, mania_row(mode, upscroll)?)))
+        .collect::<io::Result<_>>()?;
+    Ok(Skin { rows, ..Skin::default() })
+}
+
 pub fn custom_skin(modes:&[usize],design:&NoteDesign,upscroll:bool)->io::Result<Skin>{
     design.validate()?;
     if modes.is_empty() || modes.iter().collect::<HashSet<_>>().len()!=modes.len(){return Err(invalid("键数不能为空或重复。"));}
     let mut skin=Skin::default();
     let mut lane_names=BTreeMap::<(Shape,Colour),[String;4]>::new();
     for &mode in modes{
-        let widths=column_widths(mode).ok_or_else(||invalid("无效键数。"))?;
-        let stage_width=widths.iter().sum::<u32>();
-        let mut row=vec![];
-        pair(&mut row,"ColumnStart",320-stage_width/2);
-        pair(&mut row,"ColumnWidth",widths.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
-        for (key,value) in [("HitPosition","405"),("JudgementLine","1"),("NoteBodyStyle","0"),("NoteFlipWhenUpsideDownT","1"),("KeysUnderNotes","1")]{
-            pair(&mut row,key,value);
-        }
-        if upscroll{pair(&mut row,"UpsideDown","1");}
+        let mut row = mania_row(mode, upscroll)?;
         for (index,track) in design.for_mode(mode)?.into_iter().enumerate(){
             let shape=track.shape.unwrap_or(design.shape);
             let colour=track.note_colour.unwrap_or_else(||design.colour(shape));
@@ -114,13 +127,7 @@ pub fn original_note_skin(sources:&SourceLanes,modes:&[usize],design:&NoteDesign
     let mut skin=Skin::default();
     let mut lane_names=HashMap::<*const Lane,[String;4]>::new();
     for &mode in modes{
-        let widths=column_widths(mode).ok_or_else(||invalid("无效键数。"))?;
-        let stage_width=widths.iter().sum::<u32>();
-        let mut row=vec![];
-        pair(&mut row,"ColumnStart",320-stage_width/2);
-        pair(&mut row,"ColumnWidth",widths.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
-        for (key,value) in [("HitPosition","405"),("JudgementLine","1"),("NoteBodyStyle","0"),("NoteFlipWhenUpsideDownT","1"),("KeysUnderNotes","1")]{pair(&mut row,key,value);}
-        if upscroll{pair(&mut row,"UpsideDown","1");}
+        let mut row = mania_row(mode, upscroll)?;
         for (index,lane) in prepared[&mode].iter().enumerate(){
             let key=Arc::as_ptr(lane);
             let names=lane_names.entry(key).or_insert_with(||skin.add_lane(mode,index,lane));
