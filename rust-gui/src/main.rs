@@ -17,7 +17,7 @@ use onboarding::{Anchors, Guide, Step};
 #[cfg(feature = "video")]
 use respect2mania_unity_probe::stage_video::StageVideo;
 use respect2mania::{
-    catalog::{self, Catalog}, layout::column_widths, note_design::{self, Lane, NoteDesign, Shape, TrackDesign},
+    catalog::{self, Catalog}, gear::LEGACY_SCALE, layout::column_widths, note_design::{self, Lane, NoteDesign, Shape, TrackDesign},
     original_notes::{prepare_original_notes, SourceLanes},
     osk::{custom_skin, original_note_skin, write_skin, write_skin_file}, practice::{self, PracticeState}, steam,
 };
@@ -41,7 +41,6 @@ struct LaneTextures {
     art: Arc<Lane>,
     marker_frames: [usize; 4],
     held_body: Option<(TextureHandle, usize)>,
-    track_colour: [u8;3],
 }
 impl LaneTextures {
     fn update_markers(&mut self, frame: usize) -> bool {
@@ -157,6 +156,7 @@ struct Workbench {
     media: Option<media_preview::MediaPreview>,
     speed: f64,
     practice: Option<(Instant, PracticeState)>,
+    preview_hit: Option<(usize, Instant)>,
     sound_enabled: bool,
     #[cfg(feature="audio")]
     audio: Option<respect2mania_audio::Playback>,
@@ -207,7 +207,7 @@ impl Workbench {
             original_demo_options: Default::default(),
             #[cfg(feature = "video")]
             media: None,
-            practice: None, sound_enabled:cfg!(feature="audio"), #[cfg(feature="audio")] audio:None,
+            practice: None, preview_hit: None, sound_enabled:cfg!(feature="audio"), #[cfg(feature="audio")] audio:None,
             smoke, smoke_original, #[cfg(feature="audio-null-probe")] smoke_audio:None, smoke_frames: 0,
         }
     }
@@ -341,6 +341,7 @@ impl Workbench {
     }
     fn stop_practice(&mut self){
         self.practice=None;
+        self.preview_hit=None;
         #[cfg(feature="audio")]
         {self.audio=None;}
     }
@@ -441,7 +442,6 @@ impl Workbench {
             });
             result.push(LaneTextures {
                 parts, art: lane, marker_frames: [0; 4], held_body: None,
-                track_colour: track.track_colour.unwrap_or([25,28,36]),
             });
         }
         self.textures = result;
@@ -1025,125 +1025,208 @@ impl Workbench {
         }
     }
 
-    fn preview(&mut self,ui:&mut egui::Ui) {
-        ui.horizontal(|ui|{
+    fn preview(&mut self, ui: &mut egui::Ui) {
+        let ready = self.textures.len() == self.keys && self.original_loading.is_none()
+            && self.stage.as_ref().is_none_or(|stage| !stage.loading() || stage.scene().is_some());
+        ui.horizontal(|ui| {
             ui.heading("osu!mania export preview");
             if self.stage.as_ref().is_some_and(StagePreview::loading) { ui.spinner(); }
-            if self.practice.is_some(){
-                if ui.button("Stop").clicked(){self.stop_practice();}
-            }else if ui.add_enabled(self.textures.len()==self.keys && self.original_loading.is_none()
-                && self.stage.as_ref().is_none_or(|stage| !stage.loading() || stage.scene().is_some()),
-                egui::Button::new("Practice")).clicked(){
-                self.start_practice();
+            if self.practice.is_some() {
+                if ui.button("Stop").clicked() { self.stop_practice(); }
+            } else {
+                if ui.add_enabled(ready, egui::Button::new("Practice")).clicked() {
+                    self.start_practice();
+                }
+                if ui.add_enabled(ready, egui::Button::new("Test hit")).clicked() {
+                    self.preview_hit = Some(((self.keys - 1) / 2, Instant::now()));
+                }
             }
         });
-        ui.add(egui::Slider::new(&mut self.speed,1.0..=40.0).text("Scroll speed").step_by(0.1));
-        let sound_changed=ui.add_enabled(cfg!(feature="audio"),egui::Checkbox::new(&mut self.sound_enabled,"Practice audio")).changed();
-        if sound_changed{self.stop_practice();}
-        ui.small(if self.sound_enabled{"Audio callback clock; device latency calibration pending. Use the listed keys."}else{"Silent practice; monotonic system clock. Use the listed keys."});
-        let labels=practice::key_labels(self.keys).unwrap();
-        let widths=column_widths(self.keys).unwrap();
+        ui.add(egui::Slider::new(&mut self.speed, 1.0..=40.0).text("Scroll speed").step_by(0.1))
+            .on_hover_text("osu!lazer scroll speed for practice. Change the scroll speed in osu! after import.");
+        if ui.add_enabled(cfg!(feature="audio"), egui::Checkbox::new(&mut self.sound_enabled, "Practice audio")).changed() {
+            self.stop_practice();
+        }
+
+        let labels = practice::key_labels(self.keys).unwrap();
+        let widths = column_widths(self.keys).unwrap();
+        let width_sum = widths.iter().sum::<u32>() as f32;
+        let size = vec2(ui.available_width().max(80.0), (ui.available_height() - 20.0).max(80.0));
+        let (outer, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        let (screen, scale) = export_preview::preview_screen(outer.shrink(8.0));
+        let field = Rect::from_center_size(screen.center(), vec2(width_sum * scale, screen.height()));
+        let map_y = |y: f64| if self.upscroll {
+            field.bottom() - y as f32 * scale
+        } else {
+            field.top() + y as f32 * scale
+        };
+        let mut x = field.left();
+        let lanes: Vec<_> = widths.iter().map(|width| {
+            let left = x;
+            x += *width as f32 * scale;
+            Rect::from_min_max(pos2(left, field.top()), pos2(x, field.bottom()))
+        }).collect();
+
+        if ready && self.practice.is_none() && response.clicked() {
+            if let Some(lane) = response.interact_pointer_pos()
+                .and_then(|point| lanes.iter().position(|rect| rect.contains(point)))
+            {
+                self.preview_hit = Some((lane, Instant::now()));
+            }
+        }
+        let manual = self.preview_hit.map(|(lane, started)| (lane, started.elapsed().as_secs_f64() * 1000.0))
+            .filter(|&(lane, age)| lane < self.keys && age < export_preview::TEST_HIT_MS);
+        if manual.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(8));
+        } else {
+            self.preview_hit = None;
+        }
+        let practice = self.practice.as_ref().map(|(_, state)| state);
         let scene = self.stage.as_ref().and_then(StagePreview::scene);
-        let width_sum=widths.iter().sum::<u32>() as f32;
-        let size=vec2(ui.available_width().max(160.0),ui.available_height().max(250.0));
-        let (rect,_) = ui.allocate_exact_size(size,egui::Sense::hover());
-        let painter=ui.painter_at(rect);
-        painter.rect_filled(rect,4.0,Color32::from_rgb(14,16,22));
-        let height=(rect.height()-24.0).max(100.0);
-        let field_width=(width_sum*height/480.0).min(rect.width()-16.0);
-        let left=rect.center().x-field_width/2.0;
-        let top=rect.top()+12.0;
-        let scale=height/480.0;
-        let field = Rect::from_min_size(pos2(left, top), vec2(field_width, height));
+        let outer_painter = ui.painter_at(outer);
+        outer_painter.rect_filled(outer, 4.0, Color32::from_rgb(14, 16, 22));
+        let painter = outer_painter.with_clip_rect(screen);
+        painter.rect_filled(screen, 0.0, Color32::BLACK);
         let lane_painter = painter.with_clip_rect(field);
-        let map_y=|y:f64|top+if self.upscroll {(480.0-y as f32)*scale}else{y as f32*scale};
         let hit_position = scene.map_or(405.0, |stage| stage.value("HitPosition", 405.0));
-        let hit=map_y(hit_position);
+        let hit = map_y(hit_position);
+
         if let Some(stage) = scene { stage.paint_sides(&painter, field, scale); }
-        let mut lanes=Vec::new();let mut x=left;
-        for (index,w) in widths.iter().enumerate(){
-            let w=*w as f32/width_sum*field_width;
-            let lane=Rect::from_min_size(pos2(x,top),vec2(w,height));
+        let track_top = map_y(0.0).min(hit);
+        let track_bottom = map_y(0.0).max(hit);
+        let boundary = scene.and_then(|stage| stage.colour("ColourColumnLine"))
+            .unwrap_or_else(|| Color32::from_white_alpha(80));
+        let boundary = boundary.gamma_multiply(f32::from(boundary.a()) / 255.0);
+        let line = scale * (1.48 / LEGACY_SCALE as f32);
+        for (index, lane) in lanes.iter().enumerate() {
             let custom = self.design.tracks.get(&self.keys).and_then(|tracks| tracks[index].track_colour);
             let exported = scene.and_then(|stage| stage.colour(&format!("Colour{}", index + 1)));
-            let fallback = self.textures.get(index).map_or([25,28,36], |texture| texture.track_colour);
-            let color = custom.map(|[r, g, b]| Color32::from_rgb(r, g, b))
-                .or(exported).unwrap_or_else(|| Color32::from_rgb(fallback[0], fallback[1], fallback[2]));
-            painter.rect_filled(lane,0.0,color);
-            painter.line_segment([pos2(x, map_y(0.0)), pos2(x, hit)], egui::Stroke::new(1.0_f32, Color32::from_white_alpha(55)));
-            lanes.push(lane);x+=w;
+            let color = custom.map(|[r, g, b]| Color32::from_rgb(r, g, b)).or(exported).unwrap_or(Color32::BLACK);
+            lane_painter.rect_filled(*lane, 0.0, color);
+            for edge in [lane.left(), lane.right() - line] {
+                let border = Rect::from_min_max(pos2(edge, track_top), pos2(edge + line, track_bottom));
+                lane_painter.rect_filled(border, 0.0, boundary);
+            }
         }
-        if let Some(stage) = scene { stage.paint_hint(&painter, field, hit, scale, self.upscroll); }
-        painter.line_segment([pos2(left,hit),pos2(left+field_width,hit)], egui::Stroke::new(1.0_f32, Color32::WHITE));
-        for (index, lane) in lanes.iter().copied().enumerate() {
-            let pressed=self.practice.as_ref().is_some_and(|(_,s)|s.pressed.contains(&index));
-            if scene.is_some_and(|stage| stage.paint_column(&lane_painter, index, lane, scale, pressed, self.upscroll)) {
-                continue;
-            }
-            let cap_y=if self.upscroll {top}else{top+height-38.0};
-            let cap=Rect::from_min_size(pos2(lane.left(), cap_y),vec2(lane.width(),38.0));
-            painter.rect_filled(cap,2.0,if pressed{Color32::from_rgb(50,126,220)}else{Color32::from_gray(44)});
-            painter.text(cap.center(),egui::Align2::CENTER_CENTER,labels[index],FontId::proportional(13.0),Color32::WHITE);
+        if let Some(stage) = scene { stage.paint_hint(&lane_painter, field, hit, scale, self.upscroll); }
+        if scene.is_none_or(|stage| stage.value("JudgementLine", 1.0) != 0.0) {
+            let line = Rect::from_center_size(pos2(field.center().x, hit), vec2(field.width(), scale / LEGACY_SCALE as f32));
+            lane_painter.rect_filled(line, 0.0, Color32::from_white_alpha(230));
         }
-        let note_width = widths.iter().min().copied().unwrap_or(1) as f32 * field_width / width_sum;
-        let cap_height = |texture: &TextureHandle| { let size = texture.size_vec2(); note_width * size.y / size.x };
-        let paint_texture = |lane: Rect, texture: &TextureHandle, y: f32, flip: bool| {
-            let h = cap_height(texture);
-            let y = if self.upscroll { y } else { y - h };
-            let rect = Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), h));
-            export_preview::paint(&lane_painter, texture, rect, flip, Color32::WHITE);
-        };
-        let paint_hold = |lane: Rect, tex: &LaneTextures, head: f32, tail: f32, holding: bool| {
-            let direction = if self.upscroll { 1.0 } else { -1.0 };
-            let h = head + direction * cap_height(&tex.parts[1]) / 2.0;
-            let t = tail + direction * cap_height(&tex.parts[3]) / 2.0;
-            if (h - t) * direction < 0.0 {
-                let body = Rect::from_min_max(pos2(lane.left(), h.min(t)), pos2(lane.right(), h.max(t)));
-                export_preview::paint(&lane_painter, tex.body(holding), body, self.upscroll, Color32::WHITE);
-                paint_texture(lane, &tex.parts[3], tail, !self.upscroll);
-            }
-            paint_texture(lane, &tex.parts[1], head, self.upscroll);
-        };
-        if let Some((_,state))=&self.practice{
-            for item in &state.notes{
-                if item.completion.is_some(){continue;}
-                let note=item.note;
-                let lane=lanes[note.lane];let Some(tex)=self.textures.get(note.lane) else{continue};
-                let head=if item.pinned(){hit}else{map_y(state.chart.y_at(f64::from(note.start),state.time,hit_position,self.speed))};
-                if let Some(end)=note.end{
-                    let tail=map_y(state.chart.y_at(f64::from(end),state.time,hit_position,self.speed));
-                    paint_hold(lane, tex, head, tail, item.holding_since.is_some());
-                }else{paint_texture(lane,&tex.parts[0],head,self.upscroll);}
-            }
-        }else{
-            for (i,lane) in lanes.iter().enumerate(){
-                if let Some(tex)=self.textures.get(i){
-                    let y = 150.0 + 20.0 * i as f64;
-                    if i == 1 { paint_hold(*lane, tex, map_y(y + 95.0), map_y(y - 40.0), false); }
-                    else { paint_texture(*lane, &tex.parts[0], map_y(y), self.upscroll); }
+        if let Some(state) = practice {
+            for measure in (0..state.chart.duration).step_by(2000) {
+                let position = state.chart.y_at(f64::from(measure), state.time, hit_position, self.speed);
+                if (0.0..hit_position).contains(&position) {
+                    let row = Rect::from_center_size(pos2(field.center().x, map_y(position)), vec2(field.width(), scale * 0.75));
+                    lane_painter.rect_filled(row, 0.0, Color32::from_white_alpha(110));
                 }
             }
         }
+        for (index, lane) in lanes.iter().copied().enumerate() {
+            let (pressed, since_release) = if let Some(state) = practice {
+                (state.pressed.contains(&index), state.released.get(&index).map(|when| state.time - when))
+            } else if let Some((_, age)) = manual.filter(|(lane, _)| *lane == index) {
+                (age < export_preview::TEST_PRESS_MS, Some(age - export_preview::TEST_PRESS_MS))
+            } else {
+                (false, None)
+            };
+            if let Some(stage) = scene {
+                let strength = export_preview::stage_light_strength(pressed, since_release);
+                stage.paint_stage_light(&lane_painter, index, lane, scale, strength, self.upscroll);
+                if stage.paint_key(&lane_painter, index, lane, scale, pressed, self.upscroll) { continue; }
+            }
+            let h = scale * 23.0;
+            let y = if self.upscroll { lane.top() } else { lane.bottom() - h };
+            let cap = Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), h));
+            lane_painter.rect_filled(cap, 2.0, if pressed { Color32::from_rgb(50, 126, 220) } else { Color32::from_gray(44) });
+            lane_painter.text(cap.center(), egui::Align2::CENTER_CENTER, labels[index], FontId::proportional(13.0), Color32::WHITE);
+        }
+
+        let configured_width = scene.map_or(0.0, |stage| stage.value("WidthForNoteHeightScale", 0.0));
+        let min_width = f64::from(widths.iter().copied().min().unwrap_or(1));
+        let height_width = if configured_width > 0.0 { configured_width } else { min_width } as f32 * scale;
+        let cap_height = |texture: &TextureHandle| {
+            let size = texture.size_vec2();
+            height_width * size.y / size.x
+        };
+        let paint_note = |painter: &egui::Painter, lane: Rect, texture: &TextureHandle, y: f32, flip: bool, tint: Color32| {
+            let h = cap_height(texture);
+            let y = if self.upscroll { y } else { y - h };
+            let rect = Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), h));
+            export_preview::paint(painter, texture, rect, flip, tint);
+        };
+        let paint_hold = |lane: Rect, art: &LaneTextures, natural_head: f32, head: f32, tail: f32, holding: bool, tint: Color32| {
+            let (body, clip) = export_preview::hold_bounds(
+                lane, natural_head, head, tail, cap_height(&art.parts[1]), cap_height(&art.parts[3]), self.upscroll,
+            );
+            if clip.is_positive() {
+                let remaining = lane_painter.with_clip_rect(clip);
+                if body.is_positive() {
+                    export_preview::paint(&remaining, art.body(holding), body, self.upscroll, tint);
+                }
+                paint_note(&remaining, lane, &art.parts[3], tail, !self.upscroll, tint);
+            }
+            paint_note(&lane_painter, lane, &art.parts[1], head, self.upscroll, tint);
+        };
+        if let Some(state) = practice {
+            for item in state.notes.iter().rev() {
+                let note = item.note;
+                if item.completion.is_some_and(|end| item.missed_at.is_none() || note.end.is_none() || state.time > end + 90.0) {
+                    continue;
+                }
+                let lane = lanes[note.lane];
+                let Some(art) = self.textures.get(note.lane) else { continue };
+                let y_at = |time| map_y(state.chart.y_at(f64::from(time), state.time, hit_position, self.speed));
+                let natural_head = y_at(note.start);
+                if let Some(end) = note.end {
+                    let head = if item.pinned() && state.time >= f64::from(note.start) { hit } else { natural_head };
+                    let dim = item.missed_at.map_or(0.0, |when| ((state.time - when) / 60.0).clamp(0.0, 1.0));
+                    let tint = Color32::from_gray((255.0 - 86.0 * dim).round() as u8);
+                    paint_hold(lane, art, natural_head, head, y_at(end), item.holding_since.is_some(), tint);
+                } else {
+                    paint_note(&lane_painter, lane, &art.parts[0], natural_head, self.upscroll, Color32::WHITE);
+                }
+            }
+        } else {
+            for (index, lane) in lanes.iter().copied().enumerate() {
+                let Some(art) = self.textures.get(index) else { continue };
+                let y = 130.0 + 16.0 * index as f64;
+                if index == 1 {
+                    let head = map_y(y + 95.0);
+                    paint_hold(lane, art, head, head, map_y(y - 40.0), false, Color32::WHITE);
+                } else {
+                    paint_note(&lane_painter, lane, &art.parts[0], map_y(y), self.upscroll, Color32::WHITE);
+                }
+            }
+        }
+
         if let Some(stage) = scene {
             stage.paint_foreground(&painter, field, scale, self.upscroll);
-            let health = self.practice.as_ref().map_or(1.0, |(_, state)| state.health) as f32;
+            let health = practice.map_or(1.0, |state| state.health) as f32;
             stage.paint_health(&painter, field, scale, health);
-        }
-        if let Some((_, state)) = &self.practice {
-            if let Some(stage) = scene {
+            let judgement = pos2(field.center().x, map_y(stage.value("ScorePosition", 300.0)));
+            if let Some(state) = practice {
                 stage.paint_practice_effects(&painter, &lanes, hit, state);
                 let combo = pos2(field.center().x, map_y(stage.value("ComboPosition", 140.0)));
                 stage.paint_combo(&painter, combo, scale, state);
                 if let Some(last) = state.last_hit {
-                    let center = pos2(field.center().x, map_y(stage.value("ScorePosition", 300.0)));
-                    stage.paint_judgement(&painter, last.result, center, scale, state.time - last.time);
+                    stage.paint_judgement(&painter, last.result, judgement, scale, state.time - last.time);
                 }
+            } else if let Some((lane, age)) = manual {
+                stage.paint_hit(&painter, lanes[lane], hit, age);
+                stage.paint_judgement(&painter, 0, judgement, scale, age);
             }
-            painter.text(pos2(rect.left()+10.0,rect.top()+10.0),egui::Align2::LEFT_TOP,
-                format!("Combo {} | HP {:.0}% | {}",state.combo,state.health*100.0,state.last_hit.map_or("-",|h|practice::RESULT_ASSETS[h.result])),
-                FontId::proportional(15.0),Color32::WHITE);
         }
+        let mut caption = format!("{}K  ·  {}", self.keys, labels.join("  "));
+        if let Some(state) = practice {
+            caption.push_str(&format!("  ·  {}x  ·  HP {:.0}%", state.combo, state.health * 100.0));
+            if let Some(offset) = state.last_hit.and_then(|hit| hit.offset) {
+                caption.push_str(&format!("  ·  {offset:+.0} ms"));
+            }
+        }
+        ui.centered_and_justified(|ui| { ui.small(caption); });
     }
+
     fn finish_smoke(&mut self,ctx:&egui::Context) {
         if self.smoke.is_none(){return;}
         #[cfg(feature="audio-null-probe")]

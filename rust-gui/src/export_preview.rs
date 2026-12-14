@@ -1,7 +1,7 @@
 use eframe::egui::{self, pos2, vec2, Color32, ColorImage, Context, Painter, Rect, TextureHandle};
 use respect2mania::{
     catalog::Catalog,
-    gear::{HealthHud, LEGACY_SCALE, STABLE_HEALTH_SCALE},
+    gear::{HealthHud, LEGACY_SCALE, STABLE_HEALTH_SCALE, STAGE_HEIGHT},
     note_design::NoteDesign,
     osk::{custom_skin, Skin},
     practice::PracticeState,
@@ -17,6 +17,56 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+const STAGE_LIGHT_RELEASE_MS: f64 = 250.0;
+pub const TEST_PRESS_MS: f64 = 65.0;
+pub const TEST_HIT_MS: f64 = TEST_PRESS_MS + STAGE_LIGHT_RELEASE_MS;
+
+pub fn stage_light_strength(pressed: bool, since_release_ms: Option<f64>) -> f32 {
+    if pressed {
+        1.0
+    } else {
+        since_release_ms.map_or(0.0, |elapsed| {
+            (1.0 - elapsed / STAGE_LIGHT_RELEASE_MS).clamp(0.0, 1.0) as f32
+        })
+    }
+}
+
+pub fn preview_screen(available: Rect) -> (Rect, f32) {
+    let height = STAGE_HEIGHT as f32;
+    let canvas = vec2(height * 16.0 / 9.0, height);
+    let scale = (available.width() / canvas.x).min(available.height() / canvas.y);
+    (
+        Rect::from_center_size(available.center(), canvas * scale),
+        scale,
+    )
+}
+
+pub fn hold_bounds(
+    lane: Rect,
+    natural_head: f32,
+    visible_head: f32,
+    tail: f32,
+    head_height: f32,
+    tail_height: f32,
+    upscroll: bool,
+) -> (Rect, Rect) {
+    let direction = if upscroll { 1.0 } else { -1.0 };
+    let body_head = natural_head + direction * head_height / 2.0;
+    let body_tail = tail + direction * tail_height / 2.0;
+    let crop = visible_head + direction * head_height / 2.0;
+    if upscroll {
+        (
+            Rect::from_min_max(pos2(lane.left(), body_head), pos2(lane.right(), body_tail)),
+            Rect::from_min_max(pos2(lane.left(), crop.max(lane.top())), lane.right_bottom()),
+        )
+    } else {
+        (
+            Rect::from_min_max(pos2(lane.left(), body_tail), pos2(lane.right(), body_head)),
+            Rect::from_min_max(lane.left_top(), pos2(lane.right(), crop.min(lane.bottom()))),
+        )
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PreviewRequest {
@@ -384,7 +434,41 @@ impl ExportPreview {
         }
     }
 
-    pub fn paint_column(
+    pub fn paint_stage_light(
+        &self,
+        painter: &Painter,
+        index: usize,
+        lane: Rect,
+        scale: f32,
+        strength: f32,
+        upscroll: bool,
+    ) {
+        if strength <= 0.0 {
+            return;
+        }
+        let Some((tex, density)) = self.texture("StageLight") else {
+            return;
+        };
+        let h = tex.size_vec2().y * scale / (density * LEGACY_SCALE as f32) * strength;
+        let base = self.value("LightPosition", 413.0) as f32 * scale;
+        let y = if upscroll {
+            lane.bottom() - base
+        } else {
+            lane.top() + base - h
+        };
+        let tint = self
+            .colour(&format!("ColourLight{}", index + 1))
+            .unwrap_or(Color32::WHITE);
+        paint(
+            painter,
+            tex,
+            Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), h)),
+            upscroll,
+            tint.gamma_multiply(strength),
+        );
+    }
+
+    pub fn paint_key(
         &self,
         painter: &Painter,
         index: usize,
@@ -393,29 +477,13 @@ impl ExportPreview {
         pressed: bool,
         upscroll: bool,
     ) -> bool {
-        if pressed {
-            if let Some((tex, density)) = self.texture("StageLight") {
-                let h = tex.size_vec2().y * scale / (density * LEGACY_SCALE as f32);
-                let base = self.value("LightPosition", 413.0) as f32 * scale;
-                let y = if upscroll {
-                    lane.bottom() - base
-                } else {
-                    lane.top() + base - h
-                };
-                let tint = self
-                    .colour(&format!("ColourLight{}", index + 1))
-                    .unwrap_or(Color32::WHITE);
-                paint(
-                    painter,
-                    tex,
-                    Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), h)),
-                    upscroll,
-                    tint,
-                );
-            }
-        }
-        let key = format!("KeyImage{index}{}", if pressed { "D" } else { "" });
-        let Some((tex, density)) = self.texture(&key) else {
+        let key = format!("KeyImage{index}");
+        let pressed_image = if pressed {
+            self.texture(&format!("{key}D"))
+        } else {
+            None
+        };
+        let Some((tex, density)) = pressed_image.or_else(|| self.texture(&key)) else {
             return false;
         };
         let h = tex.size_vec2().y * scale / (density * LEGACY_SCALE as f32);
@@ -483,44 +551,59 @@ impl ExportPreview {
         hit: f32,
         state: &PracticeState,
     ) {
-        // Legacy osu!mania uses consecutive frames, a 30-unit reference column,
-        // 80 ms fade-in and 120 ms fade-out for both kinds of lighting.
-        let draw = |kind: usize, lane: usize, age: f64, alpha: f64| {
-            let names = &self.lighting[kind];
-            if names.is_empty() || alpha <= 0.0 {
-                return;
-            }
-            let frame_ms = (1000.0_f64 / 60.0).max(170.0 / names.len() as f64);
-            let index = (age / frame_ms) as usize;
-            let index = if kind == 0 {
-                index.min(names.len() - 1)
-            } else {
-                index % names.len()
-            };
-            if let Some((texture, density)) = self.textures.get(&names[index]) {
-                let lane_rect = lanes[lane];
-                let size = texture.size_vec2()
-                    * (lane_rect.width() / (30.0 * LEGACY_SCALE as f32 * *density as f32));
-                let center = pos2(lane_rect.center().x, hit);
-                paint(
-                    painter,
-                    texture,
-                    Rect::from_center_size(center, size),
-                    false,
-                    additive_tint(Color32::WHITE, alpha),
-                );
-            }
-        };
         for (&lane, &when) in &state.explosions {
-            let age = state.time - when;
-            draw(0, lane, age, (age / 80.0).min((200.0 - age) / 120.0));
+            self.paint_hit(painter, lanes[lane], hit, state.time - when);
         }
         for (&lane, &(when, released)) in &state.hold_lights {
             let age = state.time - when;
             let alpha = released.map_or((age / 80.0).min(1.0), |end| {
                 ((end - when) / 80.0).min(1.0) * (1.0 - (state.time - end) / 120.0)
             });
-            draw(1, lane, age, alpha);
+            self.paint_explosion(painter, lanes[lane], hit, age, alpha, true);
+        }
+    }
+
+    pub fn paint_hit(&self, painter: &Painter, lane: Rect, hit: f32, age: f64) {
+        self.paint_explosion(
+            painter,
+            lane,
+            hit,
+            age,
+            (age / 80.0).min((200.0 - age) / 120.0),
+            false,
+        );
+    }
+
+    fn paint_explosion(
+        &self,
+        painter: &Painter,
+        lane: Rect,
+        hit: f32,
+        age: f64,
+        alpha: f64,
+        hold: bool,
+    ) {
+        let names = &self.lighting[usize::from(hold)];
+        if names.is_empty() || alpha <= 0.0 {
+            return;
+        }
+        let frame_ms = (1000.0_f64 / 60.0).max(170.0 / names.len() as f64);
+        let index = (age / frame_ms) as usize;
+        let index = if hold {
+            index % names.len()
+        } else {
+            index.min(names.len() - 1)
+        };
+        if let Some((texture, density)) = self.textures.get(&names[index]) {
+            let size = texture.size_vec2()
+                * (lane.width() / (30.0 * LEGACY_SCALE as f32 * *density as f32));
+            paint(
+                painter,
+                texture,
+                Rect::from_center_size(pos2(lane.center().x, hit), size),
+                false,
+                additive_tint(Color32::WHITE, alpha),
+            );
         }
     }
 
@@ -639,5 +722,50 @@ impl ExportPreview {
                 health,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_keeps_client_aspect_ratio_in_narrow_and_wide_windows() {
+        for limits in [vec2(350.0, 800.0), vec2(1400.0, 500.0)] {
+            let available = Rect::from_min_size(pos2(25.0, 10.0), limits);
+            let (screen, scale) = preview_screen(available);
+            assert!((screen.width() / screen.height() - 16.0 / 9.0).abs() < 0.001);
+            assert_eq!(screen.center(), available.center());
+            assert!(screen.width() <= limits.x + 0.001 && screen.height() <= limits.y + 0.001);
+            assert!((screen.height() / scale - 480.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn pinning_clips_the_hold_without_rescaling_its_body_in_either_direction() {
+        let lane = Rect::from_min_max(pos2(100.0, 0.0), pos2(150.0, 480.0));
+        let (scrolling_body, scrolling_clip) =
+            hold_bounds(lane, 405.0, 405.0, 220.0, 80.0, 80.0, false);
+        let (pinned_body, pinned_clip) = hold_bounds(lane, 405.0, 335.0, 220.0, 80.0, 80.0, false);
+        assert_eq!(scrolling_body, pinned_body);
+        assert_eq!((pinned_body.top(), pinned_body.bottom()), (180.0, 365.0));
+        assert_eq!(scrolling_clip.bottom(), 365.0);
+        assert_eq!(pinned_clip.bottom(), 295.0);
+
+        let (upscroll_body, upscroll_clip) =
+            hold_bounds(lane, 75.0, 145.0, 260.0, 80.0, 80.0, true);
+        assert_eq!(upscroll_body.top(), 480.0 - pinned_body.bottom());
+        assert_eq!(upscroll_body.bottom(), 480.0 - pinned_body.top());
+        assert_eq!(upscroll_clip.top(), 480.0 - pinned_clip.bottom());
+    }
+
+    #[test]
+    fn stage_light_shrinks_for_a_quarter_second_after_release() {
+        assert_eq!(stage_light_strength(false, None), 0.0);
+        assert_eq!(stage_light_strength(true, None), 1.0);
+        assert_eq!(stage_light_strength(false, Some(0.0)), 1.0);
+        assert_eq!(stage_light_strength(false, Some(125.0)), 0.5);
+        assert_eq!(stage_light_strength(false, Some(250.0)), 0.0);
+        assert_eq!(stage_light_strength(false, Some(350.0)), 0.0);
     }
 }

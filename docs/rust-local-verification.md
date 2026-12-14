@@ -288,3 +288,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Linux 已验证 `--list`、`--game` 和 `--output`。目录列表与 Python 基准逐字节一致，包含 85 套音符、92 套 Gear 和两类音效列表。默认导出、中文目录和自定义标题、1K／3K／10K 上滚、自定义和客户端默认音符均通过归档检查。Fever 和 Clear 的三个默认 Ogg 随包导出。
 - Ubuntu 24.04 断网容器运行 AppImage，完成 DJMAX 目录枚举、Summer 4K／8K 导出及原生窗口自检。Windows 10 离线普通账号通过单文件 EXE 的帮助、Steam 自动定位、手动定位、中文文件名导出和窗口自检。Windows 直接从虚拟光驱读取素材曾出现中断，导出验证使用同一套只读测试素材的本地副本。Windows 和 Linux 的 Summer 样包均有 929 项，928 个素材文件逐字节一致，`skin.ini` 仅有指定标题差异。
 - Ubuntu 24.04 AppImage 实际为 6,195,704 字节，Windows x86_64 EXE 为 5,434,880 字节，Windows 清单继续使用 `asInvoker`。60 项核心测试与 4 项 Unity 适配器测试通过。候选包、归档和日志位于 `test-results/rust-cli/`。
+
+## OSK 预览的判定线、长键和键光
+
+- 舞台使用固定的 16∶9 参考画面，缩放窗口时轨道、左右饰件和 HUD 共用同一比例。预览直接采用导出配置里的 `HitPosition`、`JudgementLine` 和轨道边线颜色。根据 osu!lazer 的长键位置逻辑，提前按下时音符仍向判定线移动，过线后首部才贴住判定线，中段按剩余范围裁切。漏接或提前松手后，长键在 60 毫秒内变暗。 [长键位置](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Objects/Drawables/DrawableHoldNote.cs) · [长键颜色](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyBodyPiece.cs)
+- 用 Linux 桌面实测 Arcaea／Summer／PixelArt 的上下滚和 Bus／Tradition／PixelArt 的下落，覆盖球形和砖形长键的提前按下、接住、提前松手和重新按住。用 `Test hit` 和点击外侧轨道验证试击。逐帧检查确认光柱松手后随时间收缩淡出，两类特效开关分别生效。 [键光的松手时间](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyColumnBackground.cs)
+- 60 项核心测试和 7 项 GUI 测试通过。Ubuntu 24.04 断网 AppImage 实测窗口及真实 Summer 4K／8K 导出，Windows 10 普通测试账号离线通过原版音符窗口自检及同一皮肤导出。两平台的归档逐字节一致，也与修改前的 Linux 归档一致。AppImage 为 6,195,704 字节，EXE 为 5,442,560 字节，Windows 清单为 `asInvoker`。候选包、截图、归档和日志位于 `test-results/rust-osk-feedback/`。
