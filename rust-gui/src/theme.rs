@@ -34,7 +34,8 @@ pub fn apply(ctx: &egui::Context) {
         widget.corner_radius = 8.into();
     }
     visuals.widgets.hovered.bg_stroke.color = PRIMARY;
-    ctx.set_visuals(visuals);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals);
+    ctx.set_theme(egui::Theme::Dark);
 }
 
 pub fn action(label: &str) -> egui::Button<'_> {

@@ -28,11 +28,11 @@ impl Step {
 
     fn copy(self) -> (&'static str, &'static str) {
         match self {
-            Self::Locate => ("Find DJMAX", "Click Auto detect to look in Steam. You can also enter your DJMAX, aa or Steam folder and click Load path."),
+            Self::Locate => ("Find DJMAX", "Use Auto detect to look in Steam, or Choose folder to select the DJMAX, aa or Steam directory."),
             Self::Library => ("Choose skin components", "Open Notes, Gear, Judgement or Combo and pick an item from the thumbnails. Confirm with Load selected note or Use selected component."),
             Self::Preview => ("Check the layout", "Switch between OSK preview for osu!mania and DJMAX preview for the original artwork."),
             Self::Modes => ("Choose key counts", "Tick the key counts that the exported skin should support. You can include more than one."),
-            Self::Export => ("Save the skin", "Enter a destination folder or .osk file path and click Export selected skin. Open the saved .osk in osu!."),
+            Self::Export => ("Save the skin", "Click Export skin .osk, choose a destination and save. Open the saved .osk in osu!."),
         }
     }
 }

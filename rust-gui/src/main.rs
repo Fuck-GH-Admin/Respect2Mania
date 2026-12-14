@@ -11,6 +11,7 @@ mod theme;
 mod media_preview;
 
 use eframe::egui::{self, Color32, ColorImage, FontId, Key, Rect, TextureHandle, Vec2, pos2, vec2};
+use egui_file_dialog::{DialogState, FileDialog};
 use export_preview::{PreviewRequest, StagePreview};
 use onboarding::{Anchors, Guide, Step};
 #[cfg(feature = "video")]
@@ -87,6 +88,26 @@ impl LaneTextures {
         &self.parts[2]
     }
 }
+#[derive(Clone, Copy)]
+enum ExportKind {
+    Skin,
+    Practice,
+}
+
+#[derive(Clone, Copy)]
+enum FileAction {
+    LoadGame,
+    Export(ExportKind),
+}
+
+fn file_picker(title: &str, directory: PathBuf) -> FileDialog {
+    FileDialog::new()
+        .as_modal(true)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .title(title)
+        .initial_directory(directory)
+}
+
 struct Workbench {
     game: String,
     catalog: Option<Catalog>,
@@ -118,7 +139,8 @@ struct Workbench {
     upscroll: bool,
     name: String,
     custom_name: bool,
-    output: String,
+    last_save_directory: Option<PathBuf>,
+    file_dialog: Option<(FileAction, FileDialog)>,
     status: String,
     preview_key: Option<(usize, NoteDesign)>,
     textures: Vec<LaneTextures>,
@@ -174,7 +196,7 @@ impl Workbench {
             tpk:String::new(),load_lr:false,loading: None, search: String::new(),
             category: "note", selected_asset: None, skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
-            name: "Respect2Mania Custom".into(), output: String::new(),
+            name: "Respect2Mania Custom".into(), last_save_directory: None, file_dialog: None,
             custom_name: false,
             status: "Load your local DJMAX installation to browse original skins.".into(),
             preview_key: None, textures: Vec::new(), note_clock: Instant::now(), speed: practice::DEFAULT_SPEED,
@@ -189,19 +211,19 @@ impl Workbench {
             smoke, smoke_original, #[cfg(feature="audio-null-probe")] smoke_audio:None, smoke_frames: 0,
         }
     }
-    fn start_load(&mut self, automatic: bool) {
+    fn start_load(&mut self, path: Option<PathBuf>) {
         if self.loading.is_some() || self.original_loading.is_some() { return; }
-        let path = self.game.trim().to_owned();
         let (send, recv) = mpsc::channel();
         self.loading = Some(recv);
         self.status = "Reading local catalog…".into();
         std::thread::spawn(move || {
             let result = (|| {
-                let install = if automatic {
-                    steam::find_installation().ok_or("Steam installation not found".to_owned())?
-                } else {
-                    if path.is_empty() { return Err("Enter a game or Steam directory.".into()); }
-                    steam::manual_installation(Path::new(&path)).map_err(|e|e.to_string())?
+                let install = match path {
+                    Some(path) if path.as_os_str().is_empty() => {
+                        return Err("Enter a game or Steam directory.".into());
+                    }
+                    Some(path) => steam::manual_installation(&path).map_err(|e| e.to_string())?,
+                    None => steam::find_installation().ok_or("Steam installation not found")?,
                 };
                 let catalog = catalog::load_catalog(&install.aa).map_err(|e|e.to_string())?;
                 Ok((install.game_directory().to_owned(), install.aa.clone(), catalog))
@@ -490,13 +512,76 @@ impl Workbench {
         let note=self.original.as_ref().map(|o|o.name.as_str()).unwrap_or("NoteCustom");
         self.name=respect2mania::layout::automatic_skin_name(self.components.gear.as_deref(),Some(note),self.components.judgement.as_deref(),self.components.combo.as_deref());
     }
-    fn output_path(&self) -> Result<&Path,String> {
-        let path = self.output.trim();
-        if path.is_empty() { Err("Enter an output directory or file path.".into()) } else { Ok(Path::new(path)) }
+    fn choose_game_directory(&mut self) {
+        let entered = Path::new(self.game.trim());
+        let directory = if entered.is_dir() {
+            entered.to_path_buf()
+        } else {
+            directories::BaseDirs::new()
+                .map(|dirs| dirs.home_dir().to_path_buf())
+                .unwrap_or_else(|| PathBuf::from("."))
+        };
+        let mut dialog = file_picker("Choose DJMAX, aa or Steam directory", directory);
+        dialog.pick_directory();
+        self.stop_practice();
+        self.file_dialog = Some((FileAction::LoadGame, dialog));
     }
-    fn export(&mut self, chart: bool) {
-        if self.export_loading.is_some()||self.original_loading.is_some(){return;}
-        let path=match self.output_path(){Ok(path)=>path.to_owned(),Err(error)=>{self.status=error;return;}};
+
+    fn choose_export_file(&mut self, kind: ExportKind) {
+        let (title, label, extension, filename) = match kind {
+            ExportKind::Skin => (
+                "Export osu!mania skin",
+                "osu! skin",
+                "osk",
+                respect2mania::layout::skin_filename(&self.name),
+            ),
+            ExportKind::Practice => (
+                "Save osu!mania comparison chart",
+                "osu! beatmap",
+                "osz",
+                format!("{} [{}K].osz", practice::TITLE, self.keys),
+            ),
+        };
+        let directory = self.last_save_directory.clone().filter(|path| path.is_dir())
+            .or_else(|| directories::UserDirs::new().map(|dirs| {
+                dirs.download_dir()
+                    .filter(|path| path.is_dir())
+                    .unwrap_or_else(|| dirs.home_dir())
+                    .to_path_buf()
+            }))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut dialog = file_picker(title, directory)
+            .default_file_name(&filename)
+            .add_save_extension(label, extension)
+            .default_save_extension(label)
+            .allow_file_overwrite(false);
+        dialog.save_file();
+        self.stop_practice();
+        self.file_dialog = Some((FileAction::Export(kind), dialog));
+    }
+
+    fn poll_file_dialog(&mut self, ctx: &egui::Context) {
+        let Some((action, dialog)) = &mut self.file_dialog else { return };
+        if dialog.update(ctx).state() == DialogState::Open {
+            return;
+        }
+        let action = *action;
+        let picked = dialog.take_picked();
+        self.file_dialog = None;
+        let Some(path) = picked else { return };
+        match action {
+            FileAction::LoadGame => self.start_load(Some(path)),
+            FileAction::Export(kind) => {
+                self.last_save_directory = path.parent().map(Path::to_path_buf);
+                self.export(path, kind);
+            }
+        }
+    }
+
+    fn export(&mut self, path: PathBuf, kind: ExportKind) {
+        if self.export_loading.is_some() || self.loading.is_some() || self.original_loading.is_some() {
+            return;
+        }
         let modes:Vec<_>=self.modes.iter().enumerate().filter_map(|(i,on)|on.then_some(i+1)).collect();
         let original=self.original.clone();let design=self.design.clone();
         let components = self.export_components();
@@ -507,8 +592,7 @@ impl Workbench {
         let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status="Exporting…".into();
         std::thread::spawn(move||{
             let result=(||->Result<(PathBuf,Vec<String>),String>{
-                if chart {
-                    let path=if path.is_dir(){path.join(format!("Respect2Mania {keys}K.osz"))}else{path.with_extension("osz")};
+                if matches!(kind, ExportKind::Practice) {
                     return practice::write_practice_chart(&practice::practice_chart(keys).map_err(|e|e.to_string())?,&path).map(|path|(path,vec![])).map_err(|e|e.to_string());
                 }
                 let mut skin=if let Some(original)=original{
@@ -540,13 +624,16 @@ impl Workbench {
         let locate = ui.add_enabled_ui(onboarding::allows(step, Step::Locate), |ui| {
             ui.label("DJMAX / aa / Steam directory");
             ui.text_edit_singleline(&mut self.game);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let ready = self.loading.is_none() && self.original_loading.is_none();
                 if ui.add_enabled(ready, egui::Button::new("Auto detect")).clicked() {
-                    self.start_load(true);
+                    self.start_load(None);
+                }
+                if ui.add_enabled(ready, egui::Button::new("Choose folder…")).clicked() {
+                    self.choose_game_directory();
                 }
                 if ui.add_enabled(ready, egui::Button::new("Load path")).clicked() {
-                    self.start_load(false);
+                    self.start_load(Some(PathBuf::from(self.game.trim())));
                 }
             });
             if self.loading.is_some() {
@@ -724,6 +811,7 @@ impl Workbench {
     }
 
     fn export_controls(&mut self, ui: &mut egui::Ui, step: Option<Step>) -> (Rect, Rect) {
+        let ready = self.export_loading.is_none() && self.loading.is_none() && self.original_loading.is_none();
         let modes = ui.add_enabled_ui(onboarding::allows(step, Step::Modes), |ui| {
             ui.label("Export modes");
             for group in 0..2 {
@@ -740,18 +828,14 @@ impl Workbench {
                 self.custom_name = !self.name.trim().is_empty();
                 self.update_default_name();
             }
-            ui.label("Output path / directory");
-            ui.text_edit_singleline(&mut self.output);
-            let ready = self.export_loading.is_none() && self.original_loading.is_none();
             let width = ui.available_width();
-            let export = theme::action("Export selected skin .osk").min_size(vec2(width, 30.0));
+            let export = theme::action("Export skin .osk…").min_size(vec2(width, 30.0));
             if ui.add_enabled(ready, export).clicked() {
-                self.export(false);
+                self.choose_export_file(ExportKind::Skin);
             }
         }).response.rect;
-        let ready = self.export_loading.is_none() && self.original_loading.is_none() && step.is_none();
-        if ui.add_enabled(ready, egui::Button::new("Export practice .osz")).clicked() {
-            self.export(true);
+        if ui.add_enabled(ready && step.is_none(), egui::Button::new("Save comparison chart .osz…")).clicked() {
+            self.choose_export_file(ExportKind::Practice);
         }
         if self.export_loading.is_some() {
             ui.spinner();
@@ -1048,8 +1132,10 @@ fn label_key(label:&str)->Option<Key>{
 impl eframe::App for Workbench{
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);self.poll_sound_scan(ctx);self.poll_audition(ctx);
-        if let Some(Err(error)) = self.guide.keyboard(ctx) {
-            self.status = format!("Could not save guide completion: {error}");
+        if self.file_dialog.is_none() {
+            if let Some(Err(error)) = self.guide.keyboard(ctx) {
+                self.status = format!("Could not save guide completion: {error}");
+            }
         }
         egui::TopBottomPanel::top("header").show(ctx,|ui|{
             ui.horizontal(|ui| {
@@ -1097,7 +1183,9 @@ impl eframe::App for Workbench{
             self.animate_notes(ctx);
         }
         let preview = egui::CentralPanel::default().show(ctx, |ui| self.preview_panel(ui, step)).inner;
-        if let Some(Err(error)) = self.guide.show(ctx, Anchors { locate, library, preview, modes, export }) {
+        if self.file_dialog.is_some() {
+            self.poll_file_dialog(ctx);
+        } else if let Some(Err(error)) = self.guide.show(ctx, Anchors { locate, library, preview, modes, export }) {
             self.status = format!("Could not save guide completion: {error}");
         }
         self.finish_smoke(ctx);

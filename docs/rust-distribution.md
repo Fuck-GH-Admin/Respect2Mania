@@ -4,6 +4,8 @@
 
 AppImage 包含工作台、四个 FFmpeg 共享库、启动器、图标和依赖许可文件。Ubuntu 24.04 候选的 glibc 下限为 2.39。图形预览使用目标系统的 OpenGL 和桌面库，工作台从系统读取可用的中文字体。每次构建的 `.audit` 目录记录实际文件大小、Cargo feature 和 glibc 符号版本。
 
+目录和保存窗口使用与 egui 0.31 匹配的 egui-file-dialog 0.10.0。工作台复用该组件的路径编辑、键盘操作和磁盘浏览。组件依赖 directories 和仅启用磁盘功能的 sysinfo，许可证随候选包收录。 [egui-file-dialog 源码及发行记录](https://github.com/jannistpl/egui-file-dialog)
+
 ## Linux AppImage
 
 在目标 Linux 基线系统编译，使用下面的相同配置。`APPIMAGE_TOOLS_DIR` 指向包含 `appimagetool`、`runtime` 和 `runtime-license.txt` 的目录。工具的版本、来源和校验值见工作流及打包脚本。

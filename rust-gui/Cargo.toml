@@ -12,6 +12,8 @@ video = ["dep:respect2mania-video", "dep:image"]
 audio-null-probe = ["audio", "respect2mania-audio/null-probe"]
 
 [dependencies]
+directories = "=6.0.0"
+egui-file-dialog = { version = "=0.10.0", default-features = false }
 respect2mania-audio = { path = "../rust-audio", optional = true, default-features = false }
 respect2mania-video = { path = "../rust-video", optional = true }
 respect2mania = { path = ".." }

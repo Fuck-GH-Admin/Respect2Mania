@@ -268,3 +268,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 用单文件 EXE 和 Ubuntu 24.04 AppImage 分别离线生成 Bus／Summer 4K。两包各有 1022 项，包含 Gear 原位血条布局和三段原版 Ogg。逐个文件对比 SHA-256，有 1016 项一致。其余六张底饰帧各有一个像素的通道值相差 1。检查运行时或样包时分别使用 `test-results/rust-client-compat/windows/` 和 `test-results/rust-distribution/ubuntu24/current-offline/` 中的记录。
 - osu!lazer 2026.1117.0 在 Windows 测试账号下导入此包及 4K 对照谱。实机截图显示了 Bus 饰件、原位血条和 Summer 球形音符，Autoplay 取得 1,000,000 分和 100.00% 准确率。
 - 同一 EXE 用 `--legacy-health` 导出的 4K 包通过全部 1018 项 CRC 检查。该包导入 Linux 的隔离 osu!stable b20261118.1 后实际显示了球形长键、键光、Bus 底饰和右侧传统血条，Autoplay 取得 1,000,000 分和 100.00% 准确率。Windows 虚拟机上的官方 stable 客户端停在创建图形上下文，尚未执行原生 Windows stable 的导入和打歌验收。对应证据在 `test-results/rust-client-compat/stable/` 与 `test-results/rust-client-compat/windows/`。
+
+## 目录和保存窗口
+
+- Linux 从首次引导打开目录选择器，取消后返回同一步。再次打开并选择真实 DJMAX 安装后，读取了原版皮肤目录。在工作台组合 Bus、Tradition、PixelArt 和 RESPECT，保存窗口填入四个组件的名称。4K 皮肤的 1063 个归档条目通过 CRC 校验。重名文件的 SHA-256 在第二次保存尝试后保持一致。
+- Linux 把 4K 对照谱保存到中文目录，文件名使用自定义中文，三个归档条目全部通过 CRC 校验。Windows 10 标准账号在离线环境中从目录选择器浏览 D: 并加载 DJMAX，另用 Steam 自动定位复验。Alice 的 4K 皮肤和对照谱通过各自的保存窗口写入下载目录，共 429 项皮肤内容与三项对照谱内容通过 CRC 校验。
+- 含目录和保存窗口的 Ubuntu 24.04 AppImage 为 6,187,512 字节，Windows EXE 为 5,432,320 字节。前者在断网容器实测窗口及原版 Bus／Summer 4K 导出，后者在 Windows 普通账号实测窗口、定位和导出。候选包、截图、日志和样包位于 `test-results/rust-dialogs/`。
