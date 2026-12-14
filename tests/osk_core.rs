@@ -1,6 +1,6 @@
 use respect2mania::layout::{automatic_skin_name,column_widths,skin_filename,source_lanes};
 use respect2mania::note_design::{custom_note_parts,transform_lane,NoteDesign,Shape,TrackDesign};
-use respect2mania::osk::{archive_bytes,custom_skin,write_skin};
+use respect2mania::osk::{archive_bytes,custom_skin,write_skin,write_skin_file};
 use std::io::{Cursor,Read};
 use std::sync::Arc;
 use image::{Rgba,RgbaImage};
@@ -68,5 +68,13 @@ fn rejects_duplicate_paths_and_preserves_existing_output(){
     std::fs::remove_file(&path).unwrap();
     assert_eq!(write_skin(&skin,&path,"Test","Test").unwrap(),path);
     assert!(std::fs::metadata(&path).unwrap().len()>0);
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    std::fs::create_dir(&path).unwrap();
+    assert!(write_skin_file(&skin, &path, "Test", "Test").is_err());
+    assert!(path.read_dir().unwrap().next().is_none());
+    let from_folder = write_skin(&skin, &path, "Test", "Test").unwrap();
+    assert_eq!(from_folder, path.join("Test.osk"));
+    std::fs::remove_file(from_folder).unwrap();
+    std::fs::remove_dir(&path).unwrap();
 }

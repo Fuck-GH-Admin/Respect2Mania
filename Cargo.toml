@@ -19,6 +19,7 @@ lz4_flex = { version = "=0.11.6", default-features = false, features = ["std", "
 [target.'cfg(windows)'.dependencies]
 # Read Steam install paths from the native registry. No serialization features.
 winreg = { version = "=0.55.0", default-features = false }
+windows-sys = { version = "=0.59.0", default-features = false, features = ["Win32_Storage_FileSystem"] }
 
 [profile.release]
 opt-level = "s"

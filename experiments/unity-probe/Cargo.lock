@@ -421,6 +421,7 @@ dependencies = [
  "image",
  "lz4_flex 0.11.6",
  "texture2ddecoder",
+ "windows-sys",
  "winreg",
  "zip",
 ]

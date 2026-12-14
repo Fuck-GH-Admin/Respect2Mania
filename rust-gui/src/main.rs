@@ -19,7 +19,7 @@ use respect2mania_unity_probe::stage_video::StageVideo;
 use respect2mania::{
     catalog::{self, Catalog}, layout::column_widths, note_design::{self, Lane, NoteDesign, Shape, TrackDesign},
     original_notes::{prepare_original_notes, SourceLanes},
-    osk::{custom_skin, original_note_skin, write_skin}, practice::{self, PracticeState}, steam,
+    osk::{custom_skin, original_note_skin, write_skin, write_skin_file}, practice::{self, PracticeState}, steam,
 };
 use respect2mania_unity_probe::{AssetStore,selection::{Components,DecorationChoice},sounds::{self,SoundIndex,Category as SoundCategory}};
 use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
@@ -614,7 +614,7 @@ impl Workbench {
                     let index=sound_index.as_ref().ok_or("Scan local sound packs before export")?;
                     index.add_to_skin(&mut skin,fever_sound.as_deref(),clear_sound.as_deref())?;
                 }
-                write_skin(&skin,&path,&name,"Respect2Mania").map(|path|(path,warnings)).map_err(|e|e.to_string())
+                write_skin_file(&skin,&path,&name,"Respect2Mania").map(|path|(path,warnings)).map_err(|e|e.to_string())
             })();
             let _=send.send(result);
         });

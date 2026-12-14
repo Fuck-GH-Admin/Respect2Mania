@@ -273,4 +273,6 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 
 - Linux 从首次引导打开目录选择器，取消后返回同一步。再次打开并选择真实 DJMAX 安装后，读取了原版皮肤目录。在工作台组合 Bus、Tradition、PixelArt 和 RESPECT，保存窗口填入四个组件的名称。4K 皮肤的 1063 个归档条目通过 CRC 校验。重名文件的 SHA-256 在第二次保存尝试后保持一致。
 - Linux 把 4K 对照谱保存到中文目录，文件名使用自定义中文，三个归档条目全部通过 CRC 校验。Windows 10 标准账号在离线环境中从目录选择器浏览 D: 并加载 DJMAX，另用 Steam 自动定位复验。Alice 的 4K 皮肤和对照谱通过各自的保存窗口写入下载目录，共 429 项皮肤内容与三项对照谱内容通过 CRC 校验。
-- 含目录和保存窗口的 Ubuntu 24.04 AppImage 为 6,187,512 字节，Windows EXE 为 5,432,320 字节。前者在断网容器实测窗口及原版 Bus／Summer 4K 导出，后者在 Windows 普通账号实测窗口、定位和导出。候选包、截图、日志和样包位于 `test-results/rust-dialogs/`。
+- Windows osu!lazer 2026.1117.0 导入从保存窗口生成的 Alice 皮肤与对照谱，实际显示了砖形短键和长键。Autoplay 完成 4K 谱并取得 1,000,000 分和 100.00% 准确率。
+- Windows 恢复了 Python 版在同一目录内发布新文件的行为。离线标准账号实测旧 Rust EXE 在 exFAT 测试盘上因硬链接失败，新 EXE 成功写入 Alice 4K 和对照谱，皮肤文件名包含中文。两个归档分别有 429 和 3 项，均通过 CRC。重复导出返回错误，现有文件的 SHA-256 保持一致，测试目录中无残留的部分文件。通过同一 EXE 的保存窗口选择 exFAT 盘，另生成了含 4K、5K、6K、8K 的自定义皮肤，CRC 全部通过。 [Windows 文件系统功能对照](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison)
+- 最新 Ubuntu 24.04 AppImage 为 6,187,512 字节，Windows EXE 为 5,436,928 字节。前者在断网容器实测窗口及原版 Bus／Summer 4K 导出，后者在 Windows 普通账号实测窗口、原版导出和 exFAT 保存。60 项核心测试与 2 项 Unity 适配器测试通过。候选包、截图、日志和样包位于 `test-results/rust-dialogs/`。

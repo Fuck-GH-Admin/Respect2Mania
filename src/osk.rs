@@ -187,16 +187,58 @@ pub fn write_archive<W:Write+Seek>(skin:&Skin,stream:W,name:&str,author:&str)->i
     zip.finish().map_err(zip_error)
 }
 pub fn write_skin(skin:&Skin,path:&Path,name:&str,author:&str)->io::Result<PathBuf>{
-    let destination=if path.is_dir(){path.join(skin_filename(name))}else if path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("osk")){path.to_owned()}else{path.with_extension("osk")};
-    publish_new(&destination, |file| write_archive(skin,file,name,author))?;
+    if path.is_dir() {
+        return write_skin_file(skin, &path.join(skin_filename(name)), name, author);
+    }
+    write_skin_file(skin, path, name, author)
+}
+
+/// Treats the selected destination as a filename, as in the save dialog.
+pub fn write_skin_file(skin: &Skin, path: &Path, name: &str, author: &str) -> io::Result<PathBuf> {
+    let destination = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("osk")) {
+        path.to_owned()
+    } else {
+        path.with_extension("osk")
+    };
+    publish_new(&destination, |file| write_archive(skin, file, name, author))?;
     Ok(destination)
 }
+
+#[cfg(windows)]
+fn publish_staged(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+
+    // Canonicalizing the common directory produces an extended-length Windows path.
+    let directory = source.parent().unwrap_or(Path::new(".")).canonicalize()?;
+    let wide_path = |path: &Path| -> io::Result<Vec<u16>> {
+        let filename = path.file_name().ok_or_else(|| invalid("Missing output filename"))?;
+        let mut wide: Vec<_> = directory.join(filename).as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(invalid("Output path contains a null character"));
+        }
+        wide.push(0);
+        Ok(wide)
+    };
+    let source = wide_path(source)?;
+    let destination = wide_path(destination)?;
+    // Both strings are nul-terminated and point into live buffers. Publish by a same-volume
+    // rename which fails if the destination already exists, including on FAT32 and exFAT.
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn publish_staged(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::hard_link(source, destination)
+}
+
 /// Shared no-clobber publisher for generated skins and practice maps.
 pub(crate) fn publish_new<F>(destination:&Path,write:F)->io::Result<()>
 where F:FnOnce(std::fs::File)->io::Result<std::fs::File> {
-    // Stage in a same-directory, exclusively created temporary file; never replace a skin.
-    // A hard link publishes atomically on filesystems that support it. On other filesystems
-    // report the error rather than silently overwriting the destination.
+    // Stage in a same-directory file opened exclusively, then publish after the complete write.
     let parent=destination.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut staged=None;
     for n in 0..100u32{
@@ -208,10 +250,18 @@ where F:FnOnce(std::fs::File)->io::Result<std::fs::File> {
         }
     }
     let (temp,file)=staged.ok_or_else(||io::Error::new(io::ErrorKind::AlreadyExists,"No free staging file"))?;
-    let result=(||{let file=write(file)?;file.sync_all()?;drop(file);fs::hard_link(&temp,destination)})();
-    let removed=fs::remove_file(&temp);
-    result?;removed?;
-    Ok(())
+    let result = (|| {
+        let file = write(file)?;
+        file.sync_all()?;
+        drop(file);
+        publish_staged(&temp, destination)
+    })();
+    let removed = fs::remove_file(&temp);
+    result?;
+    match removed {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 pub fn archive_bytes(skin:&Skin,name:&str,author:&str)->io::Result<Vec<u8>>{
     write_archive(skin,Cursor::new(Vec::new()),name,author).map(Cursor::into_inner)
