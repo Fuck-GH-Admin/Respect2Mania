@@ -430,7 +430,9 @@ dependencies = [
 name = "respect2mania-unity-probe"
 version = "0.1.0"
 dependencies = [
+ "brotli",
  "image",
+ "lzma-rs",
  "respect2mania",
  "unity-asset-binary",
  "unity-asset-core",

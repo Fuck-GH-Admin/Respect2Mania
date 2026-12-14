@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam 实际安装、Windows 普通账号的 Steam 注册表与外部库目录通过。Flatpak/Snap 和 Windows 真实 Steam 安装待测 |
 | LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 本机五类视觉组件和 Fever、Clear 音效列表均与 Python 基准逐项一致 |
-| LOCAL-03 | UnityFS 真实 bundle 目录/随机读 | 待测；--bundle-info <本地.bundle>，对照 bundle.py 的 Archive.entries；后续加入跨块数据 hash 差分 |
-| LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 合成对象图/原版 note/effects/字体已运行；真实 Unity 脚本、TPK、SpriteAtlas、紧密网格/UV、BC7/ASTC 和实际像素差分待验收 |
+| LOCAL-03 | UnityFS 真实 bundle 目录和跨块随机读取 | 本机 20 个普通 UnityFS 包逐项通过。已知共用占位头的 110 个曲目容器另见文末 |
+| LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 原版音符、特效、字体已验证。实际 TPK v2 与 BC7／RGBA32 纹理样本通过。真实紧密网格、ASTC 等专项用例待验收 |
 | LOCAL-05 | 视频和音频 | Linux 已验证实际 BGA、失败视频和原版 Ogg 的预览及示范谱联动。Windows 已验证 BGA、失败视频解码和原版 Ogg 导出。双平台 miniaudio null 回调通过。物理设备延迟待验收 |
 | LOCAL-06 | OSK 与客户端兼容 | 本机 425 套游戏组件逐套通过 1K–10K 导出和归档校验。Linux 隔离客户端已实测下落和上滚。Windows 客户端结果及超大归档的复测范围见文末 |
 | LOCAL-07 | GUI 和性能 | Linux 和 Windows 完整工作台已实测启动及预览。原版演出的开场、失败、通关与结算已有本机记录。中文输入、硬件后端及性能继续验收 |
@@ -352,3 +352,20 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 新增独立的「底饰动画」开关和 `--static-bottom`。92 套 Gear 均通过静帧 1K–10K 导出检查。Summer Gear 的样包有 321 项、20,445,046 字节，导出耗时 18.91 秒。十种键数的普通分辨率底饰均与全动画样包的首帧逐字节一致。Bus 4K／8K 开启侧饰动画时，默认底饰配置的导出与旧候选逐字节相同。
 - 同一份 Summer 静帧样包在 Linux lazer 的 10K 和 Linux 隔离 stable 的 8K 中均实际显示舞台并用 Auto 完成对照谱，得分 1,000,000，准确率 100%。本机截图位于 `test-results/rust-large-import/lazer-static-game/` 和 `test-results/rust-large-import/stable-static-autoplay/`。
 - Windows 10 断网普通账号通过单文件 EXE 的窗口自检并导出 Bus／Summer 4K 静帧上滚样包。与 Linux 样包比较，649 个条目的名称和 `skin.ini` 配置一致。8 张键帽贴图的个别像素最大通道差为 1。Windows 原生 lazer 在该测试账号下记录了样包导入成功。最终 AppImage 为 6,289,912 字节，EXE 为 5,550,080 字节，Windows 清单为 `asInvoker`。
+
+## 真实 UnityFS 目录和随机读复核
+
+- 在本机 DJMAX 安装中核对了 13 个 Addressables 包及 `StreamingAssets/Packs` 中的 7 个普通 UnityFS 包。1 个 v7 和 19 个 v8 的目录与 Python 读取器一致，覆盖 36 个条目、32,721 个数据块。159 个范围共 651,264 字节逐字节一致，其中 31 个范围跨越数据块边界。采样包含从条目末尾向前回读，覆盖无压缩及 LZ4HC 数据块。
+- `Packs` 中 110 个曲目容器使用相同的 v6 占位包头。声明长度为 12,745,348 字节，本机这些文件的实际长度均与声明不同。读取器继续严格校验 UnityFS 包长。工作台示范使用短预览素材和内置对照谱。 [曲目包与录屏核对](谱面播放与皮肤导出.md#曲目包与录屏核对)
+- 运行根项目的 `cargo +1.99.0 build --locked`，再用带有 `lz4` 的开发环境运行 `python scripts/verify_rust_bundles.py --binary target/debug/respect2mania --game "<游戏目录>" --report test-results/unityfs-reading.jsonl`。本机报告位于 `test-results/rust-real-bundles/installed-verified.jsonl`，只保存目录匹配结果、范围统计和摘要。61 项核心测试通过。
+
+## Windows 原生 stable 图形初始化
+
+- 使用 Windows 10 22H2 虚拟机中的独立普通账号，为官方 stable 客户端记录 .NET 异常事件。关闭该测试账号的 Optimus 兼容选项后，分别在普通和兼容渲染模式下启动。普通模式因 OpenGL 版本不足切到 ANGLE，两个模式随后都在创建 EGL 窗口表面时返回 `BAD_ALLOC`。
+- 两次运行均停在开始导入皮肤之前，仍需验证原生 Windows stable 的导入与实际打歌。测试恢复了账号原配置和虚拟机网络。按客户端进程过滤的记录位于 `test-results/rust-stable-native-followup/trace-exceptions.json`。 [Microsoft .NET 异常跟踪事件](https://learn.microsoft.com/en-us/dotnet/framework/performance/exception-thrown-v1-etw-event)
+
+## 外部 TPK v2 类型库
+
+- 旧候选在读 UnityPy 1.25.4 自带的 `lzma.tpk` 时因包版本为 2 而退出。Rust 现可读取 v2 的版本化公共字符串表并沿用现有的类型树解析器。v2 读取支持无压缩、LZ4、LZMA 和 Brotli，复用依赖树中的解码库。外部类型库仍由用户按需选择。 [TPK 格式的参考实现](https://github.com/K0lb3/tpk_ar/blob/master/tpk_ar/string.py)
+- DJMAX 的 `resources.assets` 缺少内置 TypeTree。使用 v2 类型库后，该文件中实际抽取的 3 张 BC7 和 2 张 RGBA32 纹理与 UnityPy 解码后的 RGBA 像素逐字节一致。将同一份类型库重新压缩成 LZ4、Brotli 或无压缩版本，从三种包读取的真实 RGBA32 样本与原始 LZMA 包逐字节相同。Summer 的 4K、5K、6K、8K、10K 样包和 Fever／Clear 音效列表也与使用原包自带 TypeTree 的结果一致。七项 Unity 适配器测试通过。
+- Ubuntu 24.04 的 AppImage 和 Windows 10 普通账号的 EXE 分别在断网环境通过窗口自检，并成功用 v2 类型库导出真实 Bus／Summer 4K 静帧上滚皮肤。两个样包的 649 项文件名称与 `skin.ini` 一致，8 张键帽贴图存在最大值为 1 的通道差。全部文件通过 CRC 校验。AppImage 为 6,298,104 字节，Windows EXE 为 5,552,128 字节，清单为 `asInvoker`。候选包和日志位于 `test-results/rust-real-bundles/tpk/final/`。

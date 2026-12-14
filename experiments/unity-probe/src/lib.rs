@@ -6,7 +6,7 @@ use unity_asset_binary::{
     asset::{header::SerializedFileHeader, SerializedFile,SerializedFileParser},
     object::UnityObject,
     reader::{BinaryReader, ByteOrder},
-    typetree::{TpkTypeTreeRegistry,TypeTreeRegistry,TypeTreeParseMode,TypeTreeParseOptions,TypeTreeSerializer},
+    typetree::{TypeTreeRegistry,TypeTreeParseMode,TypeTreeParseOptions,TypeTreeSerializer},
 };
 use unity_asset_core::{UnityClass, UnityValue};
 pub mod export_cli;
@@ -14,6 +14,7 @@ pub mod prefab;
 pub mod selection;
 pub mod sounds;
 pub mod stage_video;
+mod tpk;
 
 const MAX_ASSET:u64=256*1024*1024;
 const MAX_METADATA:u64=32*1024*1024;
@@ -97,9 +98,7 @@ impl AssetStore{
     pub fn new()->Self{Self{entries:vec![],names:BTreeMap::new(),loaded:HashMap::new(),loaded_bytes:0,registry:None}}
     pub fn clear_cache(&mut self){self.loaded.clear();self.loaded_bytes=0;}
     pub fn load_tpk(&mut self,path:&Path)->Result<(),String>{
-        let len=std::fs::metadata(path).map_err(|e|e.to_string())?.len();
-        if len>MAX_ASSET{return Err("TPK file budget exceeded".into());}
-        let registry=TpkTypeTreeRegistry::from_path(path).map_err(|e|format!("TPK load failed: {e:?}"))?;
+        let registry=tpk::load(path)?;
         self.registry=Some(Arc::new(registry));self.clear_cache();Ok(())
     }
     pub fn add_bundle(&mut self,path:&Path)->Result<(),String>{
