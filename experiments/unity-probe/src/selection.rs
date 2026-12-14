@@ -22,6 +22,7 @@ pub struct Components{
     pub stage_lights:bool,
     pub decorations:bool,
     pub animate_sides:bool,
+    pub animate_bottom: bool,
     pub decoration_choices:[DecorationChoice;3],
     pub native_health:bool,
     pub judgement:Option<String>,
@@ -30,7 +31,7 @@ pub struct Components{
     pub hit_explosions:bool,
 }
 impl Default for Components{
-    fn default()->Self{Self{gear:None,gear_variant:GearVariant::default(),djmax_8k_lr:false,stage_lights:true,decorations:true,animate_sides:false,decoration_choices:std::array::from_fn(|_|DecorationChoice::Follow),native_health:true,judgement:None,coolbomb:None,combo:None,hit_explosions:true}}
+    fn default()->Self{Self{gear:None,gear_variant:GearVariant::default(),djmax_8k_lr:false,stage_lights:true,decorations:true,animate_sides:false,animate_bottom:true,decoration_choices:std::array::from_fn(|_|DecorationChoice::Follow),native_health:true,judgement:None,coolbomb:None,combo:None,hit_explosions:true}}
 }
 struct StageSources {
     gear: Option<Gear>,
@@ -39,11 +40,12 @@ struct StageSources {
 }
 
 impl StageSources {
-    fn bake(&self, still: bool, cancelled: Option<&AtomicBool>) -> Result<(Option<Gear>, Decorations, Vec<String>), String> {
+    fn bake(&self, still: bool, animate_bottom: bool, cancelled: Option<&AtomicBool>) -> Result<(Option<Gear>, Decorations, Vec<String>), String> {
         let mut warnings = self.warnings.clone();
         let mut decorations = Decorations::new();
         for (&slot, (source, _, name)) in &self.slots {
-            if let Some(artwork) = source.bake(slot, still, cancelled)? {
+            let still_slot = still || (slot == Slot::Bottom && !animate_bottom);
+            if let Some(artwork) = source.bake(slot, still_slot, cancelled)? {
                 decorations.insert(slot, artwork);
             } else {
                 warnings.push(format!("{name}: no {} decoration artwork", slot.name()));
@@ -73,7 +75,7 @@ impl PreviewSource {
     /// Produce the first image immediately, then reuse the decoded source to prepare motion.
     pub fn render(&self, still: bool, cancelled: &AtomicBool) -> Result<(Skin, Option<StageForeground>), String> {
         let mut skin = self.base.clone();
-        let (gear, decorations, _) = self.stage.bake(still, Some(cancelled))?;
+        let (gear, decorations, _) = self.stage.bake(still, self.components.animate_bottom, Some(cancelled))?;
         let (_, animation) = stage_layout::apply_for_preview(
             &mut skin, gear.as_ref(), &decorations, self.components.djmax_8k_lr,
             self.components.stage_lights, self.components.animate_sides, upscroll(&self.base),
@@ -127,7 +129,8 @@ impl Components{
     }
 
     pub fn apply(&self, store: &mut AssetStore, aa: &Path, catalog: &Catalog, skin: &mut Skin) -> Result<Vec<String>, String> {
-        let (gear, decorations, mut warnings) = self.load_stage(store, aa, catalog, skin)?.bake(false, None)?;
+        let (gear, decorations, mut warnings) = self.load_stage(store, aa, catalog, skin)?
+            .bake(false, self.animate_bottom, None)?;
         let up = upscroll(skin);
         warnings.extend(stage_layout::apply_optional_gear(
             skin, gear.as_ref(), &decorations, self.djmax_8k_lr, self.stage_lights, self.animate_sides, up,

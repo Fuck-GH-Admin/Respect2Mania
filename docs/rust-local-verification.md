@@ -342,3 +342,13 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Ubuntu 24.04 断网环境通过原生窗口自检。用同一候选导出的 Summer 音符 4K／8K 样包与修复前逐字节一致。61 项核心测试和 10 项 GUI 测试通过。
 - Windows 10 断网普通账号运行单文件 EXE，从本机 DJMAX 目录和原版音效包的校验副本导出了同一份纯音效样包。Windows 样包的 ZIP CRC 通过，且与 Linux 样包逐字节一致。测试盘直读未能识别默认音效，成功结果使用虚拟机硬盘中的副本。Ubuntu 24.04 AppImage 为 6,207,992 字节，Windows EXE 为 5,454,848 字节，清单为 `asInvoker`。
 - 用 Python 版的开发环境运行 `scripts/verify_rust_catalog.py` 和 `scripts/verify_rust_exports.py`。传入 `--binary`、`--game` 和 `--report` 复验。第二个脚本会为每套组件写一行 JSON，检查后清理它生成的临时样包。候选包、报告和用于复查的长动画样包位于本机 `test-results/rust-full-corpus/`。
+
+## 长动画导出性能与客户端检查
+
+- 发行构建提高了图像处理和舞台合成相关 crate 的优化级别。使用相同的 Summer Gear 4K 配置做本机对照，原候选约 202 秒，优化构建约 168 秒，Ubuntu 24.04 断网成品 AppImage 约 152 秒。三个归档均为 668,460,466 字节，逐字节相同。AppImage 为 6,289,912 字节，Windows EXE 为 5,549,056 字节，均低于 10 MB。
+- 新 AppImage 在断网环境通过原生窗口自检，333 套音符、判定、Coolbomb、连击和音效通过 1K–10K 归档复验。10 项 GUI 测试通过。性能样包、候选包和报告保存在本机 `test-results/rust-large-import/`。
+- lazer 的 mania 底饰从 `StageBottom` 读取连续编号的贴图，并按 60 FPS 播放。底饰加载使用固定帧时长，调整 `AnimationFramerate` 后也会按此读取。 [底饰加载](https://github.com/ppy/osu/blob/57991d1633e33d4e63b52eda80b7f5c448c0b58f/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageForeground.cs) [动画帧长](https://github.com/ppy/osu/blob/57991d1633e33d4e63b52eda80b7f5c448c0b58f/osu.Game/Skinning/LegacySkinExtensions.cs)
+- 保留实测的 Summer Gear 全动画 1K–10K ZIP64 样包。Linux 独立 lazer 成功导入和选用皮肤，加载 10K 对照谱时触及测试进程的 7 GiB 内存限制。该布局的 7,200 张底饰贴图为 844×480，若逐张解码为 RGBA，单是像素数据约 11.67 GB。Linux 隔离的 stable 在导入整个样包时记录 `StackOverflowException`。全动画 4K 样包在同一套 stable 环境中可以导入并选用。
+- 新增独立的「底饰动画」开关和 `--static-bottom`。92 套 Gear 均通过静帧 1K–10K 导出检查。Summer Gear 的样包有 321 项、20,445,046 字节，导出耗时 18.91 秒。十种键数的普通分辨率底饰均与全动画样包的首帧逐字节一致。Bus 4K／8K 开启侧饰动画时，默认底饰配置的导出与旧候选逐字节相同。
+- 同一份 Summer 静帧样包在 Linux lazer 的 10K 和 Linux 隔离 stable 的 8K 中均实际显示舞台并用 Auto 完成对照谱，得分 1,000,000，准确率 100%。本机截图位于 `test-results/rust-large-import/lazer-static-game/` 和 `test-results/rust-large-import/stable-static-autoplay/`。
+- Windows 10 断网普通账号通过单文件 EXE 的窗口自检并导出 Bus／Summer 4K 静帧上滚样包。与 Linux 样包比较，649 个条目的名称和 `skin.ini` 配置一致。8 张键帽贴图的个别像素最大通道差为 1。Windows 原生 lazer 在该测试账号下记录了样包导入成功。最终 AppImage 为 6,289,912 字节，EXE 为 5,550,080 字节，Windows 清单为 `asInvoker`。

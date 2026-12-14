@@ -79,6 +79,8 @@ Rust 工作台的操作、命令行示例和配图见[使用手册](docs/rust-us
 
 OSK 预览的「下落」和「上滚」也决定导出的舞台布置。上滚时底饰正向移到顶部，osu!stable 会读取包里的上滚设置。在 osu!lazer 中，到 osu!mania 规则设置选择与样包相同的滚动方向。默认导出使用静态侧饰，开启「侧饰动画」后也会播放选中侧饰的循环帧。角色等跨过轨道外沿的侧饰会完整合成到舞台前景。命令行用 `--animate-sides` 开启动态侧饰，用 `--upscroll` 导出上滚布局。 [osu!mania 皮肤格式](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage) · [osu!stable 方向字段](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania)
 
+「底饰动画」默认开启。关闭后，OSK 预览和导出使用底饰第一张可见帧。命令行用 `--static-bottom`，可以与动态侧饰一起使用。
+
 右侧「导出设置」可单独关闭「击中爆光」和「轨道键光」。前者控制短键、长键击中的 Coolbomb，后者控制按住键时亮起的光束。默认两项都开启，可先在「OSK 预览」里点「试玩」比较效果，再导出。关闭时包内会写入透明贴图，防止 osu! 补回默认光效。命令行分别用 `--no-hit-explosions` 和 `--no-stage-lights`。 [osu!mania 光效素材](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#lighting)
 
 各键数共用同宽的外框和统一的纵向投影。导出按场景中饰件的实际范围取样，带普通和 `@2x` 贴图，同布局的键数共用一组帧。超长循环若因双分辨率贴图需要使用 ZIP64，导出会以普通分辨率保留全部帧。Gear 的光柱沿用原精灵和逐列颜色，原版只靠光柱反馈的轨道使用透明键帽。节拍饰件以 120 BPM 为导出参考。混搭时会对齐各子动画的循环接缝，长周期动态侧饰需要较多编号帧。 [饰件播放与取样](docs/谱面播放与皮肤导出.md#用原版控制器决定导出取样)

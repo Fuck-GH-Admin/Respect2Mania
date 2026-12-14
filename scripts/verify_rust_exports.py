@@ -116,6 +116,8 @@ def audit(command, scratch, category, preset, args):
         if category == "gear":
             options["note"] = "custom"
             flags.append("--legacy-health")
+            if args.static_bottom:
+                flags.append("--static-bottom")
         elif category == "note":
             flags.append("--djmax-8k-lr")
         for component, choice in options.items():
@@ -128,6 +130,8 @@ def audit(command, scratch, category, preset, args):
         require(run.returncode == 0, f"Export returned {run.returncode}")
         result["export_seconds"] = round(monotonic() - started, 2)
         result.update(verify_osk(path, category, preset))
+        if category == "gear" and args.static_bottom:
+            require(all(count == 1 for count in result["stage_bottom_frames"].values()), "Bottom decoration is animated")
         result["status"] = "pass"
     except (BadZipFile, KeyError, ValueError, OSError, subprocess.TimeoutExpired) as error:
         result.update(status="fail", error=str(error))
@@ -142,6 +146,7 @@ def main():
     parser.add_argument("--game", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path, help="New persistent JSONL report")
     parser.add_argument("--category", choices=COMPONENTS, action="append")
+    parser.add_argument("--static-bottom", action="store_true", help="Verify Gear exports with a still bottom decoration")
     parser.add_argument("--skip", action="append", default=[], help="Skip a preset already covered by another run")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=1200, help="Export timeout in seconds per preset")

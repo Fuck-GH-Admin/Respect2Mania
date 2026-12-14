@@ -33,3 +33,10 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Keep image resizing and stage composition optimized for animated skin exports.
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.respect2mania]
+opt-level = 3

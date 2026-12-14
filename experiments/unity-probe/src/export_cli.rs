@@ -37,6 +37,7 @@ Export options:
   --fever-sound|--clear-sound <name|none>
   --note-scale <50..100>  --upscroll  --djmax-8k-lr  --animate-sides
   --legacy-health  --no-hit-explosions  --no-stage-lights  --tpk <path>
+  --static-bottom                       Export the bottom decoration as a still image
 
 With --note-export, the Gear, judgement and combo are optional,
 Coolbomb follows the note by default, and --decorations enables Gear ornaments.
@@ -198,6 +199,10 @@ impl Command {
             "--decorations" => self.components.decorations = true,
             "--animate-sides" => {
                 self.components.animate_sides = true;
+                self.components.decorations = true;
+            }
+            "--static-bottom" => {
+                self.components.animate_bottom = false;
                 self.components.decorations = true;
             }
             "--left" | "--right" | "--bottom" => {
@@ -385,12 +390,25 @@ mod tests {
             Some("CoolbombTradition")
         );
         assert!(named.components.decorations);
+        assert!(named.components.animate_bottom);
 
         let positional = parse(&["--note-export", "aa", "NoteSummer", "skin.osk"]).unwrap();
         assert_eq!(positional.note.as_deref(), Some("NoteSummer"));
         assert!(positional.follow_coolbomb);
         assert!(!positional.components.decorations);
         assert_eq!(positional.components.gear, None);
+    }
+
+    #[test]
+    fn still_bottom_preserves_independent_side_motion() {
+        let export = parse(&[
+            "--note-export", "aa", "NoteSummer", "skin.osk",
+            "--static-bottom", "--animate-sides",
+        ]).unwrap();
+        assert!(export.components.decorations);
+        assert!(export.components.animate_sides);
+        assert!(!export.components.animate_bottom);
+        assert_eq!(export.components.decoration_choices[2], DecorationChoice::Follow);
     }
 
     #[test]
