@@ -276,3 +276,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Windows osu!lazer 2026.1117.0 导入从保存窗口生成的 Alice 皮肤与对照谱，实际显示了砖形短键和长键。Autoplay 完成 4K 谱并取得 1,000,000 分和 100.00% 准确率。
 - Windows 恢复了 Python 版在同一目录内发布新文件的行为。离线标准账号实测旧 Rust EXE 在 exFAT 测试盘上因硬链接失败，新 EXE 成功写入 Alice 4K 和对照谱，皮肤文件名包含中文。两个归档分别有 429 和 3 项，均通过 CRC。重复导出返回错误，现有文件的 SHA-256 保持一致，测试目录中无残留的部分文件。通过同一 EXE 的保存窗口选择 exFAT 盘，另生成了含 4K、5K、6K、8K 的自定义皮肤，CRC 全部通过。 [Windows 文件系统功能对照](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison)
 - 最新 Ubuntu 24.04 AppImage 为 6,187,512 字节，Windows EXE 为 5,436,928 字节。前者在断网容器实测窗口及原版 Bus／Summer 4K 导出，后者在 Windows 普通账号实测窗口、原版导出和 exFAT 保存。60 项核心测试与 2 项 Unity 适配器测试通过。候选包、截图、日志和样包位于 `test-results/rust-dialogs/`。
+
+## Coolbomb 绑定和 8K L／R 切换
+
+- Linux 读取本机 85 套音符与同名 Coolbomb，逐套导出 4K 和启用 L／R 的 8K。85 个归档都通过 CRC，包含可见的爆光帧，8K 固定八条等宽轨道。Summer 的默认爆光与显式指定 CoolbombSummer 的 PNG 逐字节一致，另验证了独立选用 Tradition、由 osu! 使用自己的默认爆光，以及关闭爆光时写入透明图。
+- Linux 桌面工作台中，在 Summer 已加载时切换 L／R，预览只更换 8K 最外侧两列的贴图。通过两个保存窗口分别导出手选 Tradition 和恢复跟随 Summer 的皮肤。两包的爆光 PNG 与各自命令行导出逐字节一致，均保留 8K L／R。60 项核心测试和原版音符 GUI smoke 通过。样包、画面对照和验证记录位于 `test-results/rust-effect-binding/`。
+- 原版音符命令行导出默认使用同名 Coolbomb。`--coolbomb <name>` 可指定组件，`--coolbomb none` 交给 osu! 自选爆光，`--no-hit-explosions` 则隐藏爆光。

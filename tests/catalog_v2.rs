@@ -1,4 +1,4 @@
-use respect2mania::catalog::{catalog_from_sources, parse_skin_sources};
+use respect2mania::catalog::{catalog_from_sources, matching_coolbomb, parse_skin_sources, CUSTOM_NOTE};
 
 const NULL: u32 = u32::MAX;
 const SEG: u32 = 0x4000_0000;
@@ -90,6 +90,10 @@ fn directory_and_selectable_skin_rules() {
     assert_eq!(catalog["coolbomb"][0].name, "CoolbombOne");
     assert_eq!(catalog["coolbomb"].len(), 1);
     assert_eq!(catalog["combo"][0].name, "ComboDefault");
+    assert_eq!(matching_coolbomb(&catalog, "NoteOne"), Some("CoolbombOne"));
+    assert_eq!(matching_coolbomb(&catalog, "NoteA"), None);
+    assert_eq!(matching_coolbomb(&catalog, "One"), None);
+    assert_eq!(matching_coolbomb(&catalog, CUSTOM_NOTE), None);
 }
 
 #[test]

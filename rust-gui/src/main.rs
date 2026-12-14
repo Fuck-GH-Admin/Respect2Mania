@@ -26,7 +26,7 @@ use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant, Sys
 
 type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
 #[derive(Clone)]
-struct OriginalNotes { name: String, source: SourceLanes, lr: bool }
+struct OriginalNotes { name: String, source: SourceLanes }
 type OriginalResult = Result<OriginalNotes,String>;
 fn original_from_fixture(path:&Path)->OriginalResult{
     let mut store=AssetStore::new();
@@ -34,7 +34,7 @@ fn original_from_fixture(path:&Path)->OriginalResult{
     let cabs=store.bundle_cabs(path)?;
     let root=store.find_container(&cabs,"Assets/Fixture/Note.prefab")?;
     let source=store.extract_notes(root,&[4,5,6,8],true)?;
-    Ok(OriginalNotes{name:"Synthetic fixture".into(),source,lr:true})
+    Ok(OriginalNotes{name:"Synthetic fixture".into(),source})
 }
 struct LaneTextures {
     parts: [TextureHandle;4],
@@ -115,6 +115,7 @@ struct Workbench {
     original: Option<OriginalNotes>,
     components: Components,
     unbind_decorations: bool,
+    independent_coolbomb: bool,
     sound_index: Option<Arc<SoundIndex>>,
     sound_loading: Option<mpsc::Receiver<Result<SoundIndex,String>>>,
     fever_sound: Option<String>,
@@ -126,7 +127,6 @@ struct Workbench {
     original_loading: Option<mpsc::Receiver<OriginalResult>>,
     export_loading: Option<mpsc::Receiver<Result<(PathBuf,Vec<String>),String>>>,
     tpk: String,
-    load_lr: bool,
     loading: Option<mpsc::Receiver<LoadResult>>,
     search: String,
     category: &'static str,
@@ -142,7 +142,7 @@ struct Workbench {
     last_save_directory: Option<PathBuf>,
     file_dialog: Option<(FileAction, FileDialog)>,
     status: String,
-    preview_key: Option<(usize, NoteDesign)>,
+    preview_key: Option<(usize, NoteDesign, bool)>,
     textures: Vec<LaneTextures>,
     note_clock: Instant,
     stage: Option<StagePreview>,
@@ -192,8 +192,8 @@ impl Workbench {
         let mut components = Components::default();
         components.gear_variant.seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
         Self {
-            game: String::new(), catalog: None, aa:None, original, components, unbind_decorations: false, sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
-            tpk:String::new(),load_lr:false,loading: None, search: String::new(),
+            game: String::new(), catalog: None, aa:None, original, components, unbind_decorations: false, independent_coolbomb: false, sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
+            tpk:String::new(),loading: None, search: String::new(),
             category: "note", selected_asset: None, skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
             name: "Respect2Mania Custom".into(), last_save_directory: None, file_dialog: None,
@@ -240,7 +240,11 @@ impl Workbench {
                 self.selected_asset = None;
                 self.skin_library = Default::default();
                 self.aa=Some(aa);
-                self.components=Components { gear_variant: self.components.gear_variant, ..Components::default() };
+                self.components=Components {
+                    gear_variant: self.components.gear_variant,
+                    djmax_8k_lr: self.components.djmax_8k_lr,
+                    ..Components::default()
+                };
                 #[cfg(feature = "video")]
                 { self.media = None; }
                 self.sound_index=None;self.sound_loading=None;self.fever_sound=None;self.clear_sound=None;
@@ -365,7 +369,7 @@ impl Workbench {
         let Some(asset)=self.catalog.as_ref().and_then(|c|c.get("note")).and_then(|items|items.iter().find(|item|Some(&item.name)==self.selected_asset.as_ref())).cloned() else{
             self.status="Select a note from the library.".into();return;
         };
-        let tpk=self.tpk.trim().to_owned();let lr=self.load_lr;
+        let tpk=self.tpk.trim().to_owned();
         let (send,recv)=mpsc::channel();self.original_loading=Some(recv);
         self.status=format!("Loading original note {}…",asset.name);self.stop_practice();
         std::thread::spawn(move||{
@@ -373,9 +377,14 @@ impl Workbench {
                 let mut store=AssetStore::new();
                 if !tpk.is_empty(){store.load_tpk(Path::new(&tpk))?;}
                 let root=store.load_prefab(&aa,&asset)?;
-                let modes=if lr{vec![4,5,6,8]}else{vec![4,5,6]};
-                let source=store.extract_notes(root,&modes,lr)?;
-                Ok(OriginalNotes{name:asset.name,source,lr})
+                let source = match store.extract_notes(root, &[4, 5, 6, 8], true) {
+                    Ok(source) => source,
+                    Err(error) => {
+                        eprintln!("{}: 8B L/R artwork could not be loaded: {error}", asset.name);
+                        store.extract_notes(root, &[4, 5, 6], false)?
+                    }
+                };
+                Ok(OriginalNotes{name:asset.name,source})
             })();
             let _=send.send(result);
         });
@@ -405,12 +414,15 @@ impl Workbench {
         }
     }
     fn refresh_textures(&mut self, ctx: &egui::Context) {
-        if self.preview_key.as_ref().is_some_and(|(mode, design)| *mode == self.keys && design == &self.design) { return; }
+        let lr = self.keys == 8 && self.original.is_some() && self.use_8k_lr();
+        if self.preview_key.as_ref().is_some_and(|(mode, design, mapped)| {
+            *mode == self.keys && design == &self.design && *mapped == lr
+        }) { return; }
         let tracks = self.design.for_mode(self.keys).expect("validated UI state");
         let original_lanes=match &self.original{
-            Some(original)=>match prepare_original_notes(&original.source,&[self.keys],&self.design,original.lr){
+            Some(original)=>match prepare_original_notes(&original.source,&[self.keys],&self.design,lr){
                 Ok(mut lanes)=>lanes.remove(&self.keys),
-                Err(error)=>{self.status=format!("Preview failed: {error}");self.textures.clear();self.stop_practice();self.preview_key=Some((self.keys,self.design.clone()));return;}
+                Err(error)=>{self.status=format!("Preview failed: {error}");self.textures.clear();self.stop_practice();self.preview_key=Some((self.keys,self.design.clone(),lr));return;}
             },
             None=>None,
         };
@@ -434,7 +446,7 @@ impl Workbench {
         }
         self.textures = result;
         self.note_clock = Instant::now();
-        self.preview_key = Some((self.keys, self.design.clone()));
+        self.preview_key = Some((self.keys, self.design.clone(), lr));
     }
 
     fn animate_notes(&mut self, ctx: &egui::Context) {
@@ -468,17 +480,35 @@ impl Workbench {
         }
     }
 
+    fn selected_coolbomb(&self, note: &str) -> Option<&str> {
+        if self.independent_coolbomb {
+            self.components.coolbomb.as_deref()
+        } else {
+            catalog::matching_coolbomb(self.catalog.as_ref()?, note)
+        }
+    }
+
+    fn supports_8k_lr(&self) -> bool {
+        self.original.as_ref().is_none_or(|note| note.source.contains_key(&8))
+    }
+
+    fn use_8k_lr(&self) -> bool {
+        self.components.djmax_8k_lr && self.supports_8k_lr()
+    }
+
     fn export_components(&self) -> Components {
         let mut components = self.components.clone();
-        // The original note layout already determines whether the 8K outer lanes use L/R.
-        components.djmax_8k_lr = self.original.as_ref().map_or(self.load_lr, |note| note.lr);
+        let note = self.original.as_ref().map_or(catalog::CUSTOM_NOTE, |note| note.name.as_str());
+        components.coolbomb = if components.hit_explosions { self.selected_coolbomb(note).map(str::to_owned) } else { None };
+        components.djmax_8k_lr = self.use_8k_lr();
         components.decoration_choices = self.decoration_choices();
         components
     }
 
     fn update_stage(&mut self, ctx: &egui::Context) {
         let desired = self.aa.as_ref().and_then(|path| {
-            let components = self.export_components();
+            let mut components = self.export_components();
+            components.djmax_8k_lr &= self.keys == 8;
             components.needs_assets().then(|| PreviewRequest {
                 aa: path.clone(), schema: self.tpk.trim().to_owned(), components,
                 keys: self.keys, upscroll: self.upscroll,
@@ -501,7 +531,7 @@ impl Workbench {
         match self.category{
             "gear"=>self.components.gear=Some(name),
             "judgement"=>self.components.judgement=Some(name),
-            "coolbomb"=>{self.components.coolbomb=Some(name);self.components.hit_explosions=true;},
+            "coolbomb" if self.independent_coolbomb => self.components.coolbomb = Some(name),
             "combo"=>self.components.combo=Some(name),
             _=>return,
         }
@@ -596,7 +626,7 @@ impl Workbench {
                     return practice::write_practice_chart(&practice::practice_chart(keys).map_err(|e|e.to_string())?,&path).map(|path|(path,vec![])).map_err(|e|e.to_string());
                 }
                 let mut skin=if let Some(original)=original{
-                    original_note_skin(&original.source,&modes,&design,upscroll,original.lr)
+                    original_note_skin(&original.source,&modes,&design,upscroll,components.djmax_8k_lr)
                 }else{custom_skin(&modes,&design,upscroll)}.map_err(|e|e.to_string())?;
                 let mut warnings=Vec::new();
                 if components.needs_assets(){
@@ -645,11 +675,11 @@ impl Workbench {
             egui::CollapsingHeader::new("Advanced library options").show(ui, |ui| {
                 ui.label("Optional local TPK path");
                 ui.text_edit_singleline(&mut self.tpk);
-                ui.checkbox(&mut self.load_lr, "Use DJMAX 8B L/R artwork (reload original notes to change)");
             });
         });
         let library = ui.add_enabled_ui(onboarding::allows(step, Step::Library), |ui| {
             for (key, label) in [("note", "Notes"), ("gear", "Gear"), ("judgement", "Judgement"), ("coolbomb", "Coolbomb"), ("combo", "Combo")] {
+                if key == "coolbomb" && !self.independent_coolbomb { continue; }
                 if ui.selectable_label(self.category == key, label).clicked() {
                     self.category = key;
                     self.selected_asset = None;
@@ -672,7 +702,7 @@ impl Workbench {
                 self.use_custom();
             }
             ui.label(match &self.original {
-                Some(original) => format!("Active: {}{}", original.name, if original.lr { " (8B L/R)" } else { "" }),
+                Some(original) => format!("Active: {}", original.name),
                 None => "Active: custom notes".into(),
             });
             if let Some((catalog, aa)) = self.catalog.as_ref().zip(self.aa.as_deref()) {
@@ -700,6 +730,15 @@ impl Workbench {
         let old=self.keys;
         ui.add(egui::Slider::new(&mut self.keys,1..=10));
         if old!=self.keys{self.stop_practice();}
+        let supports_lr = self.supports_8k_lr();
+        let mut lr = self.use_8k_lr();
+        if ui.add_enabled(supports_lr, egui::Checkbox::new(&mut lr, "Use DJMAX L/R artwork in 8K"))
+            .on_hover_text("Use L/R textures in the two outer lanes. All eight osu!mania lanes have equal widths.")
+            .on_disabled_hover_text("The selected note has no loadable 8B L/R artwork.").changed()
+        {
+            self.components.djmax_8k_lr = lr;
+            if self.keys == 8 { self.stop_practice(); }
+        }
         let mut tracks=self.design.for_mode(self.keys).expect("valid mode");
         let original=tracks.clone();
         egui::CollapsingHeader::new("Per-lane palette").show(ui,|ui|{
@@ -737,15 +776,34 @@ impl Workbench {
         }
         ui.separator();
         ui.label("Additional export components");
-        for label in ["Gear","Judgement","Coolbomb","Combo"]{
-            let selected=match label{"Gear"=>&mut self.components.gear,"Judgement"=>&mut self.components.judgement,"Coolbomb"=>&mut self.components.coolbomb,_=>&mut self.components.combo};
-            let mut cleared=false;
+        let mut cleared = false;
+        for (label, selected) in [
+            ("Gear", &mut self.components.gear),
+            ("Judgement", &mut self.components.judgement),
+            ("Combo", &mut self.components.combo),
+        ] {
             ui.horizontal(|ui|{
                 ui.label(format!("{label}: {}",selected.as_deref().unwrap_or("Default")));
                 if ui.add_enabled(selected.is_some(),egui::Button::new("Clear")).clicked(){*selected=None;cleared=true;}
             });
-            if cleared{self.update_default_name();}
         }
+        if cleared { self.update_default_name(); }
+        if ui.checkbox(&mut self.independent_coolbomb, "Choose Coolbomb separately").changed()
+            && !self.independent_coolbomb && self.category == "coolbomb"
+        {
+            self.category = "note";
+            self.selected_asset = None;
+        }
+        let note = self.original.as_ref().map_or(catalog::CUSTOM_NOTE, |note| note.name.as_str());
+        let effect = self.selected_coolbomb(note).map(|name| respect2mania::layout::component_name("coolbomb", name));
+        let mut clear_effect = false;
+        ui.horizontal(|ui| {
+            ui.label(format!("Coolbomb: {}", effect.unwrap_or("osu! default")));
+            if self.independent_coolbomb {
+                clear_effect = ui.add_enabled(effect.is_some(), egui::Button::new("Clear")).clicked();
+            }
+        });
+        if clear_effect { self.components.coolbomb = None; }
         ui.checkbox(&mut self.components.hit_explosions,"Hit explosions");
         ui.checkbox(&mut self.components.stage_lights,"Stage lights");
         ui.checkbox(&mut self.components.decorations,"Include stage decorations");
@@ -934,8 +992,7 @@ impl Workbench {
         self.original_preview_effects.hit_explosions = self.components.hit_explosions;
         let request = self.aa.as_ref().zip(self.catalog.as_ref()).map(|(aa, catalogue)| {
             let note = self.original.as_ref().map_or_else(|| "NoteTradition".into(), |note| note.name.clone());
-            let bound_coolbomb = note.strip_prefix("Note").map(|name| format!("Coolbomb{name}"))
-                .filter(|name| catalogue["coolbomb"].iter().any(|asset| &asset.name == name));
+            let coolbomb = self.selected_coolbomb(&note).map(str::to_owned);
             original_stage::Request {
                 aa: aa.clone(), schema: self.tpk.trim().to_owned(),
                 gear: self.components.gear.clone(), gear_variant: self.components.gear_variant, mode: self.original_gear_mode,
@@ -944,7 +1001,7 @@ impl Workbench {
                 judgement: self.components.judgement.clone().or_else(|| {
                     catalogue["judgement"].iter().find(|asset| asset.name == "JudgementPixelArt").map(|asset| asset.name.clone())
                 }),
-                coolbomb: self.components.coolbomb.clone().or(bound_coolbomb),
+                coolbomb,
             }
         });
         if self.original_gear.as_ref().map(|preview| &preview.request) != request.as_ref() {
@@ -1113,7 +1170,7 @@ impl Workbench {
             practice::write_practice_chart(&practice::practice_chart(5)?,&parent.join("gui-practice.osz"))?;
             if self.smoke_original{
                 let original=self.original.as_ref().ok_or("Original fixture not loaded")?;
-                let skin=original_note_skin(&original.source,&(1..=10).collect::<Vec<_>>(),&self.design,false,original.lr)?;
+                let skin=original_note_skin(&original.source,&(1..=10).collect::<Vec<_>>(),&self.design,false,self.use_8k_lr())?;
                 write_skin(&skin,&parent.join("gui-original.osk"),"Original GUI fixture","Respect2Mania")?;
             }
             let mut message=if self.smoke_original{"pass: original prefab, native GUI preview textures, original OSK and synthetic practice OSZ\n".to_owned()}else{"pass: native window, three update frames, preview textures, custom OSK and practice OSZ\n".to_owned()};

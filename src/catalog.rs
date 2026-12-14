@@ -37,6 +37,16 @@ pub struct Asset {
 
 pub type Catalog = BTreeMap<&'static str, Vec<Asset>>;
 
+pub fn matching_coolbomb<'a>(catalog: &'a Catalog, note: &str) -> Option<&'a str> {
+    let suffix = note.strip_prefix("Note")?;
+    if note == CUSTOM_NOTE || suffix.is_empty() {
+        return None;
+    }
+    catalog.get("coolbomb")?.iter().find_map(|asset| {
+        (asset.name.strip_prefix("Coolbomb") == Some(suffix)).then_some(asset.name.as_str())
+    })
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

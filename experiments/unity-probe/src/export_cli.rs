@@ -10,7 +10,7 @@ pub fn export(args: &[OsString]) -> Result<PathBuf, String> {
     // All source files are discovered from the supplied local installation and selected catalog entry.
     // Original/custom note plus explicitly selected base Gear and effects.
     if args.len() < 4 {
-        return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr] [--judgement <name>] [--coolbomb <name>] [--combo <name>] [--gear <name>] [--decorations] [--animate-sides] [--left|--right|--bottom <follow|none|GearName>] [--legacy-health] [--fever-sound <preset>] [--clear-sound <preset>] [--no-stage-lights] [--no-hit-explosions]".into());
+        return Err("Usage: --note-export <game or aa directory> <catalog note name> <output.osk> [--modes 1,2,...] [--tpk path] [--note-scale 50..100] [--upscroll] [--djmax-8k-lr] [--judgement <name>] [--coolbomb <name|none>] [--combo <name>] [--gear <name>] [--decorations] [--animate-sides] [--left|--right|--bottom <follow|none|GearName>] [--legacy-health] [--fever-sound <preset>] [--clear-sound <preset>] [--no-stage-lights] [--no-hit-explosions]".into());
     }
     let install = respect2mania::steam::manual_installation(Path::new(&args[1]))
         .map_err(|e| e.to_string())?;
@@ -133,6 +133,11 @@ pub fn export(args: &[OsString]) -> Result<PathBuf, String> {
         respect2mania::osk::original_note_skin(&sources, &modes, &design, upscroll, lr)
     }
     .map_err(|e| e.to_string())?;
+    let coolbomb = match coolbomb {
+        Some(value) if value == "none" => None,
+        Some(value) => Some(value),
+        None => respect2mania::catalog::matching_coolbomb(&catalog, name).map(str::to_owned),
+    };
     let selection = crate::selection::Components {
         gear: gear.clone(),
         gear_variant: Default::default(),
