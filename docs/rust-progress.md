@@ -1,6 +1,6 @@
 # Rust 重构进度
 
-> 当前开发版已用本机 DJMAX 安装验证原版音符、Gear、动态饰件、判定、Coolbomb、连击字形和音效导出。Linux 工作台支持 OSK 试玩以及独立播放实际 BGA 和失败视频。完整原版场景、osu!stable 和 osu!lazer 实际打歌回归、Windows 验收和两平台 ≤10 MB 独立发行包仍待完成。最新实测见 [本机验收记录](rust-local-verification.md)。
+> 当前 Rust 候选已经用本机 DJMAX 安装验证了素材读取、原版舞台、OSK 试玩与 1K–10K 导出。Linux AppImage 和 Windows EXE 均小于 10 MB，已通过离线启动和导出验证。osu!lazer 已在 Linux 和原生 Windows 打歌，osu!stable 已在 Linux 的独立 Wine 环境打歌。Windows 原生 stable 卡在创建图形上下文阶段，仍待验收。以下条目按开发时间记录，最新结果见 [本机验收记录](rust-local-verification.md)。
 
 基准：Python v0.1.11；dev 创建于 main 的 6e8f6389。现有 Python 发行方式保留作参照，本分支的 Rust 构建尚不是正式发行版。
 

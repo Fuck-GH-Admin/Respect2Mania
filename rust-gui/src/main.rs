@@ -12,7 +12,7 @@ mod media_preview;
 
 use eframe::egui::{self, Color32, ColorImage, FontId, Key, Rect, TextureHandle, Vec2, pos2, vec2};
 use egui_file_dialog::{DialogState, FileDialog};
-use export_preview::{PreviewRequest, StagePreview, TrialHit};
+use export_preview::{ExportPreview, PreviewRequest, StagePreview, TrialHit};
 use onboarding::{Anchors, Guide, Step};
 #[cfg(feature = "video")]
 use respect2mania_unity_probe::stage_video::StageVideo;
@@ -65,6 +65,29 @@ struct LaneTextures {
     marker_frames: [usize; 4],
     held_body: Option<(TextureHandle, usize)>,
 }
+
+// Layout and lane textures are updated together when the new stage first has artwork.
+struct PreviewLayout {
+    keys: usize,
+    upscroll: bool,
+    client_notes: bool,
+    track_colours: Vec<Option<[u8; 3]>>,
+}
+
+impl PreviewLayout {
+    fn new(keys: usize, upscroll: bool, client_notes: bool, design: &NoteDesign) -> Self {
+        let track_colours = design
+            .for_mode(keys)
+            .expect("validated preview keys")
+            .into_iter()
+            .map(|track| track.track_colour)
+            .collect();
+        Self { keys, upscroll, client_notes, track_colours }
+    }
+}
+
+const PREVIEW_SETTLE_TIME: Duration = Duration::from_millis(90);
+
 impl LaneTextures {
     fn update_markers(&mut self, frame: usize) -> bool {
         let mut playing = false;
@@ -166,8 +189,11 @@ struct Workbench {
     status: String,
     preview_key: Option<(usize, NoteDesign, bool)>,
     textures: Vec<LaneTextures>,
+    shown_layout: PreviewLayout,
     note_clock: Instant,
     stage: Option<StagePreview>,
+    pending_stage: Option<(PreviewRequest, Instant)>,
+    previous_stage: Option<ExportPreview>,
     show_original_gear: bool,
     original_gear_mode: usize,
     original_gear_speed: f64,
@@ -227,8 +253,10 @@ impl Workbench {
             name: "Respect2Mania Custom".into(), last_save_directory: None, file_dialog: None,
             custom_name: false,
             status: "Load your local DJMAX installation to browse original skins.".into(),
-            preview_key: None, textures: Vec::new(), note_clock: Instant::now(), speed: practice::DEFAULT_SPEED,
-            stage: None,
+            preview_key: None, textures: Vec::new(),
+            shown_layout: PreviewLayout::new(4, false, false, &NoteDesign::default()),
+            note_clock: Instant::now(), speed: practice::DEFAULT_SPEED,
+            stage: None, pending_stage: None, previous_stage: None,
             show_original_gear: false, original_gear_mode: 4, original_gear_speed: 6.0, original_gear: None,
             original_note_colours: Default::default(),
             original_preview_effects: Default::default(),
@@ -285,7 +313,7 @@ impl Workbench {
                 }
                 self.catalog = Some(catalog);
                 self.skin_library = Default::default();
-                self.stage = None;
+                self.retain_stage();
                 self.original_gear = None;
                 self.search.clear();
                 self.aa = Some(aa);
@@ -422,7 +450,6 @@ impl Workbench {
         self.requested_note = None;
         self.notes = notes;
         self.preview_key = None;
-        self.textures.clear();
         self.stop_practice();
         self.update_default_name();
     }
@@ -511,6 +538,7 @@ impl Workbench {
             *mode == self.keys && design == &self.design && *mapped == lr
         }) { return; }
         if matches!(self.notes, NoteArtwork::Client) {
+            self.textures.clear();
             self.preview_key = Some((self.keys, self.design.clone(), false));
             return;
         }
@@ -602,8 +630,26 @@ impl Workbench {
         components
     }
 
-    fn update_stage(&mut self, ctx: &egui::Context) {
-        if self.requested_note.is_some() { return; }
+    fn retain_stage(&mut self) {
+        self.pending_stage = None;
+        if let Some(scene) = self.stage.take().and_then(StagePreview::into_scene) {
+            self.previous_stage = Some(scene);
+        }
+    }
+
+    fn clear_stage(&mut self) {
+        self.pending_stage = None;
+        self.previous_stage = None;
+        self.stage = None;
+    }
+
+    fn update_osk_preview(&mut self, ctx: &egui::Context) {
+        if self.requested_note.is_some() {
+            if self.pending_stage.is_some() || self.stage.as_ref().is_some_and(|stage| stage.scene().is_none()) {
+                self.retain_stage();
+            }
+            return;
+        }
         let desired = self.aa.as_ref().and_then(|path| {
             let mut components = self.export_components();
             components.djmax_8k_lr &= self.keys == 8;
@@ -612,17 +658,52 @@ impl Workbench {
                 keys: self.keys, upscroll: self.upscroll,
             })
         });
-        if self.stage.as_ref().map(|stage| &stage.request) != desired.as_ref() {
+        let current = self.pending_stage.as_ref().map(|(request, _)| request)
+            .or_else(|| self.stage.as_ref().map(|stage| &stage.request));
+        if current != desired.as_ref() {
             self.stop_practice();
-            self.stage = None;
-            if let (Some(catalog), Some(request)) = (&self.catalog, desired) {
-                self.stage = Some(StagePreview::start(request, catalog.clone(), ctx.clone()));
+            self.retain_stage();
+            self.pending_stage = desired.map(|request| (request, Instant::now() + PREVIEW_SETTLE_TIME));
+        }
+        if let Some((_, deadline)) = &self.pending_stage {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                ctx.request_repaint_after(remaining);
+                return;
             }
+            let (request, _) = self.pending_stage.take().expect("scheduled preview");
+            let catalog = self.catalog.as_ref().expect("preview request requires a loaded catalog");
+            self.stage = Some(StagePreview::start(request, catalog.clone(), ctx.clone()));
         }
-        if let Some(stage) = &mut self.stage {
+        let recovered = if let Some(stage) = &mut self.stage {
+            let had_scene = stage.scene().is_some();
             let time = self.practice.as_ref().map(|(_, state)| state.time);
-            if let Err(error) = stage.update(ctx, time) { self.status = format!("Stage preview: {error}"); }
+            let became_visible = match stage.update(ctx, time) {
+                Ok(()) => !had_scene,
+                Err(error) => {
+                    self.status = format!("Stage preview: {error}");
+                    false
+                }
+            };
+            if stage.scene().is_none() { return; }
+            became_visible
+        } else {
+            true
+        };
+        if recovered && self.status.starts_with("Stage preview: ") {
+            self.status = "OSK preview ready.".into();
         }
+        let client_notes = matches!(self.notes, NoteArtwork::Client);
+        if self.shown_layout.upscroll != self.upscroll
+            || self.shown_layout.client_notes != client_notes
+            || self.preview_key.as_ref().is_none_or(|(mode, design, _)| {
+                *mode != self.keys || *design != self.design
+            })
+        {
+            self.shown_layout = PreviewLayout::new(self.keys, self.upscroll, client_notes, &self.design);
+        }
+        self.refresh_textures(ctx);
+        self.previous_stage = None;
     }
     fn current_asset(&self) -> Option<&str> {
         match self.category {
@@ -1107,7 +1188,7 @@ impl Workbench {
             if let (Some(kind), Some(aa)) = (requested, self.aa.clone()) {
                 self.stop_practice();
                 self.stop_audition();
-                self.stage = None;
+                self.clear_stage();
                 self.original_gear = None;
                 let schema = self.tpk.trim();
                 let schema = (!schema.is_empty()).then(|| PathBuf::from(schema));
@@ -1129,7 +1210,7 @@ impl Workbench {
         ui.add_enabled_ui(step.is_none(), |ui| {
             if self.show_original_gear {
                 self.stop_practice();
-                self.stage = None;
+                self.clear_stage();
                 self.preview_original_gear(ui);
             } else {
                 self.original_gear = None;
@@ -1188,11 +1269,10 @@ impl Workbench {
     }
 
     fn preview(&mut self, ui: &mut egui::Ui) {
-        let ready = self.loading.is_none() && self.requested_note.is_none()
-            && self.stage.as_ref().is_none_or(|stage| !stage.loading() || stage.scene().is_some());
+        let waiting = self.loading.is_some() || self.requested_note.is_some() || self.pending_stage.is_some();
+        let ready = !waiting && self.stage.as_ref().is_none_or(|stage| stage.scene().is_some());
         ui.horizontal(|ui| {
             ui.heading("osu!mania export preview");
-            if self.stage.as_ref().is_some_and(StagePreview::loading) { ui.spinner(); }
             if self.practice.is_some() {
                 if ui.button("Stop").clicked() { self.stop_practice(); }
             } else {
@@ -1206,6 +1286,11 @@ impl Workbench {
                     self.preview_hit = Some(TrialHit::record(self.preview_hit, (self.keys - 1) / 2, 0));
                 }
             }
+            if waiting || self.stage.as_ref().is_some_and(StagePreview::loading) {
+                ui.spinner().on_hover_text("Updating the OSK preview");
+            } else if !ready && ui.button("Retry preview").clicked() {
+                self.stage = None;
+            }
         });
         ui.add(egui::Slider::new(&mut self.speed, 1.0..=40.0).text("Scroll speed").step_by(0.1))
             .on_hover_text("osu!lazer scroll speed for practice. Change the scroll speed in osu! after import.");
@@ -1213,14 +1298,16 @@ impl Workbench {
             self.stop_practice();
         }
 
-        let labels = practice::key_labels(self.keys).unwrap();
-        let widths = column_widths(self.keys).unwrap();
+        let layout = &self.shown_layout;
+        let labels = practice::key_labels(layout.keys).unwrap();
+        let widths = column_widths(layout.keys).unwrap();
+        let upscroll = layout.upscroll;
         let width_sum = widths.iter().sum::<u32>() as f32;
         let size = vec2(ui.available_width().max(80.0), (ui.available_height() - 20.0).max(80.0));
         let (outer, response) = ui.allocate_exact_size(size, egui::Sense::click());
         let (screen, scale) = export_preview::preview_screen(outer.shrink(8.0));
         let field = Rect::from_center_size(screen.center(), vec2(width_sum * scale, screen.height()));
-        let map_y = |y: f64| if self.upscroll {
+        let map_y = |y: f64| if upscroll {
             field.bottom() - y as f32 * scale
         } else {
             field.top() + y as f32 * scale
@@ -1242,13 +1329,13 @@ impl Workbench {
             }
         }
         let manual = self.preview_hit
-            .filter(|last| last.lane < self.keys)
+            .filter(|last| ready && last.lane < layout.keys)
             .map(|last| (last, last.age_ms()));
         if manual.is_some_and(|(last, age)| last.animates(age)) {
             ui.ctx().request_repaint_after(Duration::from_millis(8));
         }
         let practice = self.practice.as_ref().map(|(_, state)| state);
-        let scene = self.stage.as_ref().and_then(StagePreview::scene);
+        let scene = self.stage.as_ref().and_then(StagePreview::scene).or(self.previous_stage.as_ref());
         let outer_painter = ui.painter_at(outer);
         outer_painter.rect_filled(outer, 4.0, Color32::from_rgb(14, 16, 22));
         let painter = outer_painter.with_clip_rect(screen);
@@ -1265,7 +1352,7 @@ impl Workbench {
         let boundary = boundary.gamma_multiply(f32::from(boundary.a()) / 255.0);
         let line = scale * (1.48 / LEGACY_SCALE as f32);
         for (index, lane) in lanes.iter().enumerate() {
-            let custom = self.design.tracks.get(&self.keys).and_then(|tracks| tracks[index].track_colour);
+            let custom = layout.track_colours[index];
             let exported = scene.and_then(|stage| stage.colour(&format!("Colour{}", index + 1)));
             let color = custom.map(|[r, g, b]| Color32::from_rgb(r, g, b)).or(exported).unwrap_or(Color32::BLACK);
             lane_painter.rect_filled(*lane, 0.0, color);
@@ -1274,7 +1361,7 @@ impl Workbench {
                 lane_painter.rect_filled(border, 0.0, boundary);
             }
         }
-        if let Some(stage) = scene { stage.paint_hint(&lane_painter, field, hit, scale, self.upscroll); }
+        if let Some(stage) = scene { stage.paint_hint(&lane_painter, field, hit, scale, upscroll); }
         if scene.is_none_or(|stage| stage.value("JudgementLine", 1.0) != 0.0) {
             let line = Rect::from_center_size(pos2(field.center().x, hit), vec2(field.width(), scale / LEGACY_SCALE as f32));
             lane_painter.rect_filled(line, 0.0, Color32::from_white_alpha(230));
@@ -1300,11 +1387,11 @@ impl Workbench {
             };
             if let Some(stage) = scene {
                 let strength = export_preview::stage_light_strength(pressed, since_release);
-                stage.paint_stage_light(&lane_painter, index, lane, scale, strength, self.upscroll);
-                if stage.paint_key(&lane_painter, index, lane, scale, pressed, self.upscroll) { continue; }
+                stage.paint_stage_light(&lane_painter, index, lane, scale, strength, upscroll);
+                if stage.paint_key(&lane_painter, index, lane, scale, pressed, upscroll) { continue; }
             }
             let h = scale * 23.0;
-            let y = if self.upscroll { lane.top() } else { lane.bottom() - h };
+            let y = if upscroll { lane.top() } else { lane.bottom() - h };
             let cap = Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), h));
             lane_painter.rect_filled(cap, 2.0, if pressed { Color32::from_rgb(50, 126, 220) } else { Color32::from_gray(44) });
             lane_painter.text(cap.center(), egui::Align2::CENTER_CENTER, labels[index], FontId::proportional(13.0), Color32::WHITE);
@@ -1319,22 +1406,22 @@ impl Workbench {
         };
         let paint_note = |painter: &egui::Painter, lane: Rect, texture: &TextureHandle, y: f32, flip: bool, tint: Color32| {
             let h = cap_height(texture);
-            let y = if self.upscroll { y } else { y - h };
+            let y = if upscroll { y } else { y - h };
             let rect = Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), h));
             export_preview::paint(painter, texture, rect, flip, tint);
         };
         let paint_hold = |lane: Rect, art: &LaneTextures, natural_head: f32, head: f32, tail: f32, holding: bool, tint: Color32| {
             let (body, clip) = export_preview::hold_bounds(
-                lane, natural_head, head, tail, cap_height(&art.parts[1]), cap_height(&art.parts[3]), self.upscroll,
+                lane, natural_head, head, tail, cap_height(&art.parts[1]), cap_height(&art.parts[3]), upscroll,
             );
             if clip.is_positive() {
                 let remaining = lane_painter.with_clip_rect(clip);
                 if body.is_positive() {
-                    export_preview::paint(&remaining, art.body(holding), body, self.upscroll, tint);
+                    export_preview::paint(&remaining, art.body(holding), body, upscroll, tint);
                 }
-                paint_note(&remaining, lane, &art.parts[3], tail, !self.upscroll, tint);
+                paint_note(&remaining, lane, &art.parts[3], tail, !upscroll, tint);
             }
-            paint_note(&lane_painter, lane, &art.parts[1], head, self.upscroll, tint);
+            paint_note(&lane_painter, lane, &art.parts[1], head, upscroll, tint);
         };
         if let Some(state) = practice {
             for item in state.notes.iter().rev() {
@@ -1352,7 +1439,7 @@ impl Workbench {
                     let tint = Color32::from_gray((255.0 - 86.0 * dim).round() as u8);
                     paint_hold(lane, art, natural_head, head, y_at(end), item.holding_since.is_some(), tint);
                 } else {
-                    paint_note(&lane_painter, lane, &art.parts[0], natural_head, self.upscroll, Color32::WHITE);
+                    paint_note(&lane_painter, lane, &art.parts[0], natural_head, upscroll, Color32::WHITE);
                 }
             }
         } else {
@@ -1363,13 +1450,13 @@ impl Workbench {
                     let head = map_y(y + 95.0);
                     paint_hold(lane, art, head, head, map_y(y - 40.0), false, Color32::WHITE);
                 } else {
-                    paint_note(&lane_painter, lane, &art.parts[0], map_y(y), self.upscroll, Color32::WHITE);
+                    paint_note(&lane_painter, lane, &art.parts[0], map_y(y), upscroll, Color32::WHITE);
                 }
             }
         }
 
         if let Some(stage) = scene {
-            stage.paint_foreground(&painter, field, scale, self.upscroll);
+            stage.paint_foreground(&painter, field, scale, upscroll);
             let health = practice.map_or(1.0, |state| state.health) as f32;
             stage.paint_health(&painter, field, scale, health);
             let judgement = pos2(field.center().x, map_y(stage.value("ScorePosition", 300.0)));
@@ -1391,8 +1478,8 @@ impl Workbench {
                 stage.paint_judgement(&painter, last.result, judgement, scale, age);
             }
         }
-        let mut caption = format!("{}K  ·  {}", self.keys, labels.join("  "));
-        if matches!(self.notes, NoteArtwork::Client) { caption.push_str("  ·  osu! default notes"); }
+        let mut caption = format!("{}K  ·  {}", layout.keys, labels.join("  "));
+        if layout.client_notes { caption.push_str("  ·  osu! default notes"); }
         if let Some(state) = practice {
             caption.push_str(&format!("  ·  {}x  ·  HP {:.0}%", state.combo, state.health * 100.0));
             if let Some(offset) = state.last_hit.and_then(|hit| hit.offset) {
@@ -1492,10 +1579,13 @@ impl eframe::App for Workbench{
         #[cfg(not(feature = "video"))]
         let show_stage = true;
         if show_stage && !self.show_original_gear {
-            self.refresh_textures(ctx);
             if step.is_none() { self.input(ctx); }
-            self.update_stage(ctx);
-            self.animate_notes(ctx);
+            self.update_osk_preview(ctx);
+            if self.requested_note.is_none() && self.pending_stage.is_none()
+                && self.stage.as_ref().is_none_or(|stage| stage.scene().is_some())
+            {
+                self.animate_notes(ctx);
+            }
         }
         let preview = egui::CentralPanel::default().show(ctx, |ui| self.preview_panel(ui, step)).inner;
         if self.file_dialog.is_some() {

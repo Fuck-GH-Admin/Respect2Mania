@@ -231,6 +231,11 @@ impl StagePreview {
     pub fn scene(&self) -> Option<&ExportPreview> {
         self.scene.as_ref()
     }
+
+    pub fn into_scene(mut self) -> Option<ExportPreview> {
+        self.scene.take()
+    }
+
     pub fn loading(&self) -> bool {
         self.loading
     }

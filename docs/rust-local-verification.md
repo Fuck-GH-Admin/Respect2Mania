@@ -313,3 +313,10 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Bus／TAPSONIC TOP／PixelArt／RESPECT 的 4K 预览在分别通过按钮和轨道试击后显示连击 1 和 2。右键试断连显示 BREAK，清除旧连击，随后试击从 1 重新计数。关闭试玩音频后在窗口通过 Esc 退出试玩。
 - 60 项核心测试和 9 项 GUI 测试通过。Ubuntu 24.04 断网环境使用成品 AppImage 启动原生窗口，导出合成 1K／4K／8K／10K 和原版 Summer 4K／8K。两个样包分别有 5 和 929 项记录，均通过 ZIP CRC 检查。候选包、样包、日志和截图位于 `test-results/rust-trial-search/`。
 - Windows 10 普通测试账号断网运行单文件 EXE，通过原生窗口、原版音符预览及导出自检。导出的 Summer 4K／8K 与 Linux 样包 SHA-256 一致。AppImage 为 6,199,800 字节，EXE 为 5,444,096 字节，Windows 清单使用 `asInvoker`。
+
+## OSK 预览切换
+
+- Linux 工作台从 Bus 切换到 Arcaea，以及从 4K 下落连续切换到 10K 上滚。等待时，旧轨道、音符、判定线和饰件一起保留，首张新舞台图就绪后一起换入。快速调节时用 90 ms 的间隔合并请求，已取消的加载结果不会覆盖当前选择。
+- 输入不存在的本地 TPK 路径，窗口保留上一套预览并提供重试。清空路径后，舞台重新加载并恢复就绪提示。验证截图和计时记录位于 `test-results/rust-preview-swap/final-gui/`。
+- 60 项核心和 9 项 GUI 测试通过。Ubuntu 24.04 断网使用成品 AppImage 启动窗口并导出合成 1K／4K／8K／10K 和真实 Summer 4K／8K 样包。全部归档 CRC 通过，Summer 样包与本次修改前逐字节一致。
+- Windows 10 断网普通账号通过窗口和原版音符自检，导出的 Summer 4K／8K 与 Linux 样包 SHA-256 一致。AppImage 为 6,199,800 字节，Windows EXE 为 5,447,168 字节。候选包和完整日志位于 `test-results/rust-preview-swap/final/`。
