@@ -12,7 +12,7 @@ mod media_preview;
 
 use eframe::egui::{self, Color32, ColorImage, FontId, Key, Rect, TextureHandle, Vec2, pos2, vec2};
 use egui_file_dialog::{DialogState, FileDialog};
-use export_preview::{PreviewRequest, StagePreview};
+use export_preview::{PreviewRequest, StagePreview, TrialHit};
 use onboarding::{Anchors, Guide, Step};
 #[cfg(feature = "video")]
 use respect2mania_unity_probe::stage_video::StageVideo;
@@ -179,7 +179,7 @@ struct Workbench {
     media: Option<media_preview::MediaPreview>,
     speed: f64,
     practice: Option<(Instant, PracticeState)>,
-    preview_hit: Option<(usize, Instant)>,
+    preview_hit: Option<TrialHit>,
     sound_enabled: bool,
     #[cfg(feature="audio")]
     audio: Option<respect2mania_audio::Playback>,
@@ -1059,6 +1059,10 @@ impl Workbench {
     }
     fn input(&mut self,ctx:&egui::Context) {
         if self.practice.is_none(){return;}
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.stop_practice();
+            return;
+        }
         if ctx.wants_keyboard_input()||!ctx.input(|i|i.focused){self.stop_practice();return;}
         let elapsed=self.practice.as_ref().expect("active practice").0.elapsed().as_secs_f64()*1000.0;
         #[cfg(feature="audio")]
@@ -1195,8 +1199,11 @@ impl Workbench {
                 if ui.add_enabled(ready && self.textures.len() == self.keys, egui::Button::new("Practice")).clicked() {
                     self.start_practice();
                 }
-                if ui.add_enabled(ready, egui::Button::new("Test hit")).clicked() {
-                    self.preview_hit = Some(((self.keys - 1) / 2, Instant::now()));
+                if ui.add_enabled(ready, egui::Button::new("Test hit"))
+                    .on_hover_text("Click a lane to test its hit effect. Right-click a lane to test a miss.")
+                    .clicked()
+                {
+                    self.preview_hit = Some(TrialHit::record(self.preview_hit, (self.keys - 1) / 2, 0));
                 }
             }
         });
@@ -1225,19 +1232,20 @@ impl Workbench {
             Rect::from_min_max(pos2(left, field.top()), pos2(x, field.bottom()))
         }).collect();
 
-        if ready && self.practice.is_none() && response.clicked() {
+        let missed = response.secondary_clicked();
+        if ready && self.practice.is_none() && (response.clicked() || missed) {
             if let Some(lane) = response.interact_pointer_pos()
                 .and_then(|point| lanes.iter().position(|rect| rect.contains(point)))
             {
-                self.preview_hit = Some((lane, Instant::now()));
+                let result = if missed { practice::MISS } else { 0 };
+                self.preview_hit = Some(TrialHit::record(self.preview_hit, lane, result));
             }
         }
-        let manual = self.preview_hit.map(|(lane, started)| (lane, started.elapsed().as_secs_f64() * 1000.0))
-            .filter(|&(lane, age)| lane < self.keys && age < export_preview::TEST_HIT_MS);
-        if manual.is_some() {
+        let manual = self.preview_hit
+            .filter(|last| last.lane < self.keys)
+            .map(|last| (last, last.age_ms()));
+        if manual.is_some_and(|(last, age)| last.animates(age)) {
             ui.ctx().request_repaint_after(Duration::from_millis(8));
-        } else {
-            self.preview_hit = None;
         }
         let practice = self.practice.as_ref().map(|(_, state)| state);
         let scene = self.stage.as_ref().and_then(StagePreview::scene);
@@ -1283,7 +1291,9 @@ impl Workbench {
         for (index, lane) in lanes.iter().copied().enumerate() {
             let (pressed, since_release) = if let Some(state) = practice {
                 (state.pressed.contains(&index), state.released.get(&index).map(|when| state.time - when))
-            } else if let Some((_, age)) = manual.filter(|(lane, _)| *lane == index) {
+            } else if let Some((_, age)) = manual.filter(|(last, age)| {
+                last.lane == index && last.result != practice::MISS && *age < export_preview::TEST_HIT_MS
+            }) {
                 (age < export_preview::TEST_PRESS_MS, Some(age - export_preview::TEST_PRESS_MS))
             } else {
                 (false, None)
@@ -1363,16 +1373,22 @@ impl Workbench {
             let health = practice.map_or(1.0, |state| state.health) as f32;
             stage.paint_health(&painter, field, scale, health);
             let judgement = pos2(field.center().x, map_y(stage.value("ScorePosition", 300.0)));
+            let combo = pos2(field.center().x, map_y(stage.value("ComboPosition", 140.0)));
             if let Some(state) = practice {
                 stage.paint_practice_effects(&painter, &lanes, hit, state);
-                let combo = pos2(field.center().x, map_y(stage.value("ComboPosition", 140.0)));
-                stage.paint_combo(&painter, combo, scale, state);
+                stage.paint_combo(
+                    &painter, combo, scale, state.combo, state.combo_before_break,
+                    state.time - state.combo_at,
+                );
                 if let Some(last) = state.last_hit {
                     stage.paint_judgement(&painter, last.result, judgement, scale, state.time - last.time);
                 }
-            } else if let Some((lane, age)) = manual {
-                stage.paint_hit(&painter, lanes[lane], hit, age);
-                stage.paint_judgement(&painter, 0, judgement, scale, age);
+            } else if let Some((last, age)) = manual {
+                if last.result != practice::MISS && age < export_preview::TEST_HIT_MS {
+                    stage.paint_hit(&painter, lanes[last.lane], hit, age);
+                }
+                stage.paint_combo(&painter, combo, scale, last.combo, last.before_break, age);
+                stage.paint_judgement(&painter, last.result, judgement, scale, age);
             }
         }
         let mut caption = format!("{}K  ·  {}", self.keys, labels.join("  "));

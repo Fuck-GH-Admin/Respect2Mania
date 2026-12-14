@@ -21,6 +21,43 @@ struct Preview {
     shape: Option<NoteShape>,
 }
 
+struct Search {
+    names: Vec<String>,
+    shapes: Vec<NoteShape>,
+}
+
+impl Search {
+    fn new(query: &str, category: &str) -> Self {
+        let mut search = Self {
+            names: Vec::new(),
+            shapes: Vec::new(),
+        };
+        for word in query.split_whitespace() {
+            let term = word.to_lowercase();
+            match (category, term.as_str()) {
+                ("note", "ball" | "球") => search.shapes.push(NoteShape::Ball),
+                ("note", "brick" | "砖") => search.shapes.push(NoteShape::Brick),
+                _ => search.names.push(term),
+            }
+        }
+        search
+    }
+
+    fn matches_name(&self, label: &str, asset_name: &str) -> bool {
+        let label = label.to_lowercase();
+        let asset_name = asset_name.to_lowercase();
+        self.names
+            .iter()
+            .all(|term| label.contains(term) || asset_name.contains(term))
+    }
+
+    fn matches_shape(&self, shape: Option<NoteShape>) -> bool {
+        self.shapes
+            .iter()
+            .all(|&term| shape == Some(term) || shape == Some(NoteShape::Mixed))
+    }
+}
+
 struct Loader {
     requests: mpsc::Sender<Asset>,
     responses: mpsc::Receiver<(String, Option<Thumbnail>)>,
@@ -161,31 +198,35 @@ impl SkinLibrary {
         if thumbnails {
             self.refresh(ui.ctx(), aa, schema);
         }
-        let query = query.trim().to_lowercase();
-        let wanted = (category == "note")
-            .then_some(query.as_str())
-            .and_then(|query| match query {
-                "ball" | "球" => Some(NoteShape::Ball),
-                "brick" | "砖" => Some(NoteShape::Brick),
-                _ => None,
-            });
-        let matches_shape = |asset: &Asset, wanted| {
-            self.thumbnails
-                .get(&asset.address)
-                .and_then(Option::as_ref)
-                .and_then(|preview| preview.shape)
-                .is_some_and(|shape| shape == wanted || shape == NoteShape::Mixed)
-        };
+        let search = Search::new(query, category);
+        let mut awaiting_shapes = Vec::new();
         let filtered: Vec<_> = assets
             .iter()
             .filter_map(|asset| {
                 let name = respect2mania::layout::component_name(asset.category, &asset.name);
-                (name.to_lowercase().contains(&query)
-                    || asset.name.to_lowercase().contains(&query)
-                    || wanted.is_some_and(|wanted| matches_shape(asset, wanted)))
-                .then_some((asset, name))
+                if !search.matches_name(name, &asset.name) {
+                    return None;
+                }
+                if search.shapes.is_empty() {
+                    return Some((asset, name));
+                }
+                match self.thumbnails.get(&asset.address) {
+                    Some(preview) => search
+                        .matches_shape(preview.as_ref().and_then(|preview| preview.shape))
+                        .then_some((asset, name)),
+                    None => {
+                        awaiting_shapes.push(asset);
+                        None
+                    }
+                }
             })
             .collect();
+        if !awaiting_shapes.is_empty() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.small("Checking note shapes…");
+            });
+        }
         let row_height = if thumbnails {
             ROW_HEIGHT
         } else {
@@ -231,16 +272,34 @@ impl SkinLibrary {
             },
         );
         self.request(visible);
-        if wanted.is_some() {
-            self.request(
-                assets
-                    .iter()
-                    .filter(|asset| !self.thumbnails.contains_key(&asset.address))
-                    .take(MAX_PENDING)
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            );
-        }
+        self.request(awaiting_shapes.into_iter().take(MAX_PENDING).cloned());
         clicked
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_search_combines_names_and_shapes() {
+        let search = Search::new("  球 tapSONIC  top  ", "note");
+        assert!(search.matches_name("TAPSONIC TOP", "NoteTaptop"));
+        assert!(!search.matches_name("TAPSONIC", "NoteTapsonic"));
+        assert!(search.matches_shape(Some(NoteShape::Ball)));
+        assert!(!search.matches_shape(Some(NoteShape::Brick)));
+        assert!(!search.matches_shape(None));
+    }
+
+    #[test]
+    fn mixed_shape_matches_both_terms_and_other_categories_search_literal_names() {
+        let search = Search::new("BrIcK ball", "note");
+        assert!(search.matches_shape(Some(NoteShape::Mixed)));
+        assert!(!search.matches_shape(Some(NoteShape::Brick)));
+
+        let search = Search::new("Ball blue", "gear");
+        assert!(search.matches_name("Blue Ball", "GearBlueBall"));
+        assert!(!search.matches_name("Blue", "GearBlue"));
+        assert!(search.matches_shape(None));
     }
 }

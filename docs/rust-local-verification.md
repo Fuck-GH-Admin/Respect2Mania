@@ -306,3 +306,10 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 用成品 AppImage 和 EXE 复现了新增的跨平台命令行验收。两种候选均在断网环境读取合成 Addressables 目录并导出 1K、4K、8K 和 10K。Windows 使用独立普通账号。两份 `.osk` 的五个归档条目与 SHA-256 一致，全部 PNG 引用和 ZIP CRC 已检查。命令行报告见 `test-results/rust-distribution-ci/`。
 - Rust 发行工作流复用候选包构建，等待原生 Windows 命令行验收和 Linux 成品测试。用 `actionlint` 检查了两个工作流，并在本机演练了标签校验与 FFmpeg 对应源码的收集。GitHub runner 的完整工作流仍待执行。
 - 原生 Windows 10 的 osu!stable 在已完成安装的测试目录启动后显示 `osu! was unable to obtain a graphics context`，错误发生在导入皮肤和开始打歌之前。复制到新测试目录的客户端停在更新器。日志和截图位于 `test-results/rust-native-stable/`。原生 Windows osu!stable 打歌仍待验收。
+
+## 皮肤库组合搜索与 OSK 试击
+
+- Linux 工作台加载本机 DJMAX 素材后，`TAPSONIC 球` 和 `ball TAPSONIC TOP` 各自只显示 TAPSONIC TOP，`砖 tapSONIC` 只显示 TAPSONIC。选中 TAPSONIC TOP 后，原版缩略图和 OSK 预览使用了同一套素材。全库测试重新读取了 85 套音符、92 套 Gear、26 套判定及 29 套连击。
+- Bus／TAPSONIC TOP／PixelArt／RESPECT 的 4K 预览在分别通过按钮和轨道试击后显示连击 1 和 2。右键试断连显示 BREAK，清除旧连击，随后试击从 1 重新计数。关闭试玩音频后在窗口通过 Esc 退出试玩。
+- 60 项核心测试和 9 项 GUI 测试通过。Ubuntu 24.04 断网环境使用成品 AppImage 启动原生窗口，导出合成 1K／4K／8K／10K 和原版 Summer 4K／8K。两个样包分别有 5 和 929 项记录，均通过 ZIP CRC 检查。候选包、样包、日志和截图位于 `test-results/rust-trial-search/`。
+- Windows 10 普通测试账号断网运行单文件 EXE，通过原生窗口、原版音符预览及导出自检。导出的 Summer 4K／8K 与 Linux 样包 SHA-256 一致。AppImage 为 6,199,800 字节，EXE 为 5,444,096 字节，Windows 清单使用 `asInvoker`。

@@ -9,7 +9,7 @@ Respect2Mania 从本机 DJMAX RESPECT V 读取皮肤素材，生成 osu!mania �
 ![首次启动引导高亮 Steam 自动定位、选择目录和路径输入](images/rust-quickstart-guide.webp)
 
 1. 启动时会读取 Steam 库配置，找到游戏后自动加载默认皮肤组合。点 `Auto detect` 可重新查找，也可点 `Choose folder…` 浏览 DJMAX 安装目录、`StreamingAssets/aa` 目录或 Steam 目录。已经复制路径时，可以直接粘贴到输入框并点 `Load path`。
-2. 在左侧选 `Notes`、`Gear`、`Judgement` 或 `Combo`，单击缩略图就能切换素材。用 `‹` 和 `›` 可切换上一款和下一款。音符支持按名称或「球」「砖」搜索。`Custom notes` 使用内置音符，`osu! default` 将该组件交给 osu! 自己显示。
+2. 在左侧选 `Notes`、`Gear`、`Judgement` 或 `Combo`，单击缩略图就能切换素材。用 `‹` 和 `›` 可切换上一款和下一款。音符可以按名称或「球」「砖」搜索，也可以组合输入，例如 `TAPSONIC 球`。`Custom notes` 使用内置音符，`osu! default` 将该组件交给 osu! 自己显示。
 3. 在中间点 `OSK preview` 检查 osu!mania 布局。`DJMAX preview` 显示原版素材在舞台上的呈现。
 4. 在右侧底部的 `Export modes` 勾选键数，可同时选择多个。
 5. `Skin name` 默认随已选组件更新，可以手动修改。点 `Export skin .osk…` 选择保存位置。保存窗口会填好文件名，也允许单独改文件名。用 osu! 打开生成的文件。
@@ -18,8 +18,8 @@ Respect2Mania 从本机 DJMAX RESPECT V 读取皮肤素材，生成 osu!mania �
 
 ## 预览和试玩
 
-- `OSK preview` 中的 `Practice` 使用预览旁显示的键位。右侧 `Preview / practice keys` 决定试玩键数。`Scroll speed` 使用 osu!lazer 的 1.0–40.0 刻度，默认 8.0。点 `Stop` 可结束试玩。
-- 点 `Test hit` 可直接试击中间一列。点舞台上的某条轨道可试该列，检查当前皮肤的键帽、光柱、爆光和判定图。正式试玩每次收到判定后会在舞台下显示提前或延后的毫秒数。
+- `OSK preview` 中的 `Practice` 使用预览旁显示的键位。右侧 `Preview / practice keys` 决定试玩键数。`Scroll speed` 使用 osu!lazer 的 1.0–40.0 刻度，默认 8.0。点 `Stop` 或按 Esc 可结束试玩。
+- 点 `Test hit` 可直接试击中间一列。点击轨道可检查该列的键帽、光柱、爆光和判定图，多次点击可观察连击数字，右键点击轨道可查看断连。正式试玩每次收到判定后会在舞台下显示提前或延后的毫秒数。
 - `Save comparison chart .osz…` 可以保存当前预览键数的对照谱。用同一份 `.osk` 和 `.osz` 在隔离的 osu! 安装中核对键数、滚动方向、判定线与光效。独立测试客户端的运行方式见[项目说明](../README.md#独立-osulazer-测试客户端)。
 - `DJMAX preview` 支持 4B、5B、6B 和 8B。点 `Play demo` 查看一段包含短键、长键、变速和侧轨的演示。点击舞台查看击键反馈，按住 Shift 点击舞台左侧或右侧可分别查看 FAST 和 SLOW。8B 可按住 Ctrl 点击左右侧查看 L／R。
 

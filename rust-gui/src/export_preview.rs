@@ -4,7 +4,7 @@ use respect2mania::{
     gear::{HealthHud, LEGACY_SCALE, STABLE_HEALTH_SCALE, STAGE_HEIGHT},
     note_design::NoteDesign,
     osk::{custom_skin, Skin},
-    practice::PracticeState,
+    practice::{PracticeState, MISS},
     skin_effects::{JUDGEMENT_FRAME_MS, JUDGEMENT_VISIBLE_MS},
 };
 use respect2mania_unity_probe::{selection::Components, AssetStore};
@@ -21,6 +21,47 @@ use std::{
 const STAGE_LIGHT_RELEASE_MS: f64 = 250.0;
 pub const TEST_PRESS_MS: f64 = 65.0;
 pub const TEST_HIT_MS: f64 = TEST_PRESS_MS + STAGE_LIGHT_RELEASE_MS;
+const COMBO_PULSE_MS: f64 = 300.0;
+const COMBO_ROLL_MS: f64 = 20.0;
+
+fn combo_transition_ms(before_break: usize) -> f64 {
+    COMBO_PULSE_MS.max(before_break as f64 * COMBO_ROLL_MS)
+}
+
+#[derive(Clone, Copy)]
+pub struct TrialHit {
+    pub lane: usize,
+    pub result: usize,
+    started: Instant,
+    pub combo: usize,
+    pub before_break: usize,
+}
+
+impl TrialHit {
+    pub fn record(previous: Option<Self>, lane: usize, result: usize) -> Self {
+        let combo = previous.map_or(0, |last| last.combo);
+        let (combo, before_break) = if result == MISS {
+            (0, combo)
+        } else {
+            (combo + 1, 0)
+        };
+        Self {
+            lane,
+            result,
+            started: Instant::now(),
+            combo,
+            before_break,
+        }
+    }
+
+    pub fn age_ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    pub fn animates(&self, age: f64) -> bool {
+        age < TEST_HIT_MS.max(combo_transition_ms(self.before_break))
+    }
+}
 
 pub fn stage_light_strength(pressed: bool, since_release_ms: Option<f64>) -> f32 {
     if pressed {
@@ -612,7 +653,9 @@ impl ExportPreview {
         painter: &Painter,
         center: egui::Pos2,
         scale: f32,
-        state: &PracticeState,
+        count: usize,
+        before_break: usize,
+        age: f64,
     ) {
         let Some(overlap) = self.combo_overlap else {
             return;
@@ -641,25 +684,23 @@ impl ExportPreview {
                 x += size.x - overlap * scale.x;
             }
         };
-        let age = (state.time - state.combo_at).max(0.0);
-        let pulse = 1.0 - (age / 300.0).min(1.0);
-        if state.combo > 0 {
+        let age = age.max(0.0);
+        let pulse = 1.0 - (age / COMBO_PULSE_MS).min(1.0);
+        if count > 0 {
             draw(
-                state.combo,
+                count,
                 vec2(1.0, 1.0 + 0.4 * (pulse * pulse) as f32),
                 Color32::WHITE,
             );
-        } else if state.combo_before_break > 0 {
+        } else if before_break > 0 && age < combo_transition_ms(before_break) {
             let pop = (age / 200.0).min(1.0);
             draw(
-                state.combo_before_break,
+                before_break,
                 egui::Vec2::splat(1.0 + 3.0 * pop as f32),
                 additive_tint(Color32::RED, 0.8 * (1.0 - pop)),
             );
             draw(
-                state
-                    .combo_before_break
-                    .saturating_sub((age / 20.0) as usize),
+                before_break.saturating_sub((age / COMBO_ROLL_MS) as usize),
                 egui::Vec2::splat(1.0),
                 Color32::WHITE.gamma_multiply(0.5 + 0.5 * pulse as f32),
             );
@@ -728,6 +769,24 @@ impl ExportPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_hits_keep_combo_until_a_miss_then_start_again() {
+        let mut hit = TrialHit::record(None, 1, 0);
+        for _ in 1..20 {
+            hit = TrialHit::record(Some(hit), 1, 0);
+        }
+        assert_eq!(hit.combo, 20);
+        assert!(!hit.animates(350.0));
+
+        let miss = TrialHit::record(Some(hit), 1, MISS);
+        assert_eq!((miss.combo, miss.before_break), (0, 20));
+        assert!(miss.animates(350.0));
+        assert!(!miss.animates(400.0));
+
+        let next = TrialHit::record(Some(miss), 0, 0);
+        assert_eq!((next.combo, next.before_break), (1, 0));
+    }
 
     #[test]
     fn preview_keeps_client_aspect_ratio_in_narrow_and_wide_windows() {
