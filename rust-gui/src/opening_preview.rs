@@ -121,7 +121,7 @@ impl EyecatchPreview {
         painter.text(
             pos2(banner.right() - 14.0, title_y),
             egui::Align2::RIGHT_CENTER,
-            "Local BGA sample",
+            crate::locale::tr("Local BGA sample", "本机 BGA 片段"),
             font,
             text_colour,
         );

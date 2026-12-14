@@ -1,4 +1,5 @@
 //! Video decoding stays off the UI thread. Only one frame request can be in flight.
+use crate::locale::tr;
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 #[cfg(feature = "audio")]
 use respect2mania_audio::{FailureSound, Playback};
@@ -387,9 +388,9 @@ impl MediaPreview {
         ui.horizontal(|ui| {
             let ready = self.duration > 0.0 && self.error.is_none();
             let action = if self.anchor.is_some() {
-                "Pause"
+                tr("Pause", "暂停")
             } else {
-                "Play"
+                tr("Play", "播放")
             };
             if ui.add_enabled(ready, egui::Button::new(action)).clicked() {
                 if self.anchor.is_some() {
@@ -404,7 +405,8 @@ impl MediaPreview {
             let mut seconds = position / 1000.0;
             let slider = ui.add_enabled(
                 ready,
-                egui::Slider::new(&mut seconds, 0.0..=self.duration / 1000.0).suffix(" s"),
+                egui::Slider::new(&mut seconds, 0.0..=self.duration / 1000.0)
+                    .suffix(tr(" s", " 秒")),
             );
             if slider.drag_started() {
                 self.scrubbing = Some(self.anchor.is_some());
@@ -431,7 +433,7 @@ impl MediaPreview {
                 if ui
                     .add_enabled(
                         ready && self.sound.is_some(),
-                        egui::Checkbox::new(&mut self.sound_enabled, "Sound"),
+                        egui::Checkbox::new(&mut self.sound_enabled, tr("Sound", "声音")),
                     )
                     .changed()
                 {
@@ -440,7 +442,8 @@ impl MediaPreview {
                     }
                 }
                 if let Some(error) = &self.sound_error {
-                    ui.label("Sound unavailable").on_hover_text(error);
+                    ui.label(tr("Sound unavailable", "声音不可用"))
+                        .on_hover_text(error);
                 }
             }
             if let Some(error) = &self.error {

@@ -1,4 +1,4 @@
-use crate::theme;
+use crate::{locale::tr, theme};
 use eframe::egui::{
     self, Color32, Context, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Response, Stroke,
     StrokeKind, Vec2,
@@ -28,11 +28,41 @@ impl Step {
 
     fn copy(self) -> (&'static str, &'static str) {
         match self {
-            Self::Locate => ("Find DJMAX", "Check the detected DJMAX folder. Use Auto detect to look again, or Choose folder to select the DJMAX, aa or Steam directory."),
-            Self::Library => ("Choose skin components", "Open Notes, Gear, Judgement or Combo. Click a thumbnail to use its artwork."),
-            Self::Preview => ("Check the layout", "Switch between OSK preview for osu!mania and DJMAX preview for the original artwork."),
-            Self::Modes => ("Choose key counts", "Tick the key counts that the exported skin should support. You can include more than one."),
-            Self::Export => ("Save the skin", "Click Export skin .osk, choose a destination and save. Open the saved .osk in osu!."),
+            Self::Locate => (
+                tr("Find DJMAX", "定位 DJMAX"),
+                tr(
+                    "Check the detected DJMAX folder. Use Auto detect to look again, or Choose folder to select the DJMAX, aa or Steam directory.",
+                    "确认检测到的游戏目录。点「自动定位」重新查找，或点「选择目录」手动选择 DJMAX、aa 或 Steam 目录。",
+                ),
+            ),
+            Self::Library => (
+                tr("Choose skin components", "挑选皮肤组件"),
+                tr(
+                    "Open Notes, Gear, Judgement or Combo. Click a thumbnail to use its artwork.",
+                    "切换音符、Gear、判定或连击列表，点击想要的缩略图即可换用这套素材。",
+                ),
+            ),
+            Self::Preview => (
+                tr("Check the layout", "查看预览"),
+                tr(
+                    "Switch between OSK preview for osu!mania and DJMAX preview for the original artwork.",
+                    "点「OSK 预览」检查 osu!mania 的布局，点「DJMAX 原版预览」查看原版舞台。",
+                ),
+            ),
+            Self::Modes => (
+                tr("Choose key counts", "选择导出键数"),
+                tr(
+                    "Tick the key counts that the exported skin should support. You can include more than one.",
+                    "勾选皮肤要支持的键数，可以同时选择多个。",
+                ),
+            ),
+            Self::Export => (
+                tr("Save the skin", "保存皮肤"),
+                tr(
+                    "Click Export skin .osk, choose a destination and save. Open the saved .osk in osu!.",
+                    "点「导出皮肤 .osk」，选择保存位置。完成后用 osu! 打开生成的文件。",
+                ),
+            ),
         }
     }
 }
@@ -161,11 +191,17 @@ impl Guide {
                         ui.label(copy);
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            let skip = ui.button("Skip");
+                            let skip = ui.button(tr("Skip", "跳过"));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let next =
-                                    ui.add(theme::action(if last { "Finish" } else { "Next" }));
-                                let previous = ui.add_enabled(index > 0, egui::Button::new("Back"));
+                                let next = ui.add(theme::action(if last {
+                                    tr("Finish", "完成")
+                                } else {
+                                    tr("Next", "下一步")
+                                }));
+                                let previous = ui.add_enabled(
+                                    index > 0,
+                                    egui::Button::new(tr("Back", "上一步")),
+                                );
                                 (skip, previous, next)
                             })
                             .inner

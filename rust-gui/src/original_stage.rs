@@ -5,6 +5,7 @@ use super::interlude_preview::{
 };
 #[cfg(feature = "video")]
 use super::media_preview::MediaPreview;
+use crate::locale::tr;
 use eframe::egui::{self, Color32, ColorImage, Context, Rect, TextureHandle};
 use respect2mania::{
     catalog::Catalog,
@@ -247,7 +248,11 @@ impl OriginalStagePreview {
                 .cloned()
         });
         let note = request.note.as_ref().and_then(|name| {
-            catalog.get("note")?.iter().find(|asset| &asset.name == name).cloned()
+            catalog
+                .get("note")?
+                .iter()
+                .find(|asset| &asset.name == name)
+                .cloned()
         });
         let judgement = request.judgement.as_ref().and_then(|name| {
             catalog
@@ -602,7 +607,7 @@ impl OriginalStagePreview {
         if self.request.judgement.is_some() {
             hud_controls(
                 ui,
-                "Judgement",
+                tr("Judgement", "判定"),
                 &mut effects.judgement,
                 &mut effects.judgement_position,
                 -2..=12,
@@ -611,7 +616,7 @@ impl OriginalStagePreview {
         if self.has_fever {
             hud_controls(
                 ui,
-                "Fever HUD",
+                tr("Fever HUD", "Fever 位置"),
                 &mut effects.fever,
                 &mut effects.fever_position,
                 -5..=9,
@@ -640,11 +645,11 @@ impl OriginalStagePreview {
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), sense);
         let painter = ui.painter_at(rect);
         self.paint_stage(&painter, rect, options, now);
-        if let Some(text) = self
-            .error
-            .as_deref()
-            .or_else(|| self.texture.is_none().then_some("Loading original stage…"))
-        {
+        if let Some(text) = self.error.as_deref().or_else(|| {
+            self.texture
+                .is_none()
+                .then_some(tr("Loading original stage…", "正在加载原版舞台…"))
+        }) {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -655,8 +660,11 @@ impl OriginalStagePreview {
         }
         if !self.warnings.is_empty() {
             let badge = Rect::from_min_size(rect.left_top(), egui::vec2(150.0, 20.0));
-            ui.put(badge, egui::Label::new("Variant details"))
-                .on_hover_text(self.warnings.join("\n"));
+            ui.put(
+                badge,
+                egui::Label::new(tr("Variant details", "素材变体说明")),
+            )
+            .on_hover_text(self.warnings.join("\n"));
         }
 
         let Some(clock) = self.clock else { return };
@@ -890,7 +898,11 @@ impl OriginalStagePreview {
         }
         ui.horizontal_wrapped(|ui| {
             let active = self.demo.phase.is_some();
-            let label = if active { "Stop demo" } else { "Play demo" };
+            let label = if active {
+                tr("Stop demo", "停止演示")
+            } else {
+                tr("Play demo", "打歌演示")
+            };
             if ui
                 .add_enabled(
                     duration.is_some() && self.error.is_none(),
@@ -906,7 +918,12 @@ impl OriginalStagePreview {
             }
             if duration.is_some() {
                 let before = *profile;
-                let names = ["Mixed", "Max combo", "Perfect", "Failure"];
+                let names = [
+                    tr("Mixed", "综合演示"),
+                    tr("Max combo", "全连"),
+                    tr("Perfect", "全准"),
+                    tr("Failure", "失败"),
+                ];
                 egui::ComboBox::from_id_salt("DJMAX demo scenario")
                     .selected_text(names[*profile as usize])
                     .show_ui(ui, |ui| {
@@ -938,9 +955,9 @@ impl OriginalStagePreview {
                 Some(Phase::LeadIn { .. }) => {}
                 Some(phase) => {
                     let label = match phase {
-                        Phase::Playing { .. } => "Pause",
-                        Phase::Paused { .. } => "Resume",
-                        Phase::Resuming { .. } => "Cancel resume",
+                        Phase::Playing { .. } => tr("Pause", "暂停"),
+                        Phase::Paused { .. } => tr("Resume", "继续"),
+                        Phase::Resuming { .. } => tr("Cancel resume", "取消继续"),
                         _ => unreachable!(),
                     };
                     let key = ui.is_enabled()
@@ -969,17 +986,20 @@ impl OriginalStagePreview {
             }
             ui.add_enabled(
                 self.demo.phase.is_none(),
-                egui::Checkbox::new(&mut options.show_key_guide, "Key guide"),
+                egui::Checkbox::new(&mut options.show_key_guide, tr("Key guide", "开场键位提示")),
             );
             if self.demo.phase.is_none() && self.has_fever {
                 let caption = match self.fever.level {
                     0 => "Fever".to_owned(),
-                    6 => "Fever ×5 flash".to_owned(),
+                    6 => tr("Fever ×5 flash", "Fever ×5 闪光").to_owned(),
                     level => format!("Fever ×{level}"),
                 };
                 if ui
                     .button(caption)
-                    .on_hover_text("Click to cycle the preview multiplier")
+                    .on_hover_text(tr(
+                        "Click to cycle the preview multiplier",
+                        "点击切换 Fever 倍率",
+                    ))
                     .clicked()
                 {
                     if let Some(clock) = self.clock {
@@ -998,12 +1018,16 @@ impl OriginalStagePreview {
             if let Some(note) = &self.request.note {
                 ui.small(respect2mania::layout::component_name("note", note));
             }
-            ui.label("Side notes");
+            ui.label(tr("Side notes", "侧轨颜色"));
             ui.color_edit_button_srgb(&mut colours.side);
             if self.request.gear.is_some() {
                 key_light_controls(ui, key_light);
             }
-            if self.has_fog && ui.checkbox(&mut options.show_fog, "FOG").changed() {
+            if self.has_fog
+                && ui
+                    .checkbox(&mut options.show_fog, tr("FOG", "雾效"))
+                    .changed()
+            {
                 self.fog_start = self.demo.position(now).unwrap_or_else(|| {
                     if self.demo.phase.is_some() {
                         0.0
@@ -1018,25 +1042,28 @@ impl OriginalStagePreview {
             if self.request.mode == 8 {
                 use TriggerColour::*;
                 let label = match colours.trigger {
-                    Red => "Red",
-                    Green => "Green",
-                    Blue => "Blue",
-                    Yellow => "Yellow",
-                    Custom(_) => "Custom",
+                    Red => tr("Red", "红色"),
+                    Green => tr("Green", "绿色"),
+                    Blue => tr("Blue", "蓝色"),
+                    Yellow => tr("Yellow", "黄色"),
+                    Custom(_) => tr("Custom", "自定义"),
                 };
-                egui::ComboBox::from_label("L/R colour")
+                egui::ComboBox::from_label(tr("L/R colour", "L／R 颜色"))
                     .selected_text(label)
                     .show_ui(ui, |ui| {
                         for (value, label) in [
-                            (Red, "Red"),
-                            (Green, "Green"),
-                            (Blue, "Blue"),
-                            (Yellow, "Yellow"),
+                            (Red, tr("Red", "红色")),
+                            (Green, tr("Green", "绿色")),
+                            (Blue, tr("Blue", "蓝色")),
+                            (Yellow, tr("Yellow", "黄色")),
                         ] {
                             ui.selectable_value(&mut colours.trigger, value, label);
                         }
                         if ui
-                            .selectable_label(matches!(colours.trigger, Custom(_)), "Custom")
+                            .selectable_label(
+                                matches!(colours.trigger, Custom(_)),
+                                tr("Custom", "自定义"),
+                            )
                             .clicked()
                             && !matches!(colours.trigger, Custom(_))
                         {
@@ -1061,7 +1088,10 @@ impl OriginalStagePreview {
             ui.ctx().request_repaint_after(remaining);
         }
         if ui
-            .add_enabled(remaining.is_zero(), egui::Button::new("Replay demo"))
+            .add_enabled(
+                remaining.is_zero(),
+                egui::Button::new(tr("Replay demo", "重播")),
+            )
             .clicked()
         {
             self.start_demo();
@@ -1216,9 +1246,9 @@ impl OriginalStagePreview {
                         paint(texture, Color32::WHITE);
                     } else {
                         let label = if failure.error().is_some() {
-                            "Failure video unavailable"
+                            tr("Failure video unavailable", "失败动画无法播放")
                         } else {
-                            "Loading failure video…"
+                            tr("Loading failure video…", "正在加载失败动画…")
                         };
                         painter.text(
                             field.center(),
@@ -1285,8 +1315,8 @@ impl OriginalStagePreview {
             }
         }
         let message = match self.demo.phase {
-            Some(Phase::Paused { .. } | Phase::Resuming { .. }) => Some("Paused"),
-            Some(Phase::Failed { .. }) => Some("Stage failed"),
+            Some(Phase::Paused { .. } | Phase::Resuming { .. }) => Some(tr("Paused", "已暂停")),
+            Some(Phase::Failed { .. }) => Some(tr("Stage failed", "演示失败")),
             _ => None,
         };
         if let Some(message) = message {
@@ -1310,7 +1340,7 @@ impl OriginalStagePreview {
         now: Instant,
     ) {
         ui.horizontal_wrapped(|ui| {
-            let labels = ["Off", "1/4", "2/4", "3/4", "4/4"];
+            let labels = [tr("Off", "关闭"), "1/4", "2/4", "3/4", "4/4"];
             egui::ComboBox::from_label("BGA")
                 .selected_text(labels[usize::from(options.background_level)])
                 .show_ui(ui, |ui| {
@@ -1321,7 +1351,7 @@ impl OriginalStagePreview {
             ui.add(
                 egui::DragValue::new(&mut effects.gear_transparency)
                     .range(0..=100)
-                    .suffix("% Gear transparency"),
+                    .suffix(tr("% Gear transparency", "% Gear 透过率")),
             );
             let media_error = self
                 .background
@@ -1329,7 +1359,8 @@ impl OriginalStagePreview {
                 .and_then(MediaPreview::error)
                 .or_else(|| self.failure.as_ref().and_then(MediaPreview::error));
             if let Some(error) = media_error {
-                ui.label("Video unavailable").on_hover_text(error);
+                ui.label(tr("Video unavailable", "视频无法播放"))
+                    .on_hover_text(error);
             }
         });
 
@@ -1414,16 +1445,16 @@ fn stage_field(rect: Rect) -> Rect {
 fn key_light_controls(ui: &mut egui::Ui, value: &mut KeyLight) {
     use KeyLight::{Full, Half, Off, Quarter};
     let labels = [
-        (Full, "Full"),
-        (Half, "Half"),
-        (Quarter, "Quarter"),
-        (Off, "Off"),
+        (Full, tr("Full", "全高")),
+        (Half, tr("Half", "半高")),
+        (Quarter, tr("Quarter", "四分之一")),
+        (Off, tr("Off", "关闭")),
     ];
     let label = labels
         .iter()
         .find(|(choice, _)| choice == value)
-        .map_or("Full", |(_, label)| label);
-    egui::ComboBox::from_label("Key light")
+        .map_or(tr("Full", "全高"), |(_, label)| label);
+    egui::ComboBox::from_label(tr("Key light", "键光"))
         .selected_text(label)
         .show_ui(ui, |ui| {
             for (choice, label) in labels {
@@ -1434,18 +1465,18 @@ fn key_light_controls(ui: &mut egui::Ui, value: &mut KeyLight) {
 
 fn side_warning_controls(ui: &mut egui::Ui, settings: &mut SideSettings) {
     let choices = [
-        (SideAlarm::Full, "Panel and light"),
-        (SideAlarm::Panel, "Panel only"),
-        (SideAlarm::Light, "Light only"),
-        (SideAlarm::Off, "Off"),
+        (SideAlarm::Full, tr("Panel and light", "面板和灯光")),
+        (SideAlarm::Panel, tr("Panel only", "仅面板")),
+        (SideAlarm::Light, tr("Light only", "仅灯光")),
+        (SideAlarm::Off, tr("Off", "关闭")),
     ];
     ui.horizontal(|ui| {
         let caption = choices
             .iter()
             .find(|(alarm, _)| *alarm == settings.alarm)
             .map(|(_, caption)| *caption)
-            .unwrap_or("Off");
-        egui::ComboBox::from_label("Side warnings")
+            .unwrap_or(tr("Off", "关闭"));
+        egui::ComboBox::from_label(tr("Side warnings", "侧轨警示"))
             .selected_text(caption)
             .show_ui(ui, |ui| {
                 for (alarm, label) in choices {
@@ -1456,31 +1487,37 @@ fn side_warning_controls(ui: &mut egui::Ui, settings: &mut SideSettings) {
             matches!(settings.alarm, SideAlarm::Full | SideAlarm::Panel),
             egui::DragValue::new(&mut settings.panel_position)
                 .range(-4..=6)
-                .prefix("Position "),
+                .prefix(tr("Position ", "位置 ")),
         );
     });
 }
 
 fn timing_controls(ui: &mut egui::Ui, settings: &mut TimingSettings) {
-    const STYLES: [(TimingStyle, &str); 7] = [
-        (TimingStyle::Both, "Indicator and text"),
-        (TimingStyle::Indicator, "Indicator"),
-        (TimingStyle::Text, "Text"),
-        (TimingStyle::Off, "Off"),
-        (TimingStyle::BothBack, "Indicator and text behind notes"),
-        (TimingStyle::IndicatorBack, "Indicator behind notes"),
-        (TimingStyle::TextBack, "Text behind notes"),
+    let styles = [
+        (TimingStyle::Both, tr("Indicator and text", "判定条和文字")),
+        (TimingStyle::Indicator, tr("Indicator", "判定条")),
+        (TimingStyle::Text, tr("Text", "文字")),
+        (TimingStyle::Off, tr("Off", "关闭")),
+        (
+            TimingStyle::BothBack,
+            tr("Indicator and text behind notes", "判定条和文字后置"),
+        ),
+        (
+            TimingStyle::IndicatorBack,
+            tr("Indicator behind notes", "判定条后置"),
+        ),
+        (TimingStyle::TextBack, tr("Text behind notes", "文字后置")),
     ];
     ui.horizontal_wrapped(|ui| {
-        let caption = STYLES
+        let caption = styles
             .iter()
             .find(|(style, _)| *style == settings.style)
             .map(|(_, caption)| *caption)
-            .unwrap_or("Off");
-        egui::ComboBox::from_label("Timing")
+            .unwrap_or(tr("Off", "关闭"));
+        egui::ComboBox::from_label(tr("Timing", "判定时机"))
             .selected_text(caption)
             .show_ui(ui, |ui| {
-                for (style, caption) in STYLES {
+                for (style, caption) in styles {
                     ui.selectable_value(&mut settings.style, style, caption);
                 }
             });
@@ -1500,7 +1537,7 @@ fn timing_controls(ui: &mut egui::Ui, settings: &mut TimingSettings) {
             ui.add(
                 egui::DragValue::new(&mut settings.position)
                     .range(-6..=8)
-                    .prefix("Position "),
+                    .prefix(tr("Position ", "位置 ")),
             );
         });
     });
@@ -1515,21 +1552,21 @@ fn hud_controls(
 ) {
     ui.horizontal(|ui| {
         let label = match display {
-            HudDisplay::Front => "Front",
-            HudDisplay::Back => "Behind notes",
-            HudDisplay::Off => "Off",
+            HudDisplay::Front => tr("Front", "前置"),
+            HudDisplay::Back => tr("Behind notes", "后置"),
+            HudDisplay::Off => tr("Off", "关闭"),
         };
         egui::ComboBox::from_label(name)
             .selected_text(label)
             .show_ui(ui, |ui| {
-                ui.selectable_value(display, HudDisplay::Front, "Front");
-                ui.selectable_value(display, HudDisplay::Back, "Behind notes");
-                ui.selectable_value(display, HudDisplay::Off, "Off");
+                ui.selectable_value(display, HudDisplay::Front, tr("Front", "前置"));
+                ui.selectable_value(display, HudDisplay::Back, tr("Behind notes", "后置"));
+                ui.selectable_value(display, HudDisplay::Off, tr("Off", "关闭"));
             });
         ui.add(
             egui::DragValue::new(position)
                 .range(range)
-                .prefix("Position "),
+                .prefix(tr("Position ", "位置 ")),
         );
     });
 }

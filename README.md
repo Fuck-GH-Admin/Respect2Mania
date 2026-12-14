@@ -13,25 +13,25 @@
 
 程序通过 Steam 的 libraryfolders.vdf 与 appmanifest_960170.acf 定位游戏。Windows 从 Steam 注册表项找客户端，Linux 检查常见原生、Flatpak 和 Snap 位置，也支持额外磁盘上的 Steam 库。可直接选择游戏目录、aa 目录或 Steam 安装目录。
 
-窗口右下角可查看和复制版本号，也可打开仓库或反馈问题。提交问题时可附上版本号、操作系统和复现步骤。 [GitHub Issues](https://github.com/Fuck-GH-Admin/Respect2Mania/issues)
+窗口顶部可查看版本号、打开仓库或反馈问题。提交问题时可附上版本号、操作系统和复现步骤。 [GitHub Issues](https://github.com/Fuck-GH-Admin/Respect2Mania/issues)
 
 ## 快速上手
 
 Rust 工作台的操作、命令行示例和配图见[使用手册](docs/rust-user-guide.md)。Linux 与 Windows 的构建和依赖审计见 [Rust 发行构建](docs/rust-distribution.md)。
 
-首次打开会出现使用引导。高亮框指向当前步骤用到的控件，可以直接操作。用 `Back` 和 `Next` 浏览，点 `Skip` 跳过。点顶部的 `Getting started` 可以重新查看。
+首次打开会出现使用引导。高亮框指向当前步骤用到的控件，可以直接操作。用「上一步」和「下一步」浏览，点「跳过」跳过。点顶部的「使用引导」可以重新查看。
 
 ![首次启动引导高亮游戏定位控件](docs/images/rust-quickstart-guide.webp)
 
-1. 等 Steam 自动定位，或点 `Choose folder…` 指定 DJMAX 的安装位置。
-2. 在左侧单击音符、Gear 等组件的缩略图。点 `OSK preview` 检查 osu!mania 布局。
-3. 勾选键数并点 `Export skin .osk…`。保存后，用 osu! 打开 `.osk` 文件。
+1. 等 Steam 自动定位，或点「选择目录…」指定 DJMAX 的安装位置。
+2. 在左侧单击音符、Gear 等组件的缩略图。点「OSK 预览」检查 osu!mania 布局。
+3. 勾选键数并点「导出皮肤 .osk…」。保存后，用 osu! 打开 `.osk` 文件。
 
 ![OSK 保存窗口显示导出名称与目录](docs/images/rust-quickstart-export.webp)
 
 ## 选择和导出
 
-1. 左侧的 `Notes`、`Gear`、`Judgement` 和 `Combo` 可切换素材分类。点击缩略图选中款式，也可用 `‹` 和 `›` 翻选。Coolbomb 默认跟随音符，开启 `Choose Coolbomb separately` 可单选。右侧可选择 Fever、Clear 音效并按事件试听。
+1. 左侧的「音符」、「Gear」、「判定」和「连击」可切换素材分类。点击缩略图选中款式，也可用 `‹` 和 `›` 翻选。Coolbomb 默认跟随音符，开启「单独选择打击爆光」可单选。右侧可选择 Fever、Clear 音效并按事件试听。
 2. 左侧、右侧和底部饰件默认跟随 Gear 一起切换。在右侧开启「取消绑定饰件」，可以留在 DJMAX 预览里分别替换三处饰件。混搭沿用各饰件在原预制体里的尺寸和位置，分数、键光与 SIDE TRACK 继续来自所选 Gear。
 3. 勾选要导出的键数并导出 OSK。皮肤和文件默认按「Gear + 音符 + 判定 + 连击」命名，名称栏和保存对话框都可以修改。osu! 会按目标客户端的判定规则游玩。
 
@@ -41,7 +41,7 @@ Rust 工作台的操作、命令行示例和配图见[使用手册](docs/rust-us
 
 音符、Gear、判定和连击的列表会逐步显示原素材缩略图。音符名称旁的「球」「砖」按普通轨道短键的可见轮廓区分。「球」也包含星形、猫脸等紧凑图案，「砖」包含横向造型。搜索可以输入「球」「砖」，也可以组合名称，例如 `TAPSONIC 球`。
 
-右侧「音符尺寸」可从 50% 调到 100%，同时调整短键和长键。100% 使用原始大小。轨道宽度和判定线位置由现有布局决定。「配色…」可按键数分别调整每列的轨道底色和音符色。
+右侧「音符大小」可从 50% 调到 100%，同时调整短键和长键。100% 使用原始大小。轨道宽度和判定线位置由现有布局决定。「逐轨配色」可按键数分别调整每列的轨道底色和音符色。
 
 音符库内置「自定义音符」。可分别设置球和砖的默认颜色，每列也能单独选择球或砖并覆盖颜色。套用后可在 OSK 预览里试玩。编辑逐列颜色时，在色块上点右键可恢复默认。
 

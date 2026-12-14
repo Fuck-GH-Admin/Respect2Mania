@@ -2,6 +2,7 @@
 mod export_preview;
 mod demo_playback;
 mod interlude_preview;
+mod locale;
 mod opening_preview;
 mod original_stage;
 mod skin_library;
@@ -13,6 +14,7 @@ mod media_preview;
 use eframe::egui::{self, Color32, ColorImage, FontId, Key, Rect, TextureHandle, Vec2, pos2, vec2};
 use egui_file_dialog::{DialogState, FileDialog};
 use export_preview::{ExportPreview, PreviewRequest, StagePreview, TrialHit};
+use locale::{tr, tr_format};
 use onboarding::{Anchors, Guide, Step};
 #[cfg(feature = "video")]
 use respect2mania_unity_probe::stage_video::StageVideo;
@@ -145,11 +147,25 @@ enum FileAction {
     Export(ExportKind),
 }
 
+fn sound_preset_name(name: &str) -> &str {
+    if name == "default" { tr("default", "默认") } else { name }
+}
+
+fn sound_event_label(event: &str) -> &str {
+    match event {
+        "fever_start" => tr("fever_start", "Fever 启动"),
+        "maxcombo" => tr("maxcombo", "全连"),
+        "perfect" => tr("perfect", "全准"),
+        _ => event,
+    }
+}
+
 fn file_picker(title: &str, directory: PathBuf) -> FileDialog {
     FileDialog::new()
         .as_modal(true)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .title(title)
+        .labels(locale::file_dialog_labels())
         .initial_directory(directory)
 }
 
@@ -218,24 +234,10 @@ struct Workbench {
 impl Workbench {
     fn new(cc: &eframe::CreationContext<'_>, smoke: Option<PathBuf>, fixture: Option<PathBuf>) -> Self {
         theme::apply(&cc.egui_ctx);
-        // Use installed system fonts as fallbacks; never distribute a full CJK font.
-        let candidates = [
-            r"C:\Windows\Fonts\msyh.ttc",
-            r"C:\Windows\Fonts\simsun.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        ];
-        for path in candidates {
-            if let Ok(bytes) = std::fs::read(path) {
-                let mut fonts = egui::FontDefinitions::default();
-                fonts.font_data.insert("system-cjk".into(), egui::FontData::from_owned(bytes).into());
-                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                    fonts.families.entry(family).or_default().push("system-cjk".into());
-                }
-                cc.egui_ctx.set_fonts(fonts);
-                break;
-            }
-        }
+        locale::initialize(&cc.egui_ctx);
+        cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+            tr("Respect2Mania Rust dev", "Respect2Mania 皮肤工作台").into(),
+        ));
         let smoke_original=fixture.is_some();
         let notes = fixture.map_or(NoteArtwork::Custom, |path| {
             NoteArtwork::Original(original_from_fixture(&path).unwrap_or_else(|error| {
@@ -252,7 +254,7 @@ impl Workbench {
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
             name: "Respect2Mania Custom".into(), last_save_directory: None, file_dialog: None,
             custom_name: false,
-            status: "Load your local DJMAX installation to browse original skins.".into(),
+            status: tr("Load your local DJMAX installation to browse original skins.", "请定位本机的 DJMAX 安装目录以浏览原版皮肤。").into(),
             preview_key: None, textures: Vec::new(),
             shown_layout: PreviewLayout::new(4, false, false, &NoteDesign::default()),
             note_clock: Instant::now(), speed: practice::DEFAULT_SPEED,
@@ -271,15 +273,15 @@ impl Workbench {
         if self.loading.is_some() || self.original_loading.is_some() { return; }
         let (send, recv) = mpsc::channel();
         self.loading = Some(recv);
-        self.status = "Reading local catalog…".into();
+        self.status = tr("Reading local catalog…", "正在读取本机皮肤库…").into();
         std::thread::spawn(move || {
             let result = (|| {
                 let install = match path {
                     Some(path) if path.as_os_str().is_empty() => {
-                        return Err("Enter a game or Steam directory.".into());
+                        return Err(tr("Enter a game or Steam directory.", "请输入游戏或 Steam 目录。").into());
                     }
                     Some(path) => steam::manual_installation(&path).map_err(|e| e.to_string())?,
-                    None => steam::find_installation().ok_or("Steam installation not found")?,
+                    None => steam::find_installation().ok_or(tr("Steam installation not found", "未找到 Steam 中的 DJMAX 安装"))?,
                 };
                 let catalog = catalog::load_catalog(&install.aa).map_err(|e|e.to_string())?;
                 Ok((install.game_directory().to_owned(), install.aa.clone(), catalog))
@@ -330,18 +332,21 @@ impl Workbench {
                 if let Some(note) = note {
                     self.select_note(note);
                 } else {
-                    self.status = "DJMAX skin library loaded.".into();
+                    self.status = tr("DJMAX skin library loaded.", "DJMAX 皮肤库已加载。").into();
                 }
             }
-            Ok(Err(error)) => { self.status = error; self.loading = None; }
-            Err(mpsc::TryRecvError::Disconnected) => { self.status = "Catalog worker stopped.".into(); self.loading = None; }
+            Ok(Err(error)) => {
+                self.status = tr_format!("Could not load the game ({error})", "无法加载游戏目录（{error}）");
+                self.loading = None;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => { self.status = tr("Catalog worker stopped.", "皮肤库读取中断。").into(); self.loading = None; }
             Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
         }
     }
     fn start_sound_scan(&mut self){
         if self.sound_loading.is_some()||self.loading.is_some(){return;}
         self.stop_audition();
-        let Some(aa)=self.aa.clone()else{self.status="Load the local game catalog first.".into();return;};
+        let Some(aa)=self.aa.clone()else{self.status=tr("Load the local game catalog first.", "请先加载本机游戏目录。").into();return;};
         let tpk=self.tpk.trim().to_owned();
         let (send,recv)=mpsc::channel();self.sound_loading=Some(recv);
         std::thread::spawn(move||{
@@ -368,8 +373,8 @@ impl Workbench {
                 self.sound_index = Some(Arc::new(index));
                 self.sound_loading = None;
             }
-            Ok(Err(error))=>{self.status=format!("Sound scan failed: {error}");self.sound_loading=None;}
-            Err(mpsc::TryRecvError::Disconnected)=>{self.status="Sound scan stopped".into();self.sound_loading=None;}
+            Ok(Err(error))=>{self.status=tr_format!("Sound scan failed ({error})", "扫描音效失败（{error}）");self.sound_loading=None;}
+            Err(mpsc::TryRecvError::Disconnected)=>{self.status=tr("Sound scan stopped", "音效目录扫描中断").into();self.sound_loading=None;}
             Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(100)),
         }
     }
@@ -385,14 +390,14 @@ impl Workbench {
             #[cfg(feature = "video")]
             if let Some(media) = &mut self.media { media.pause(); }
             let(send,recv)=mpsc::channel();self.audition_loading=Some(recv);
-            self.status=format!("Decoding {name}: {event}…");
+            self.status=tr_format!("Decoding {name} · {event}…", "正在解码 {name} · {event}…");
             std::thread::spawn(move||{
                 let result=index.read(category,&name,&event).and_then(|ogg|respect2mania_audio::decode_vorbis(&ogg));
                 let _=send.send(result);
             });
         }
         #[cfg(not(feature="audio"))]
-        {let _=(category,name,event);self.status="This build has no audio backend.".into();}
+        {let _=(category,name,event);self.status=tr("This build has no audio backend.", "此构建不含音频功能。").into();}
     }
     fn poll_audition(&mut self,ctx:&egui::Context){
         #[cfg(feature="audio")]
@@ -403,12 +408,12 @@ impl Workbench {
                         self.audition_loading=None;
                         let info=format!("{} Hz, {} channel(s), {:.2}s",clip.sample_rate(),clip.channels(),clip.duration_ms()/1000.0);
                         match respect2mania_audio::Playback::clip(clip){
-                            Ok(playback)=>{self.audition=Some(playback);self.status=format!("Playing original sound | {info}");}
-                            Err(error)=>self.status=format!("Audio output failed: {error}"),
+                            Ok(playback)=>{self.audition=Some(playback);self.status=tr_format!("Playing original sound · {info}", "正在试听原音效 · {info}");}
+                            Err(error)=>self.status=tr_format!("Audio output failed ({error})", "播放音频失败（{error}）"),
                         }
                     }
-                    Ok(Err(error))=>{self.audition_loading=None;self.status=format!("Sound audition failed: {error}");}
-                    Err(mpsc::TryRecvError::Disconnected)=>{self.audition_loading=None;self.status="Sound decoder stopped".into();}
+                    Ok(Err(error))=>{self.audition_loading=None;self.status=tr_format!("Sound audition failed ({error})", "试听失败（{error}）");}
+                    Err(mpsc::TryRecvError::Disconnected)=>{self.audition_loading=None;self.status=tr("Sound decoder stopped", "音效解码中断").into();}
                     Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(40)),
                 }
             }
@@ -416,10 +421,10 @@ impl Workbench {
                 let result=playback.time_ms();
                 match result{
                     Ok(time) if playback.duration_ms().is_some_and(|end|time>=end)=>{
-                        self.audition=None;self.status="Sound preview finished.".into();
+                        self.audition=None;self.status=tr("Sound preview finished.", "音效试听结束。").into();
                     }
                     Ok(_)=>ctx.request_repaint_after(Duration::from_millis(40)),
-                    Err(error)=>{self.audition=None;self.status=format!("Audio output failed: {error}");}
+                    Err(error)=>{self.audition=None;self.status=tr_format!("Audio output failed ({error})", "播放音频失败（{error}）");}
                 }
             }
         }
@@ -439,10 +444,10 @@ impl Workbench {
             #[cfg(feature="audio")]
             match respect2mania_audio::Playback::practice(&chart){
                 Ok(audio)=>self.audio=Some(audio),
-                Err(error)=>{self.status=format!("Practice started in silence because audio could not start ({error}).");}
+                Err(error)=>{self.status=tr_format!("Practice started in silence because audio could not start ({error}).", "音频设备无法启动，已进入静音试玩（{error}）。");}
             }
             #[cfg(not(feature="audio"))]
-            {self.status="This build has no audio backend; use silent practice.".into();return;}
+            {self.status=tr("This build has no audio backend; use silent practice.", "此构建不含音频功能，可静音试玩。").into();return;}
         }
         self.practice=Some((Instant::now(),PracticeState::new(chart)));
     }
@@ -457,10 +462,10 @@ impl Workbench {
     fn select_note(&mut self, name: String) {
         if self.notes.name() == Some(&name) {
             self.requested_note = None;
-            self.status = format!("Active note: {name}");
+            self.status = tr_format!("Using {name} notes", "正在使用音符 {name}");
             return;
         }
-        self.status = format!("Loading original note {name}…");
+        self.status = tr_format!("Loading original note {name}…", "正在加载原版音符 {name}…");
         self.requested_note = Some(name);
         self.stop_practice();
         self.start_requested_note();
@@ -476,7 +481,7 @@ impl Workbench {
             Some((asset.clone(), aa.clone()))
         });
         let Some((asset, aa)) = asset else {
-            self.status = format!("Note {name} could not be found in the local library.");
+            self.status = tr_format!("Note {name} could not be found in the local library.", "在本机皮肤库中找不到音符 {name}。");
             self.requested_note = None;
             return;
         };
@@ -516,10 +521,10 @@ impl Workbench {
             self.requested_note = None;
             match result {
                 Ok(note) => {
-                    self.status = format!("Original note loaded: {}", note.name);
+                    self.status = tr_format!("Loaded original note {}", "已加载原版音符 {}", note.name);
                     self.set_notes(NoteArtwork::Original(note));
                 }
-                Err(error) => self.status = format!("Could not load {}: {error}", load.name),
+                Err(error) => self.status = tr_format!("Could not load {} ({error})", "无法加载 {}（{error}）", load.name),
             }
         }
         self.start_requested_note();
@@ -527,8 +532,17 @@ impl Workbench {
     fn poll_export(&mut self,ctx:&egui::Context){
         let Some(recv)=&self.export_loading else{return;};
         match recv.try_recv(){
-            Ok(result)=>{self.export_loading=None;self.status=match result{Ok((path,warnings))=>if warnings.is_empty(){format!("Saved {}",path.display())}else{format!("Saved {} | {}",path.display(),warnings.join("; "))},Err(error)=>format!("Export failed: {error}")};}
-            Err(mpsc::TryRecvError::Disconnected)=>{self.export_loading=None;self.status="Export worker stopped.".into();}
+            Ok(result) => {
+                self.export_loading = None;
+                self.status = match result {
+                    Ok((path, warnings)) => {
+                        let saved = tr_format!("Saved {}", "已保存 {}", path.display());
+                        if warnings.is_empty() { saved } else { format!("{saved} | {}", warnings.join("; ")) }
+                    }
+                    Err(error) => tr_format!("Export failed ({error})", "导出失败（{error}）"),
+                };
+            }
+            Err(mpsc::TryRecvError::Disconnected)=>{self.export_loading=None;self.status=tr("Export worker stopped.", "导出任务中断。").into();}
             Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(40)),
         }
     }
@@ -546,7 +560,7 @@ impl Workbench {
         let original_lanes=match &self.notes{
             NoteArtwork::Original(original)=>match prepare_original_notes(&original.source,&[self.keys],&self.design,lr){
                 Ok(mut lanes)=>lanes.remove(&self.keys),
-                Err(error)=>{self.status=format!("Preview failed: {error}");self.textures.clear();self.stop_practice();self.preview_key=Some((self.keys,self.design.clone(),lr));return;}
+                Err(error)=>{self.status=tr_format!("Preview failed ({error})", "预览失败（{error}）");self.textures.clear();self.stop_practice();self.preview_key=Some((self.keys,self.design.clone(),lr));return;}
             },
             _=>None,
         };
@@ -681,7 +695,7 @@ impl Workbench {
             let became_visible = match stage.update(ctx, time) {
                 Ok(()) => !had_scene,
                 Err(error) => {
-                    self.status = format!("Stage preview: {error}");
+                    self.status = format!("{} ({error})", tr("Stage preview failed", "舞台预览失败"));
                     false
                 }
             };
@@ -690,8 +704,8 @@ impl Workbench {
         } else {
             true
         };
-        if recovered && self.status.starts_with("Stage preview: ") {
-            self.status = "OSK preview ready.".into();
+        if recovered && self.status.starts_with(tr("Stage preview failed", "舞台预览失败")) {
+            self.status = tr("OSK preview ready.", "OSK 预览已就绪。").into();
         }
         let client_notes = matches!(self.notes, NoteArtwork::Client);
         if self.shown_layout.upscroll != self.upscroll
@@ -721,12 +735,12 @@ impl Workbench {
             "note" => match name {
                 None => {
                     self.set_notes(NoteArtwork::Client);
-                    self.status = "Using osu!mania's note artwork.".into();
+                    self.status = tr("Using osu!mania's note artwork.", "正在使用 osu!mania 默认音符。").into();
                 }
                 Some(name) if name == catalog::CUSTOM_NOTE => {
                     self.set_notes(NoteArtwork::Custom);
                     self.show_original_gear = false;
-                    self.status = "Using custom notes.".into();
+                    self.status = tr("Using custom notes.", "正在使用自定义音符。").into();
                 }
                 Some(name) => self.select_note(name),
             },
@@ -764,7 +778,7 @@ impl Workbench {
                 .map(|dirs| dirs.home_dir().to_path_buf())
                 .unwrap_or_else(|| PathBuf::from("."))
         };
-        let mut dialog = file_picker("Choose DJMAX, aa or Steam directory", directory);
+        let mut dialog = file_picker(tr("Choose DJMAX, aa or Steam directory", "选择 DJMAX、aa 或 Steam 目录"), directory);
         dialog.pick_directory();
         self.stop_practice();
         self.file_dialog = Some((FileAction::LoadGame, dialog));
@@ -773,14 +787,14 @@ impl Workbench {
     fn choose_export_file(&mut self, kind: ExportKind) {
         let (title, label, extension, filename) = match kind {
             ExportKind::Skin => (
-                "Export osu!mania skin",
-                "osu! skin",
+                tr("Export osu!mania skin", "导出 osu!mania 皮肤"),
+                tr("osu! skin", "osu! 皮肤"),
                 "osk",
                 respect2mania::layout::skin_filename(&self.name),
             ),
             ExportKind::Practice => (
-                "Save osu!mania comparison chart",
-                "osu! beatmap",
+                tr("Save osu!mania comparison chart", "保存 osu!mania 对照谱"),
+                tr("osu! beatmap", "osu! 谱面"),
                 "osz",
                 format!("{} [{}K].osz", practice::TITLE, self.keys),
             ),
@@ -834,7 +848,7 @@ impl Workbench {
         let catalog=self.catalog.clone();let tpk=self.tpk.trim().to_owned();
         let sound_index=self.sound_index.clone();let fever_sound=self.fever_sound.clone();let clear_sound=self.clear_sound.clone();
         let (keys,upscroll,name)=(self.keys,self.upscroll,self.name.clone());
-        let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status="Exporting…".into();
+        let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status=tr("Exporting…", "正在导出…").into();
         std::thread::spawn(move||{
             let result=(||->Result<(PathBuf,Vec<String>),String>{
                 if matches!(kind, ExportKind::Practice) {
@@ -867,19 +881,19 @@ impl Workbench {
         });
     }
     fn left(&mut self, ui: &mut egui::Ui, step: Option<Step>) -> (Rect, Rect) {
-        ui.heading("Local skin library");
+        ui.heading(tr("Local skin library", "本机皮肤库"));
         let locate = ui.add_enabled_ui(onboarding::allows(step, Step::Locate), |ui| {
-            ui.label("DJMAX / aa / Steam directory");
+            ui.label(tr("DJMAX / aa / Steam directory", "DJMAX、aa 或 Steam 目录"));
             ui.text_edit_singleline(&mut self.game);
             ui.horizontal_wrapped(|ui| {
                 let ready = self.loading.is_none() && self.original_loading.is_none();
-                if ui.add_enabled(ready, egui::Button::new("Auto detect")).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(tr("Auto detect", "自动定位"))).clicked() {
                     self.start_load(None);
                 }
-                if ui.add_enabled(ready, egui::Button::new("Choose folder…")).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(tr("Choose folder…", "选择目录…"))).clicked() {
                     self.choose_game_directory();
                 }
-                if ui.add_enabled(ready, egui::Button::new("Load path")).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(tr("Load path", "加载路径"))).clicked() {
                     self.start_load(Some(PathBuf::from(self.game.trim())));
                 }
             });
@@ -889,16 +903,16 @@ impl Workbench {
         }).response.rect;
         ui.separator();
         ui.add_enabled_ui(step.is_none(), |ui| {
-            egui::CollapsingHeader::new("Advanced library options").show(ui, |ui| {
-                ui.label("Optional local TPK path");
+            egui::CollapsingHeader::new(tr("Advanced library options", "高级资源选项")).show(ui, |ui| {
+                ui.label(tr("Optional local TPK path", "本机 TPK 路径（可选）"));
                 ui.text_edit_singleline(&mut self.tpk);
             });
         });
         let library = ui.add_enabled_ui(onboarding::allows(step, Step::Library), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (category, label) in [
-                    ("note", "Notes"), ("gear", "Gear"), ("judgement", "Judgement"),
-                    ("combo", "Combo"), ("coolbomb", "Coolbomb"),
+                    ("note", tr("Notes", "音符")), ("gear", "Gear"), ("judgement", tr("Judgement", "判定")),
+                    ("combo", tr("Combo", "连击")), ("coolbomb", "Coolbomb"),
                 ] {
                     if category == "coolbomb" && !self.independent_coolbomb { continue; }
                     if ui.selectable_label(self.category == category, label).clicked() && self.category != category {
@@ -907,33 +921,33 @@ impl Workbench {
                     }
                 }
             });
-            let search_hint = if self.category == "note" { "Search name, 球 or 砖" } else { "Search skins" };
+            let search_hint = if self.category == "note" { tr("Search name, 球 or 砖", "搜索名称、球或砖") } else { tr("Search skins", "搜索皮肤名称") };
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(search_hint));
             let ready = self.loading.is_none();
             ui.add_enabled_ui(ready, |ui| {
                 let picked = self.current_asset().map(str::to_owned);
-                let summary = picked.as_deref().map_or("osu! default", |name| {
-                    if name == catalog::CUSTOM_NOTE { "Custom notes" }
+                let summary = picked.as_deref().map_or(tr("osu! default", "osu! 默认"), |name| {
+                    if name == catalog::CUSTOM_NOTE { tr("Custom notes", "自定义音符") }
                     else { respect2mania::layout::component_name(self.category, name) }
                 });
                 if self.catalog.is_some() {
                     ui.horizontal(|ui| {
-                        let previous = ui.button("‹").on_hover_text("Previous component").clicked();
+                        let previous = ui.button("‹").on_hover_text(tr("Previous component", "上一款")).clicked();
                         let width = (ui.available_width() - 27.0).max(0.0);
                         let pending = self.category == "note" && self.requested_note.is_some();
-                        let title = if pending { format!("Loading {summary}…").into() } else { std::borrow::Cow::Borrowed(summary) };
+                        let title = if pending { tr_format!("Loading {summary}…", "正在加载 {summary}…").into() } else { std::borrow::Cow::Borrowed(summary) };
                         ui.add_sized(vec2(width, 18.0), egui::Label::new(title.as_ref()).truncate());
-                        let next = ui.button("›").on_hover_text("Next component").clicked();
+                        let next = ui.button("›").on_hover_text(tr("Next component", "下一款")).clicked();
                         if previous || next { self.cycle_component(next); }
                     });
                 }
                 if self.category == "note" && ui.selectable_label(
                     matches!(self.notes, NoteArtwork::Custom) && self.requested_note.is_none(),
-                    "Custom notes",
+                    tr("Custom notes", "自定义音符"),
                 ).clicked() {
                     self.select_component(Some(catalog::CUSTOM_NOTE.into()));
                 }
-                if self.catalog.is_some() && ui.selectable_label(self.current_asset().is_none(), "osu! default").clicked() {
+                if self.catalog.is_some() && ui.selectable_label(self.current_asset().is_none(), tr("osu! default", "osu! 默认")).clicked() {
                     self.select_component(None);
                 }
                 if let Some((catalog, aa)) = self.catalog.as_ref().zip(self.aa.as_deref()) {
@@ -944,88 +958,90 @@ impl Workbench {
                         self.select_component(Some(name));
                     }
                 } else {
-                    ui.small("Load your local game to browse its catalog.");
+                    ui.small(tr("Load your local game to browse its catalog.", "加载本机游戏后即可浏览皮肤。"));
                 }
             });
         }).response.rect.intersect(ui.clip_rect());
         (locate, library)
     }
     fn right(&mut self,ui:&mut egui::Ui) {
-        ui.heading("Note export");
+        ui.heading(tr("Note export", "音符设置"));
         ui.add_enabled_ui(matches!(self.notes, NoteArtwork::Custom),|ui|{
         ui.horizontal(|ui|{
-            ui.selectable_value(&mut self.design.shape,Shape::Ball,"Ball");
-            ui.selectable_value(&mut self.design.shape,Shape::Brick,"Brick");
+            ui.selectable_value(&mut self.design.shape,Shape::Ball,tr("Ball", "球"));
+            ui.selectable_value(&mut self.design.shape,Shape::Brick,tr("Brick", "砖"));
         });
-        ui.horizontal(|ui|{ui.label("Ball");ui.color_edit_button_srgb(&mut self.design.ball_colour);});
-        ui.horizontal(|ui|{ui.label("Brick");ui.color_edit_button_srgb(&mut self.design.brick_colour);});
+        ui.horizontal(|ui|{ui.label(tr("Ball", "球"));ui.color_edit_button_srgb(&mut self.design.ball_colour);});
+        ui.horizontal(|ui|{ui.label(tr("Brick", "砖"));ui.color_edit_button_srgb(&mut self.design.brick_colour);});
         });
-        ui.add(egui::Slider::new(&mut self.design.scale,50..=100).text("Size %"));
-        ui.checkbox(&mut self.upscroll,"Upscroll");
+        ui.add(egui::Slider::new(&mut self.design.scale,50..=100).text(tr("Size %", "音符大小 %")));
+        ui.checkbox(&mut self.upscroll,tr("Upscroll", "上滚"));
         ui.separator();
-        ui.label("Preview / practice keys");
+        ui.label(tr("Preview / practice keys", "预览／试玩键数"));
         let old=self.keys;
         ui.add(egui::Slider::new(&mut self.keys,1..=10));
         if old!=self.keys{self.stop_practice();}
         let supports_lr = self.supports_8k_lr();
         let mut lr = self.use_8k_lr();
-        if ui.add_enabled(supports_lr, egui::Checkbox::new(&mut lr, "Use DJMAX L/R artwork in 8K"))
-            .on_hover_text("Use L/R textures in the two outer lanes. All eight osu!mania lanes have equal widths.")
-            .on_disabled_hover_text("The selected note has no loadable 8B L/R artwork.").changed()
+        if ui.add_enabled(supports_lr, egui::Checkbox::new(&mut lr, tr("Use DJMAX L/R artwork in 8K", "8K 使用 DJMAX L／R 素材")))
+            .on_hover_text(tr("Use L/R textures in the two outer lanes. All eight osu!mania lanes have equal widths.", "最外侧两列使用 L／R 贴图，八条轨道保持等宽。"))
+            .on_disabled_hover_text(tr("The selected note has no loadable 8B L/R artwork.", "所选音符缺少可用的 8B L／R 素材。")).changed()
         {
             self.components.djmax_8k_lr = lr;
             if self.keys == 8 { self.stop_practice(); }
         }
         let mut tracks=self.design.for_mode(self.keys).expect("valid mode");
         let original=tracks.clone();
-        egui::CollapsingHeader::new("Per-lane palette").show(ui,|ui|{
+        egui::CollapsingHeader::new(tr("Per-lane palette", "逐轨配色")).show(ui,|ui|{
+            let reset_hint = tr("Right-click to restore the default colour", "右键恢复默认颜色");
             for (i,track) in tracks.iter_mut().enumerate(){
-                ui.label(format!("Lane {}",i+1));
+                ui.label(tr_format!("Lane {}", "轨道 {}", i + 1));
                 ui.add_enabled_ui(matches!(self.notes, NoteArtwork::Custom),|ui|ui.horizontal(|ui|{
-                    ui.selectable_value(&mut track.shape,None,"Default");
-                    ui.selectable_value(&mut track.shape,Some(Shape::Ball),"Ball");
-                    ui.selectable_value(&mut track.shape,Some(Shape::Brick),"Brick");
+                    ui.selectable_value(&mut track.shape,None,tr("Default", "默认"));
+                    ui.selectable_value(&mut track.shape,Some(Shape::Ball),tr("Ball", "球"));
+                    ui.selectable_value(&mut track.shape,Some(Shape::Brick),tr("Brick", "砖"));
                 }));
                 let shape=track.shape.unwrap_or(self.design.shape);
                 let mut override_note=track.note_colour.is_some();
                 ui.horizontal(|ui|{
-                    ui.checkbox(&mut override_note,"Note");
+                    ui.checkbox(&mut override_note,tr("Note", "音符"));
                     if override_note{
                         let mut value=track.note_colour.unwrap_or_else(||self.design.colour(shape));
-                        ui.color_edit_button_srgb(&mut value);
-                        track.note_colour=Some(value);
+                        let reset = ui.color_edit_button_srgb(&mut value).on_hover_text(reset_hint).secondary_clicked();
+                        track.note_colour = (!reset).then_some(value);
                     }else{track.note_colour=None;}
                 });
                 let mut override_track=track.track_colour.is_some();
                 ui.horizontal(|ui|{
-                    ui.checkbox(&mut override_track,"Track");
+                    ui.checkbox(&mut override_track,tr("Track", "轨道"));
                     if override_track{
                         let mut value=track.track_colour.unwrap_or([25,28,36]);
-                        ui.color_edit_button_srgb(&mut value);track.track_colour=Some(value);
+                        let reset = ui.color_edit_button_srgb(&mut value).on_hover_text(reset_hint).secondary_clicked();
+                        track.track_colour = (!reset).then_some(value);
                     }else{track.track_colour=None;}
                 });
             }
-            if ui.button("Reset lanes").clicked(){tracks.fill(TrackDesign::default());}
+            if ui.button(tr("Reset lanes", "重置各轨道")).clicked(){tracks.fill(TrackDesign::default());}
         });
         if tracks!=original {
             if tracks.iter().all(|track|*track==TrackDesign::default()){self.design.tracks.remove(&self.keys);}
             else{self.design.tracks.insert(self.keys,tracks);}
         }
         ui.separator();
-        ui.label("Additional export components");
+        ui.label(tr("Additional export components", "导出组件"));
         let mut cleared = false;
         for (label, selected) in [
             ("Gear", &mut self.components.gear),
-            ("Judgement", &mut self.components.judgement),
-            ("Combo", &mut self.components.combo),
+            (tr("Judgement", "判定"), &mut self.components.judgement),
+            (tr("Combo", "连击"), &mut self.components.combo),
         ] {
             ui.horizontal(|ui|{
-                ui.label(format!("{label}: {}",selected.as_deref().unwrap_or("Default")));
-                if ui.add_enabled(selected.is_some(),egui::Button::new("Clear")).clicked(){*selected=None;cleared=true;}
+                ui.label(format!("{label}: {}",selected.as_deref().unwrap_or(tr("Default", "默认"))));
+                if ui.add_enabled(selected.is_some(),egui::Button::new(tr("Clear", "清除"))).clicked(){*selected=None;cleared=true;}
             });
         }
         if cleared { self.update_default_name(); }
-        if ui.checkbox(&mut self.independent_coolbomb, "Choose Coolbomb separately").changed()
+        if ui.checkbox(&mut self.independent_coolbomb, tr("Choose Coolbomb separately", "单独选择打击爆光")).changed()
             && !self.independent_coolbomb && self.category == "coolbomb"
         {
             self.category = "note";
@@ -1034,29 +1050,30 @@ impl Workbench {
         let effect = self.selected_coolbomb(self.notes.name()).map(|name| respect2mania::layout::component_name("coolbomb", name));
         let mut clear_effect = false;
         ui.horizontal(|ui| {
-            ui.label(format!("Coolbomb: {}", effect.unwrap_or("osu! default")));
+            ui.label(tr_format!("Coolbomb: {}", "打击爆光 {}", effect.unwrap_or(tr("osu! default", "osu! 默认"))));
             if self.independent_coolbomb {
-                clear_effect = ui.add_enabled(effect.is_some(), egui::Button::new("Clear")).clicked();
+                clear_effect = ui.add_enabled(effect.is_some(), egui::Button::new(tr("Clear", "清除"))).clicked();
             }
         });
         if clear_effect { self.components.coolbomb = None; }
-        ui.checkbox(&mut self.components.hit_explosions,"Hit explosions");
-        ui.checkbox(&mut self.components.stage_lights,"Stage lights");
-        ui.checkbox(&mut self.components.decorations,"Include stage decorations");
+        ui.checkbox(&mut self.components.hit_explosions,tr("Hit explosions", "击中爆光"));
+        ui.checkbox(&mut self.components.stage_lights,tr("Stage lights", "轨道键光"));
+        ui.checkbox(&mut self.components.decorations,tr("Include stage decorations", "导出舞台饰件"));
         ui.add_enabled_ui(self.components.decorations,|ui|{
-            ui.checkbox(&mut self.unbind_decorations, "Unbind decorations");
+            ui.checkbox(&mut self.unbind_decorations, tr("Unbind decorations", "取消绑定饰件"));
             if self.unbind_decorations {
-                for (index, label) in ["Left", "Right", "Bottom"].into_iter().enumerate() {
+                for (index, label) in [tr("Left", "左侧"), tr("Right", "右侧"), tr("Bottom", "底部")].into_iter().enumerate() {
                     let choice = &mut self.components.decoration_choices[index];
                     let selection = match choice {
                         DecorationChoice::Gear(name) => respect2mania::layout::component_name("gear", name),
-                        _ => choice.label(),
+                        DecorationChoice::Follow => tr("Follow Gear", "跟随 Gear"),
+                        DecorationChoice::Off => tr("None", "无"),
                     };
                     egui::ComboBox::from_id_salt(("decoration", index))
                         .selected_text(format!("{label}: {selection}"))
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(choice, DecorationChoice::Follow, "Follow Gear");
-                            ui.selectable_value(choice, DecorationChoice::Off, "None");
+                            ui.selectable_value(choice, DecorationChoice::Follow, tr("Follow Gear", "跟随 Gear"));
+                            ui.selectable_value(choice, DecorationChoice::Off, tr("None", "无"));
                             if let Some(catalog) = &self.catalog {
                                 for asset in &catalog["gear"] {
                                     let name = respect2mania::layout::component_name("gear", &asset.name);
@@ -1066,29 +1083,33 @@ impl Workbench {
                         });
                 }
             }
-            ui.checkbox(&mut self.components.animate_sides,"Animate side decorations");
+            ui.checkbox(&mut self.components.animate_sides,tr("Animate side decorations", "侧饰动画"));
         });
-        ui.checkbox(&mut self.components.native_health,"Use Gear health slot (lazer)")
-            .on_hover_text("Clear for the osu!stable health bar beside the right decoration.");
+        ui.checkbox(&mut self.components.native_health,tr("Use Gear health slot (lazer)", "使用 Gear 原位血条（lazer）"))
+            .on_hover_text(tr("Clear for the osu!stable health bar beside the right decoration.", "取消勾选可导出 osu!stable 使用的右侧血条。"));
         ui.separator();
-        ui.label("Original Fever / Clear sound presets");
-        let scan_label = if self.sound_index.is_some() { "Rescan local sound packs" } else { "Scan local sound packs" };
+        ui.label(tr("Original Fever / Clear sound presets", "Fever 和通关原音效"));
+        let scan_label = if self.sound_index.is_some() {
+            tr("Rescan local sound packs", "重新扫描本机音效")
+        } else {
+            tr("Scan local sound packs", "扫描本机音效")
+        };
         if ui.add_enabled(self.aa.is_some()&&self.loading.is_none()&&self.sound_loading.is_none(),egui::Button::new(scan_label)).clicked(){
             self.start_sound_scan();
         }
         if self.sound_loading.is_some(){ui.spinner();}
         let mut preview_sound=None;
         if let Some(index)=&self.sound_index{
-            for (category,label,choice) in [(SoundCategory::Fever,"Fever",&mut self.fever_sound),(SoundCategory::Clear,"Clear",&mut self.clear_sound)]{
-                egui::ComboBox::from_id_salt(("sounds",label)).selected_text(format!("{label}: {}",choice.as_deref().unwrap_or("None"))).show_ui(ui,|ui|{
-                    ui.selectable_value(choice,None,"None");
-                    for name in index.names(category){ui.selectable_value(choice,Some(name.to_owned()),name);}
+            for (category,label,choice) in [(SoundCategory::Fever,"Fever",&mut self.fever_sound),(SoundCategory::Clear,tr("Clear", "通关"),&mut self.clear_sound)]{
+                egui::ComboBox::from_id_salt(("sounds",label)).selected_text(format!("{label} · {}",choice.as_deref().map(sound_preset_name).unwrap_or(tr("None", "无")))).show_ui(ui,|ui|{
+                    ui.selectable_value(choice,None,tr("None", "无"));
+                    for name in index.names(category){ui.selectable_value(choice,Some(name.to_owned()),sound_preset_name(name));}
                 });
                 if let Some(name)=choice.as_deref(){
                     if let Ok(events)=index.events(category,name){
                         ui.horizontal_wrapped(|ui|{
                             for event in events{
-                                if ui.add_enabled(cfg!(feature="audio"),egui::Button::new(format!("Play {event}"))).clicked(){
+                                if ui.add_enabled(cfg!(feature="audio"),egui::Button::new(tr_format!("Play {}", "试听 {}", sound_event_label(event)))).clicked(){
                                     preview_sound=Some((category,name.to_owned(),event.to_owned()));
                                 }
                             }
@@ -1100,16 +1121,15 @@ impl Workbench {
         if let Some((category,name,event))=preview_sound{self.start_audition(category,name,event);}
         #[cfg(feature="audio")]
         if self.audition.is_some()||self.audition_loading.is_some(){
-            if ui.button("Stop sound preview").clicked(){self.stop_audition();self.status="Sound preview stopped.".into();}
+            if ui.button(tr("Stop sound preview", "停止试听")).clicked(){self.stop_audition();self.status=tr("Sound preview stopped.", "已停止试听。").into();}
         }
-        ui.small("Export preserves Ogg bytes; audition decodes local Vorbis to native-rate mono/stereo PCM.");
     }
 
     fn export_controls(&mut self, ui: &mut egui::Ui, step: Option<Step>) -> (Rect, Rect) {
         let ready = self.export_loading.is_none() && self.loading.is_none();
         let skin_ready = ready && self.requested_note.is_none() && self.sound_loading.is_none();
         let modes = ui.add_enabled_ui(onboarding::allows(step, Step::Modes), |ui| {
-            ui.label("Export modes");
+            ui.label(tr("Export modes", "导出键数"));
             for group in 0..2 {
                 ui.horizontal(|ui| {
                     for i in group * 5..group * 5 + 5 {
@@ -1119,18 +1139,18 @@ impl Workbench {
             }
         }).response.rect;
         let export = ui.add_enabled_ui(onboarding::allows(step, Step::Export), |ui| {
-            ui.label("Skin name");
+            ui.label(tr("Skin name", "皮肤名称"));
             if ui.text_edit_singleline(&mut self.name).changed() {
                 self.custom_name = !self.name.trim().is_empty();
                 self.update_default_name();
             }
             let width = ui.available_width();
-            let export = theme::action("Export skin .osk…").min_size(vec2(width, 30.0));
+            let export = theme::action(tr("Export skin .osk…", "导出皮肤 .osk…")).min_size(vec2(width, 30.0));
             if ui.add_enabled(skin_ready, export).clicked() {
                 self.choose_export_file(ExportKind::Skin);
             }
         }).response.rect;
-        if ui.add_enabled(ready && step.is_none(), egui::Button::new("Save comparison chart .osz…")).clicked() {
+        if ui.add_enabled(ready && step.is_none(), egui::Button::new(tr("Save comparison chart .osz…", "保存对照谱 .osz…"))).clicked() {
             self.choose_export_file(ExportKind::Practice);
         }
         if self.export_loading.is_some() {
@@ -1179,11 +1199,11 @@ impl Workbench {
             let active = self.media.as_ref().map(media_preview::MediaPreview::kind);
             let mut requested = None;
             ui.horizontal_wrapped(|ui| {
-                for (kind, label) in [(StageVideo::Background, "DJMAX BGA"), (StageVideo::Failure, "DJMAX failure video")] {
+                for (kind, label) in [(StageVideo::Background, tr("DJMAX BGA", "DJMAX 背景动画")), (StageVideo::Failure, tr("DJMAX failure video", "DJMAX 失败动画"))] {
                     let button = egui::SelectableLabel::new(active == Some(kind), label);
                     if ui.add_enabled(enabled, button).clicked() && active != Some(kind) { requested = Some(kind); }
                 }
-                if active.is_some() && ui.button("Return to skin preview").clicked() { self.media = None; }
+                if active.is_some() && ui.button(tr("Return to skin preview", "返回皮肤预览")).clicked() { self.media = None; }
             });
             if let (Some(kind), Some(aa)) = (requested, self.aa.clone()) {
                 self.stop_practice();
@@ -1203,8 +1223,8 @@ impl Workbench {
         }
         let switcher = ui.add_enabled_ui(onboarding::allows(step, Step::Preview), |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.show_original_gear, false, "OSK preview");
-                ui.selectable_value(&mut self.show_original_gear, true, "DJMAX preview");
+                ui.selectable_value(&mut self.show_original_gear, false, tr("OSK preview", "OSK 预览"));
+                ui.selectable_value(&mut self.show_original_gear, true, tr("DJMAX preview", "DJMAX 原版预览"));
             });
         }).response.rect;
         ui.add_enabled_ui(step.is_none(), |ui| {
@@ -1227,7 +1247,7 @@ impl Workbench {
             }
             let keys = practice::key_labels(self.original_gear_mode).expect("supported Gear mode");
             ui.add(egui::DragValue::new(&mut self.original_gear_speed).range(1.0..=9.0)
-                .fixed_decimals(1).speed(0.1).prefix("DJMAX speed "));
+                .fixed_decimals(1).speed(0.1).prefix(tr("DJMAX speed ", "DJMAX 速度 ")));
             ui.small(keys.join("  "));
         });
         let speed = (self.original_gear_speed * 10.0).round() as u16;
@@ -1256,7 +1276,7 @@ impl Workbench {
             original.show(ui, speed, &mut self.original_note_colours, &mut self.original_preview_effects, &mut self.original_demo_options);
             (original.take_fever_trigger(), original.take_clear_trigger())
         } else {
-            ui.label(if self.requested_note.is_some() { "Loading note artwork…" } else { "Load the DJMAX skin library." });
+            ui.label(if self.requested_note.is_some() { tr("Loading note artwork…", "正在加载音符素材…") } else { tr("Load the DJMAX skin library.", "请加载 DJMAX 皮肤库。") });
             (false, None)
         };
         if let Some((event, name)) = clear_triggered.zip(self.clear_sound.clone()) {
@@ -1272,29 +1292,29 @@ impl Workbench {
         let waiting = self.loading.is_some() || self.requested_note.is_some() || self.pending_stage.is_some();
         let ready = !waiting && self.stage.as_ref().is_none_or(|stage| stage.scene().is_some());
         ui.horizontal(|ui| {
-            ui.heading("osu!mania export preview");
+            ui.heading(tr("osu!mania export preview", "osu!mania 导出预览"));
             if self.practice.is_some() {
-                if ui.button("Stop").clicked() { self.stop_practice(); }
+                if ui.button(tr("Stop", "停止")).clicked() { self.stop_practice(); }
             } else {
-                if ui.add_enabled(ready && self.textures.len() == self.keys, egui::Button::new("Practice")).clicked() {
+                if ui.add_enabled(ready && self.textures.len() == self.keys, egui::Button::new(tr("Practice", "试玩"))).clicked() {
                     self.start_practice();
                 }
-                if ui.add_enabled(ready, egui::Button::new("Test hit"))
-                    .on_hover_text("Click a lane to test a hit. Shift-click for a lower judgement. Right-click for a miss.")
+                if ui.add_enabled(ready, egui::Button::new(tr("Test hit", "试击")))
+                    .on_hover_text(tr("Click a lane to test a hit. Shift-click for a lower judgement. Right-click for a miss.", "点击轨道试击。按住 Shift 点击查看 200 判定，右键查看漏键。"))
                     .clicked()
                 {
                     self.preview_hit = Some(TrialHit::record(self.preview_hit, (self.keys - 1) / 2, 0));
                 }
             }
             if waiting || self.stage.as_ref().is_some_and(StagePreview::loading) {
-                ui.spinner().on_hover_text("Updating the OSK preview");
-            } else if !ready && ui.button("Retry preview").clicked() {
+                ui.spinner().on_hover_text(tr("Updating the OSK preview", "正在更新 OSK 预览"));
+            } else if !ready && ui.button(tr("Retry preview", "重试预览")).clicked() {
                 self.stage = None;
             }
         });
-        ui.add(egui::Slider::new(&mut self.speed, 1.0..=40.0).text("Scroll speed").step_by(0.1))
-            .on_hover_text("osu!lazer scroll speed for practice. Change the scroll speed in osu! after import.");
-        if ui.add_enabled(cfg!(feature="audio"), egui::Checkbox::new(&mut self.sound_enabled, "Practice audio")).changed() {
+        ui.add(egui::Slider::new(&mut self.speed, 1.0..=40.0).text(tr("Scroll speed", "osu! 流速")).step_by(0.1))
+            .on_hover_text(tr("osu!lazer scroll speed for practice. Change the scroll speed in osu! after import.", "使用 osu!lazer 的试玩流速刻度。导入后可在 osu! 中调整。"));
+        if ui.add_enabled(cfg!(feature="audio"), egui::Checkbox::new(&mut self.sound_enabled, tr("Practice audio", "试玩音频"))).changed() {
             self.stop_practice();
         }
 
@@ -1488,7 +1508,7 @@ impl Workbench {
             }
         }
         let mut caption = format!("{}K  ·  {}", layout.keys, labels.join("  "));
-        if layout.client_notes { caption.push_str("  ·  osu! default notes"); }
+        if layout.client_notes { caption.push_str(tr("  ·  osu! default notes", "  ·  osu! 默认音符")); }
         if let Some(state) = practice {
             caption.push_str(&format!("  ·  {}x  ·  HP {:.0}%", state.combo, state.health * 100.0));
             if let Some(offset) = state.last_hit.and_then(|hit| hit.offset) {
@@ -1545,15 +1565,15 @@ impl eframe::App for Workbench{
         self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);self.poll_sound_scan(ctx);self.poll_audition(ctx);
         if self.file_dialog.is_none() {
             if let Some(Err(error)) = self.guide.keyboard(ctx) {
-                self.status = format!("Could not save guide completion: {error}");
+                self.status = tr_format!("Could not save guide completion ({error})", "无法保存引导完成状态（{error}）");
             }
         }
         egui::TopBottomPanel::top("header").show(ctx,|ui|{
             ui.horizontal(|ui| {
                 ui.heading("Respect2Mania");
-                ui.label(concat!("v", env!("CARGO_PKG_VERSION"), " · Rust dev"));
+                ui.label(tr(concat!("v", env!("CARGO_PKG_VERSION"), " · Rust dev"), concat!("v", env!("CARGO_PKG_VERSION"), " · Rust 开发版")));
                 let available = self.guide.step().is_none();
-                let guide = ui.add_enabled(available, egui::Button::new("Getting started"));
+                let guide = ui.add_enabled(available, egui::Button::new(tr("Getting started", "使用引导")));
                 self.guide.restore_focus(&guide);
                 if guide.clicked() {
                     self.stop_practice();
@@ -1565,9 +1585,9 @@ impl eframe::App for Workbench{
                 }
                 let repo = respect2mania::layout::REPOSITORY_URL;
                 ui.add_enabled_ui(available, |ui| {
-                    ui.hyperlink_to("Manual", format!("{repo}/blob/dev/docs/rust-user-guide.md"));
+                    ui.hyperlink_to(tr("Manual", "说明书"), format!("{repo}/blob/dev/docs/rust-user-guide.md"));
                     ui.hyperlink_to("GitHub", repo);
-                    ui.hyperlink_to("Report an issue", format!("{repo}/issues"));
+                    ui.hyperlink_to(tr("Report an issue", "反馈问题"), format!("{repo}/issues"));
                 });
             });
         });
@@ -1600,7 +1620,7 @@ impl eframe::App for Workbench{
         if self.file_dialog.is_some() {
             self.poll_file_dialog(ctx);
         } else if let Some(Err(error)) = self.guide.show(ctx, Anchors { locate, library, preview, modes, export }) {
-            self.status = format!("Could not save guide completion: {error}");
+            self.status = tr_format!("Could not save guide completion ({error})", "无法保存引导完成状态（{error}）");
         }
         self.finish_smoke(ctx);
     }

@@ -549,7 +549,7 @@ pub fn paint_result(
     painter.text(
         pos2(field.center().x, top),
         egui::Align2::CENTER_TOP,
-        "Demo result",
+        crate::locale::tr("Demo result", "演示结算"),
         font.clone(),
         Color32::from_rgb(204, 184, 245),
     );
@@ -620,11 +620,12 @@ pub fn paint_result(
         );
         left = gauge.right() + 16.0 * scale;
     }
-    let mut rows = vec![("Score", format_points(score))];
+    use crate::locale::tr;
+    let mut rows = vec![(tr("Score", "分数"), format_points(score))];
     if clear.is_none() {
-        rows.push(("Rate", format!("{rate:.2}%")));
+        rows.push((tr("Rate", "准确率"), format!("{rate:.2}%")));
         rows.push((
-            "Grade",
+            tr("Grade", "评级"),
             if elapsed >= rank_start {
                 result.grade().into()
             } else {
@@ -633,11 +634,11 @@ pub fn paint_result(
         ));
     }
     rows.extend([
-        ("Best combo", result.best_combo.to_string()),
-        ("Breaks", result.breaks.to_string()),
+        (tr("Best combo", "最高连击"), result.best_combo.to_string()),
+        (tr("Breaks", "断连"), result.breaks.to_string()),
     ]);
     if result.continued {
-        rows.push(("Continue penalty", "−10,000".into()));
+        rows.push((tr("Continue penalty", "续玩扣分"), "−10,000".into()));
     }
     for (index, (label, value)) in rows.into_iter().enumerate() {
         let y = top + (36.0 + 25.0 * index as f32) * scale;

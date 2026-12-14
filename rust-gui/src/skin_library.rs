@@ -1,3 +1,4 @@
+use crate::locale::tr;
 use eframe::egui::{self, ColorImage, Context, TextureHandle};
 use respect2mania::catalog::{self, Asset};
 use respect2mania_unity_probe::{
@@ -224,7 +225,7 @@ impl SkinLibrary {
         if !awaiting_shapes.is_empty() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.small("Checking note shapes…");
+                ui.small(tr("Checking note shapes…", "正在识别音符形状…"));
             });
         }
         let row_height = if thumbnails {
@@ -244,12 +245,15 @@ impl SkinLibrary {
                     let preview = self.thumbnails.get(&asset.address).and_then(Option::as_ref);
                     let button = match preview {
                         Some(preview) => {
-                            let label = match preview.shape {
-                                Some(NoteShape::Ball) => format!("{text} · 球"),
-                                Some(NoteShape::Brick) => format!("{text} · 砖"),
-                                Some(NoteShape::Mixed) => format!("{text} · 球／砖"),
-                                None => text.to_owned(),
-                            };
+                            let shape = preview.shape.map(|shape| match shape {
+                                NoteShape::Ball => tr("Ball", "球"),
+                                NoteShape::Brick => tr("Brick", "砖"),
+                                NoteShape::Mixed => tr("Ball / Brick", "球／砖"),
+                            });
+                            let label = shape.map_or_else(
+                                || text.to_owned(),
+                                |shape| format!("{text} · {shape}"),
+                            );
                             let image = egui::Image::from_texture(&preview.texture)
                                 .fit_to_exact_size(egui::vec2(55.0, 45.0));
                             egui::Button::image_and_text(image, label)

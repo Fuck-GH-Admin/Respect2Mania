@@ -327,3 +327,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Windows 10 普通账号用 stable 自带的 32 位 OpenTK 做图形探测。系统 OpenGL 为 GDI Generic 1.1，应用本地 Mesa 的 llvmpipe／softpipe 分别创建了 OpenGL 4.6／3.3 上下文。Direct3D 11 的默认设备和 WARP 设备也能在独立探针中创建。探针日志位于 `test-results/rust-stable-wgl/methods.log`。 [Mesa LLVMpipe 的 Windows 构建说明](https://docs.mesa3d.org/drivers/llvmpipe.html)
 - 使用本地已核对哈希的原版 stable 可执行文件，在原测试目录分别试了应用本地 Mesa 和客户端兼容模式。两次均停在图形上下文错误，未触发皮肤导入。已还原测试目录的配置和虚拟机网络。客户端记录及截图位于 `test-results/rust-stable-wgl/`。
 - 新候选在 Windows 10 断网普通账号下通过原生窗口和原版皮肤导出自检，并用真实 Bus Gear 验证了右键漏键时左侧血条缩短。断网 Linux 的 Bus／Summer／PixelArt／RESPECT 4K 导出生成原位血条和传统血条两个样包，共 1127 项和 1126 项内容，均通过 CRC 检查且分别与修改前的同配置样包逐字节一致。60 项核心和 9 项 GUI 测试通过。AppImage 为 6,203,896 字节，EXE 为 5,446,656 字节。候选包、截图和记录位于 `test-results/rust-preview-health/`。
+
+## 简体中文工作台
+
+- Linux 在中文系统语言下显示简体界面，终端可指定中文或英文。中文版覆盖皮肤库、使用引导、预览和导出，包括保存窗口的按钮和文件名。AppImage 在断网环境分别以两种语言启动，通过 1K／4K／8K／10K 样包和清单对照，导出逐字节一致。真实 Summer 4K／8K 与上一候选的同配置包也逐字节一致。
+- 用本机 DJMAX 素材搜索 `TAPSONIC 球`，列表只显示 TAPSONIC TOP。Linux 通过 X11 的 Fcitx5 拼音输入皮肤名称 `皮肤`，导出的 `皮肤.osk` 有 2031 项，CRC 校验通过，`skin.ini` 记录同名。断网的中文 AppImage 也通过界面保存了内置音符样包 `我的练习皮肤.osk`，验证了逐轨配色右键复位。配图和记录见 `test-results/rust-zh-ui/`。
+- Windows 10 断网普通账号读取系统界面语言 0x0804，打开中文工作台，用本机素材从中文保存窗口导出，并在文件名和 `skin.ini` 中验证了同一中文皮肤名。两平台的 Summer 样包 SHA-256 相同。10 项 GUI 测试通过。AppImage 为 6,207,992 字节，Windows EXE 为 5,454,848 字节。 [Windows 用户界面语言 API](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getuserdefaultuilanguage)
