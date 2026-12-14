@@ -169,8 +169,50 @@ sprite_body=pack("<11f",0,0,2,2,0,0,0,0,0.5,0.5,100)+ptr("sprite","texture")+pac
 entries.append(obj("sprite",213,sprite_nodes,sprite_body))
 pixel_data=bytes([255,0,0,128,255,0,0,128,0,255,0,255,0,255,0,255])
 entries.append(obj("texture",28,texture_nodes,pack("<iiii",2,2,4,len(pixel_data))+pixel_data))
-(out / "note-prefab.bundle").write_bytes(unityfs(entries))
+note_bundle = unityfs(entries)
+(out / "note-prefab.bundle").write_bytes(note_bundle)
 print("Synthetic note prefab: 11 CABs, original note extraction fixture")
+
+
+def write_note_installation(game, bundle):
+    """Place the synthetic note behind the normal Addressables installation layout."""
+    aa = game / "DJMAX RESPECT V_Data" / "StreamingAssets" / "aa"
+    platform = aa / "StandaloneWindows64"
+    platform.mkdir(parents=True, exist_ok=True)
+    bundle_name = "note-prefab.bundle"
+    (platform / bundle_name).write_bytes(bundle)
+    data = bytearray(12)
+    null = 0xFFFFFFFF
+
+    def words(*values):
+        offset = len(data)
+        data.extend(pack(f"<{len(values)}I", *values))
+        return offset
+
+    def block(payload):
+        words(len(payload))
+        offset = len(data)
+        data.extend(payload)
+        return offset
+
+    def string(value):
+        return block(value.encode("ascii"))
+
+    primary = string("Skins/Notes/NoteFixture")
+    internal = string("Assets/Fixture/Note.prefab")
+    bundle_id = string(f"StandaloneWindows64/{bundle_name}")
+    bundle_location = words(null, bundle_id, 0, null, 0, 0, null)
+    dependencies = block(pack("<I", bundle_location))
+    class_name = string("UnityEngine.GameObject")
+    resource_type = words(null, class_name)
+    location = words(primary, internal, 0, dependencies, 0, 0, resource_type)
+    group = block(pack("<I", location))
+    keys = block(pack("<II", primary, group))
+    data[:12] = pack("<III", 0x0DE38942, 2, keys)
+    (aa / "catalog.bin").write_bytes(data)
+
+
+write_note_installation(out / "Fixture Game", note_bundle)
 
 
 # Judgment and normal Coolbomb SpriteAnimator graph. Reuse the known Sprite/Texture

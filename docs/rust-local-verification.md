@@ -300,3 +300,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Linux 首次启动自动找到 Steam 安装并选中 Tradition、Bus、PixelArt、RESPECT 及默认 Fever、Clear 音效。连续单击 Alice、Arcaea、BlueArchive 后，工作台采用 BlueArchive。再次切换音符并选 `Custom notes` 后，预览保持自定义音符。Gear 的前后切换在 Bus 和 Cat 之间生效。`osu! default` 也已验证可省略该组件，Gear-only 导出包含键帽素材和三段默认原版 Ogg，由客户端提供音符图。
 - Linux 桌面默认组合生成的 4K 包有 1134 个条目。和显式启用默认音效的同配置 CLI 样包相比，所有素材逐字节一致，`skin.ini` 的作者字段使用各入口已有的署名。更换游戏路径、引导的上一步和跳过、在无 Steam 的断网环境导出内置音符均已验证，使用手册的两张截图已更新。
 - Windows 10 普通测试账号在断网环境使用模拟 Steam 清单自动定位真实素材副本，工作台启动后显示默认组合，并成功导出 4K。Windows 和 Linux 的无额外音效默认样包均有 1131 个条目，1117 个逐字节一致。其余 14 张光效和底饰 PNG 的最大通道差值为 1。Ubuntu 24.04 AppImage 为 6,199,800 字节，Windows EXE 为 5,440,512 字节，Windows 清单为 `asInvoker`。60 项核心、7 项 GUI 与 4 项 Unity 适配器测试通过。候选包、截图、样包和测试记录位于 `test-results/rust-library-flow/`。
+
+## Rust 发行流程与原生 Windows 验收复查
+
+- 用成品 AppImage 和 EXE 复现了新增的跨平台命令行验收。两种候选均在断网环境读取合成 Addressables 目录并导出 1K、4K、8K 和 10K。Windows 使用独立普通账号。两份 `.osk` 的五个归档条目与 SHA-256 一致，全部 PNG 引用和 ZIP CRC 已检查。命令行报告见 `test-results/rust-distribution-ci/`。
+- Rust 发行工作流复用候选包构建，等待原生 Windows 命令行验收和 Linux 成品测试。用 `actionlint` 检查了两个工作流，并在本机演练了标签校验与 FFmpeg 对应源码的收集。GitHub runner 的完整工作流仍待执行。
+- 原生 Windows 10 的 osu!stable 在已完成安装的测试目录启动后显示 `osu! was unable to obtain a graphics context`，错误发生在导入皮肤和开始打歌之前。复制到新测试目录的客户端停在更新器。日志和截图位于 `test-results/rust-native-stable/`。原生 Windows osu!stable 打歌仍待验收。

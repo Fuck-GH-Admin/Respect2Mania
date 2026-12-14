@@ -17,21 +17,21 @@
 
 ## 快速上手
 
-Rust 开发版的界面和操作见[带截图的 Rust 工作台使用手册](docs/rust-user-guide.md)。Linux 与 Windows 候选包的构建和依赖审计见 [Rust 发行构建](docs/rust-distribution.md)。
+Rust 工作台的操作、命令行示例和配图见[使用手册](docs/rust-user-guide.md)。Linux 与 Windows 的构建和依赖审计见 [Rust 发行构建](docs/rust-distribution.md)。
 
-首次打开会出现使用引导。高亮框指向当前步骤用到的控件，可以点击里面的按钮。用「上一步」「下一步」浏览，也可以点「跳过」。以后点窗口右上角的「使用引导」可以从头查看，右下角的「说明书」回到本页。
+首次打开会出现使用引导。高亮框指向当前步骤用到的控件，可以直接操作。用 `Back` 和 `Next` 浏览，点 `Skip` 跳过。点顶部的 `Getting started` 可以重新查看。
 
-![使用引导高亮左侧皮肤库，弹出卡片显示进度、跳过、上一步和下一步](docs/images/quickstart-guide.webp)
+![首次启动引导高亮游戏定位控件](docs/images/rust-quickstart-guide.webp)
 
-1. 等 Steam 自动定位，或点「选择目录」指定 DJMAX 的安装位置。
-2. 从左侧选择音符、Gear 等组件。点「OSK 预览」检查它们在 osu!mania 里的布局。
-3. 勾选要用的键数，点「导出 .osk…」。保存后，用 osu! 打开 `.osk` 文件。
+1. 等 Steam 自动定位，或点 `Choose folder…` 指定 DJMAX 的安装位置。
+2. 在左侧单击音符、Gear 等组件的缩略图。点 `OSK preview` 检查 osu!mania 布局。
+3. 勾选键数并点 `Export skin .osk…`。保存后，用 osu! 打开 `.osk` 文件。
 
-![OSK 预览与右侧导出设置，包含光效、键数和导出按钮](docs/images/quickstart-export.webp)
+![OSK 保存窗口显示导出名称与目录](docs/images/rust-quickstart-export.webp)
 
 ## 选择和导出
 
-1. 左侧同一屏选择音符、Gear、判定、连击和两种音效。点击某一行会在下方显示该类素材。聚焦当前款式后，↑↓ 选择类别，←→ 切换选项。Coolbomb 默认跟随音符，开启「分开选择击键效果」可单选。音效行支持按钮或 Tab 试听，Clear 的两段可交替试听。
+1. 左侧的 `Notes`、`Gear`、`Judgement` 和 `Combo` 可切换素材分类。点击缩略图选中款式，也可用 `‹` 和 `›` 翻选。Coolbomb 默认跟随音符，开启 `Choose Coolbomb separately` 可单选。右侧可选择 Fever、Clear 音效并按事件试听。
 2. 左侧、右侧和底部饰件默认跟随 Gear 一起切换。在右侧开启「取消绑定饰件」，可以留在 DJMAX 预览里分别替换三处饰件。混搭沿用各饰件在原预制体里的尺寸和位置，分数、键光与 SIDE TRACK 继续来自所选 Gear。
 3. 勾选要导出的键数并导出 OSK。皮肤和文件默认按「Gear + 音符 + 判定 + 连击」命名，名称栏和保存对话框都可以修改。osu! 会按目标客户端的判定规则游玩。
 
@@ -116,7 +116,7 @@ OSK 预览的「下落」和「上滚」也决定导出的舞台布置。上滚�
 
 ### 导出与回归测试
 
-导出时会把所选的 Fever、MAX COMBO 和 PERFECT PLAY 原 Ogg 放在 `.osk` 的 `respect2mania/sounds/` 下，可以解包试听。在命令行中先用 `python app.py --list` 查看款式，再用 `--fever-sound`、`--clear-sound` 指定。osu!mania 的游玩和结算音效继续使用自身的声音触发规则。 [皮肤音效规格](https://osu.ppy.sh/wiki/en/Skinning/Sounds#game-screens)
+导出时会把所选的 Fever、MAX COMBO 和 PERFECT PLAY 原 Ogg 放在 `.osk` 的 `respect2mania/sounds/` 下，可以解包试听。在终端可给工作台传入 `--list` 查看款式，再用 `--fever-sound`、`--clear-sound` 指定。osu!mania 的游玩和结算音效继续使用自身的声音触发规则。 [皮肤音效规格](https://osu.ppy.sh/wiki/en/Skinning/Sounds#game-screens)
 
 ```bash
 python -m pip install -r requirements.txt
@@ -129,8 +129,8 @@ python -m scripts.verify_installed_skins --report test-results/installed-skins.j
 
 ## 构建
 
-[GitHub Actions 工作流](.github/workflows/release.yml) 在各自的平台上构建及验证单文件发行包。Windows 步骤会检查 PE 清单中的 asInvoker 和 uiAccess=false。v 开头的版本标签会在两个平台均通过后生成发布草稿。打标签前在 [发行说明](packaging/release-notes.md) 写明本次新增、改进和修复，安装与使用说明维护在本 README。用打包后的程序读过实际安装并核对下载文件后，再发布草稿。
+[GitHub Actions 工作流](.github/workflows/release.yml) 构建 Rust 单文件发行包，并在 Linux 和 Windows 上运行成品验收。Windows 步骤也检查 PE 清单中的 `asInvoker` 和 `uiAccess=false`。与工作台版本匹配的 `v` 标签通过两平台检查后会生成发布草稿，附带对应的 FFmpeg 源码与编译设置。打标签前更新 [发行说明](packaging/release-notes.md)，把安装与使用步骤维护在 README 和工作台手册。
 
-发版前用 `python -m scripts.capture_onboarding` 刷新快速上手配图，并核对本页中的按钮名称和步骤。Steam 无法自动定位时可加 `--game '/路径/DJMAX RESPECT V'`。两张图生成到 `docs/images/`，截图里会用通用路径替换本机安装位置。
+用成品核对真实安装和快速上手步骤。控件变化时，用 Rust 工作台更新 `docs/images/` 中的引导和保存窗口截图，截图里使用通用目录。Steam 无法自动定位时可用 `--game '/路径/DJMAX RESPECT V'` 指定位置。
 
-本地复现构建可安装 packaging/requirements.txt，然后运行工作流中的同平台命令。发行包内含 [第三方声明](packaging/THIRD_PARTY.md) 和依赖提供的许可证。
+本地复现步骤见 [Rust 发行构建](docs/rust-distribution.md)。发行包内含工作台和依赖的许可证。

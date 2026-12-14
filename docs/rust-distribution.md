@@ -1,6 +1,8 @@
 # Rust 发行构建
 
-开发分支的 [Rust distribution candidates](../.github/workflows/rust-distribution-dev.yml) 生成 Linux 与 Windows 的 x86_64 候选包。CI 检查两种完整文件的大小，在 Linux 启动打包后的工作台，并验证 Windows EXE 的普通权限清单。构建使用 Rust 1.99.0、仓库固定版本的 miniaudio 和裁剪后的 FFmpeg 8.1.4。
+开发分支的 [Rust distribution candidates](../.github/workflows/rust-distribution-dev.yml) 生成 Linux 与 Windows 的 x86_64 候选包。CI 检查完整文件大小和 Windows 的普通权限清单，在 Linux 启动打包后的工作台。两平台还会用成品运行命令行验收，读取合成 Addressables 目录并导出混合键数的 `.osk`。Windows 环节在原生 Windows runner 下载并执行交叉编译产物。构建使用 Rust 1.99.0、仓库固定版本的 miniaudio 和裁剪后的 FFmpeg 8.1.4。
+
+[Rust 发行工作流](../.github/workflows/release.yml) 复用同一构建及验证任务。版本标签必须匹配工作台的 Cargo 版本。通过验证后会创建发布草稿，附带 AppImage、EXE 以及两种构建对应的 FFmpeg 源码和编译设置。草稿的安装与使用说明由 README 提供。
 
 AppImage 包含工作台、四个 FFmpeg 共享库、启动器、图标和依赖许可文件。Ubuntu 24.04 候选的 glibc 下限为 2.39。图形预览使用目标系统的 OpenGL 和桌面库，工作台从系统读取可用的中文字体。每次构建的 `.audit` 目录记录实际文件大小、Cargo feature 和 glibc 符号版本。
 

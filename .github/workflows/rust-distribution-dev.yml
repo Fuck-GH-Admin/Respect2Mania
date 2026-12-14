@@ -17,6 +17,7 @@ on:
       - 'Cargo.lock'
       - '.github/workflows/rust-distribution-dev.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -64,6 +65,9 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/build/distribution-target
         run: |
           cargo build --release --locked --features video --manifest-path rust-gui/Cargo.toml
+          cargo test --locked --lib --tests
+          cargo test --locked --manifest-path experiments/unity-probe/Cargo.toml
+          cargo test --release --locked --features video --manifest-path rust-gui/Cargo.toml --bin respect2mania-gui
           bash packaging/rust/linux-appimage.sh "$CARGO_TARGET_DIR/release/respect2mania-gui" \
             build/distribution/Respect2Mania-linux-x86_64.AppImage
           mkdir -p build/distribution/ffmpeg-source
@@ -83,6 +87,8 @@ jobs:
           timeout 60s xvfb-run -a "$package" --appimage-extract-and-run \
             --smoke build/distribution/smoke/workbench.txt
           python experiments/unity-probe/make_fixture.py build/distribution-fixtures
+          python packaging/rust/smoke-package.py "$package" \
+            'build/distribution-fixtures/Fixture Game' build/distribution/smoke/cli
           mkdir -p build/distribution/smoke/original
           timeout 60s xvfb-run -a "$package" --appimage-extract-and-run \
             --smoke-original build/distribution/smoke/original/workbench.txt \
@@ -136,3 +142,30 @@ jobs:
         with:
           name: respect2mania-rust-windows-candidate
           path: build/distribution/
+
+  windows-native-smoke:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: respect2mania-rust-windows-candidate
+          path: build/distribution/
+      - name: Exercise the packaged executable on Windows
+        run: |
+          python experiments/unity-probe/make_fixture.py build/distribution-fixtures
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/rust/smoke-package.py build/distribution/Respect2Mania-windows-x86_64.exe 'build/distribution-fixtures/Fixture Game' build/distribution-smoke
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: respect2mania-rust-windows-native-smoke
+          path: build/distribution-smoke/
+          if-no-files-found: ignore
