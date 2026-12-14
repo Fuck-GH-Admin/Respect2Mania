@@ -4,7 +4,7 @@ use respect2mania::{
     gear::{HealthHud, LEGACY_SCALE, STABLE_HEALTH_SCALE, STAGE_HEIGHT},
     note_design::NoteDesign,
     osk::{custom_skin, Skin},
-    practice::{PracticeState, MISS},
+    practice::{health_after_judgement, PracticeState, MISS},
     skin_effects::{JUDGEMENT_FRAME_MS, JUDGEMENT_VISIBLE_MS},
 };
 use respect2mania_unity_probe::{selection::Components, AssetStore};
@@ -35,11 +35,13 @@ pub struct TrialHit {
     started: Instant,
     pub combo: usize,
     pub before_break: usize,
+    pub health: f64,
 }
 
 impl TrialHit {
     pub fn record(previous: Option<Self>, lane: usize, result: usize) -> Self {
         let combo = previous.map_or(0, |last| last.combo);
+        let previous_health = previous.map_or(1.0, |last| last.health);
         let (combo, before_break) = if result == MISS {
             (0, combo)
         } else {
@@ -51,6 +53,7 @@ impl TrialHit {
             started: Instant::now(),
             combo,
             before_break,
+            health: health_after_judgement(previous_health, result, false),
         }
     }
 
@@ -786,11 +789,13 @@ mod tests {
 
         let miss = TrialHit::record(Some(hit), 1, MISS);
         assert_eq!((miss.combo, miss.before_break), (0, 20));
+        assert!((miss.health - 0.955).abs() < 0.00001);
         assert!(miss.animates(350.0));
         assert!(!miss.animates(400.0));
 
         let next = TrialHit::record(Some(miss), 0, 0);
         assert_eq!((next.combo, next.before_break), (1, 0));
+        assert!((next.health - 0.958).abs() < 0.00001);
     }
 
     #[test]

@@ -21,6 +21,13 @@ const KEY_LABELS:[&[&str];10]=[
 pub fn key_labels(keys:usize)->Option<&'static[&'static str]>{keys.checked_sub(1).and_then(|i|KEY_LABELS.get(i).copied())}
 pub fn scroll_time(speed:f64)->f64{11485.0/speed}
 pub fn hit_result(offset:f64)->Option<usize>{HIT_WINDOWS.iter().position(|limit|offset.abs()<=*limit)}
+
+pub fn health_after_judgement(health: f64, result: usize, hold: bool) -> f64 {
+    let miss_damage = if hold { -0.0225 } else { -0.045 };
+    let change = [0.003, 0.0025, 0.002, 0.0, -0.0096, miss_damage];
+    (health + change[result]).clamp(0.0, 1.0)
+}
+
 fn invalid(message:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidInput,message)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct ManiaNote{pub lane:usize,pub start:i32,pub end:Option<i32>}
@@ -130,8 +137,7 @@ impl PracticeState{
         self.last_hit=Some(PracticeHit{lane,time:when,offset,result});
         if result==MISS{self.break_combo(when);}
         else{self.combo+=1;self.combo_at=when;self.combo_before_break=0;self.explosions.insert(lane,when);}
-        let change=[0.003,0.0025,0.002,0.0,-0.0096,if hold{-0.0225}else{-0.045}];
-        self.health=(self.health+change[result]).clamp(0.0,1.0);result!=MISS
+        self.health=health_after_judgement(self.health,result,hold);result!=MISS
     }
     fn break_combo(&mut self, when: f64) {
         if self.combo > 0 {

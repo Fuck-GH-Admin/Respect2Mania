@@ -320,3 +320,10 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 输入不存在的本地 TPK 路径，窗口保留上一套预览并提供重试。清空路径后，舞台重新加载并恢复就绪提示。验证截图和计时记录位于 `test-results/rust-preview-swap/final-gui/`。
 - 60 项核心和 9 项 GUI 测试通过。Ubuntu 24.04 断网使用成品 AppImage 启动窗口并导出合成 1K／4K／8K／10K 和真实 Summer 4K／8K 样包。全部归档 CRC 通过，Summer 样包与本次修改前逐字节一致。
 - Windows 10 断网普通账号通过窗口和原版音符自检，导出的 Summer 4K／8K 与 Linux 样包 SHA-256 一致。AppImage 为 6,199,800 字节，Windows EXE 为 5,447,168 字节。候选包和完整日志位于 `test-results/rust-preview-swap/final/`。
+
+## OSK 血条试击与 Windows 客户端复核
+
+- Linux 工作台加载 Bus／Tradition／PixelArt 的原版素材。模拟十次漏键后，左侧原位血条和切换到传统布局后的独立血条都缩短。Shift 点击使用导出的 200 判定贴图。模拟无法启动音频设备时，预览进入静音试玩，Esc 可以结束。截图位于 `test-results/rust-preview-health/gui/`。
+- Windows 10 普通账号用 stable 自带的 32 位 OpenTK 做图形探测。系统 OpenGL 为 GDI Generic 1.1，应用本地 Mesa 的 llvmpipe／softpipe 分别创建了 OpenGL 4.6／3.3 上下文。Direct3D 11 的默认设备和 WARP 设备也能在独立探针中创建。探针日志位于 `test-results/rust-stable-wgl/methods.log`。 [Mesa LLVMpipe 的 Windows 构建说明](https://docs.mesa3d.org/drivers/llvmpipe.html)
+- 使用本地已核对哈希的原版 stable 可执行文件，在原测试目录分别试了应用本地 Mesa 和客户端兼容模式。两次均停在图形上下文错误，未触发皮肤导入。已还原测试目录的配置和虚拟机网络。客户端记录及截图位于 `test-results/rust-stable-wgl/`。
+- 新候选在 Windows 10 断网普通账号下通过原生窗口和原版皮肤导出自检，并用真实 Bus Gear 验证了右键漏键时左侧血条缩短。断网 Linux 的 Bus／Summer／PixelArt／RESPECT 4K 导出生成原位血条和传统血条两个样包，共 1127 项和 1126 项内容，均通过 CRC 检查且分别与修改前的同配置样包逐字节一致。60 项核心和 9 项 GUI 测试通过。AppImage 为 6,203,896 字节，EXE 为 5,446,656 字节。候选包、截图和记录位于 `test-results/rust-preview-health/`。

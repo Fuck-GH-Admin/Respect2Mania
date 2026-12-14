@@ -439,7 +439,7 @@ impl Workbench {
             #[cfg(feature="audio")]
             match respect2mania_audio::Playback::practice(&chart){
                 Ok(audio)=>self.audio=Some(audio),
-                Err(error)=>{self.status=format!("Audio unavailable: {error}. Disable sound for silent practice.");return;}
+                Err(error)=>{self.status=format!("Practice started in silence because audio could not start ({error}).");}
             }
             #[cfg(not(feature="audio"))]
             {self.status="This build has no audio backend; use silent practice.".into();return;}
@@ -1280,7 +1280,7 @@ impl Workbench {
                     self.start_practice();
                 }
                 if ui.add_enabled(ready, egui::Button::new("Test hit"))
-                    .on_hover_text("Click a lane to test its hit effect. Right-click a lane to test a miss.")
+                    .on_hover_text("Click a lane to test a hit. Shift-click for a lower judgement. Right-click for a miss.")
                     .clicked()
                 {
                     self.preview_hit = Some(TrialHit::record(self.preview_hit, (self.keys - 1) / 2, 0));
@@ -1324,7 +1324,13 @@ impl Workbench {
             if let Some(lane) = response.interact_pointer_pos()
                 .and_then(|point| lanes.iter().position(|rect| rect.contains(point)))
             {
-                let result = if missed { practice::MISS } else { 0 };
+                let result = if missed {
+                    practice::MISS
+                } else if ui.input(|input| input.modifiers.shift) {
+                    2 // osu!mania 200, using the exported DJMAX 80 artwork.
+                } else {
+                    0
+                };
                 self.preview_hit = Some(TrialHit::record(self.preview_hit, lane, result));
             }
         }
@@ -1457,7 +1463,10 @@ impl Workbench {
 
         if let Some(stage) = scene {
             stage.paint_foreground(&painter, field, scale, upscroll);
-            let health = practice.map_or(1.0, |state| state.health) as f32;
+            let health = practice.map_or_else(
+                || manual.map_or(1.0, |(last, _)| last.health),
+                |state| state.health,
+            ) as f32;
             stage.paint_health(&painter, field, scale, health);
             let judgement = pos2(field.center().x, map_y(stage.value("ScorePosition", 300.0)));
             let combo = pos2(field.center().x, map_y(stage.value("ComboPosition", 140.0)));

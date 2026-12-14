@@ -18,8 +18,8 @@ Respect2Mania 从本机 DJMAX RESPECT V 读取皮肤素材，生成 osu!mania �
 
 ## 预览和试玩
 
-- `OSK preview` 中的 `Practice` 使用预览旁显示的键位。右侧 `Preview / practice keys` 决定试玩键数。`Scroll speed` 使用 osu!lazer 的 1.0–40.0 刻度，默认 8.0。点 `Stop` 或按 Esc 可结束试玩。
-- 点 `Test hit` 可直接试击中间一列。点击轨道可检查该列的键帽、光柱、爆光和判定图，多次点击可观察连击数字，右键点击轨道可查看断连。正式试玩每次收到判定后会在舞台下显示提前或延后的毫秒数。
+- `OSK preview` 中的 `Practice` 使用预览旁显示的键位。右侧 `Preview / practice keys` 决定试玩键数。`Scroll speed` 使用 osu!lazer 的 1.0–40.0 刻度，默认 8.0。音频设备无法启动时，试玩会以静音模式继续。点 `Stop` 或按 Esc 可结束试玩。
+- 点 `Test hit` 可直接试击中间一列。点击轨道可检查该列的键帽、光柱、爆光和判定图，按住 Shift 点击可查看 200 判定。右键点击会模拟漏键和断连，可以用来检查所选 Gear 血条的填充位置。正式试玩每次收到判定后会在舞台下显示提前或延后的毫秒数。
 - 切换素材、键数或滚动方向时，旧画面会保留到新舞台和音符可以一起显示。等加载提示结束后再试击预览中的轨道。素材读取失败时，可以点 `Retry preview` 重试。
 - `Save comparison chart .osz…` 可以保存当前预览键数的对照谱。用同一份 `.osk` 和 `.osz` 在隔离的 osu! 安装中核对键数、滚动方向、判定线与光效。独立测试客户端的运行方式见[项目说明](../README.md#独立-osulazer-测试客户端)。
 - `DJMAX preview` 支持 4B、5B、6B 和 8B。点 `Play demo` 查看一段包含短键、长键、变速和侧轨的演示。点击舞台查看击键反馈，按住 Shift 点击舞台左侧或右侧可分别查看 FAST 和 SLOW。8B 可按住 Ctrl 点击左右侧查看 L／R。
