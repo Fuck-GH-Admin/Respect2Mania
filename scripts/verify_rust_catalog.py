@@ -10,6 +10,20 @@ from catalog import CATEGORIES, CUSTOM_NOTE, load_catalog
 from steam import manual_installation
 
 
+def binary_command(binary):
+    binary = binary.resolve()
+    return [str(binary), "--appimage-extract-and-run"] if binary.suffix == ".AppImage" else [str(binary)]
+
+
+def installed_presets(aa):
+    from sounds import SOUND_CATEGORIES, load_sounds
+
+    catalog = load_catalog(aa)
+    audio = load_sounds(aa.parent / "Packs")
+    labels = dict(CATEGORIES) | SOUND_CATEGORIES
+    return labels, catalog | audio
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
@@ -17,10 +31,10 @@ def main():
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     installed = manual_installation(args.game)
-    catalog = load_catalog(installed.aa)
+    labels, catalog = installed_presets(installed.aa)
     expected = []
     counts = {}
-    for category, label in CATEGORIES.items():
+    for category, label in labels.items():
         items = catalog[category]
         counts[category] = len(items)
         expected.append(f"{label} ({len(items) + (category == 'note')})")
@@ -28,14 +42,14 @@ def main():
             expected.append(f"  {CUSTOM_NOTE} (custom)")
         expected.extend(f"  {asset.name}" for asset in items)
     result = subprocess.run(
-        [str(args.binary.resolve()), "--list", "--game", str(installed.aa)],
+        [*binary_command(args.binary), "--list", "--game", str(installed.aa)],
         capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=120,
         check=False,
     )
     lines = result.stdout.splitlines()
     actual = lines[1:] if lines and lines[0].startswith("DJMAX · ") else lines
     passed = result.returncode == 0 and actual == expected
-    report = {"result": "pass" if passed else "fail", "scope": "real local catalog, five skin categories only",
+    report = {"result": "pass" if passed else "fail", "scope": "real local catalog and sound presets",
               "counts": counts, "rust_returncode": result.returncode,
               "expected_line_count": len(expected), "actual_line_count": len(actual)}
     if not passed:

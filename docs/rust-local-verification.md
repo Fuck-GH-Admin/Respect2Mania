@@ -5,11 +5,11 @@
 | ID | 范围 | 当前状态 / 复验方式 |
 | --- | --- | --- |
 | LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam 实际安装、Windows 普通账号的 Steam 注册表与外部库目录通过。Flatpak/Snap 和 Windows 真实 Steam 安装待测 |
-| LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 本机目录五类条目与 Python 基准逐项一致 |
+| LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 本机五类视觉组件和 Fever、Clear 音效列表均与 Python 基准逐项一致 |
 | LOCAL-03 | UnityFS 真实 bundle 目录/随机读 | 待测；--bundle-info <本地.bundle>，对照 bundle.py 的 Archive.entries；后续加入跨块数据 hash 差分 |
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 合成对象图/原版 note/effects/字体已运行；真实 Unity 脚本、TPK、SpriteAtlas、紧密网格/UV、BC7/ASTC 和实际像素差分待验收 |
 | LOCAL-05 | 视频和音频 | Linux 已验证实际 BGA、失败视频和原版 Ogg 的预览及示范谱联动。Windows 已验证 BGA、失败视频解码和原版 Ogg 导出。双平台 miniaudio null 回调通过。物理设备延迟待验收 |
-| LOCAL-06 | OSK 与客户端兼容 | 原版 85 套音符、92 套 Gear 及独立效果已通过本机抽取或渲染测试。1K–10K 样包通过归档和配置对照。Linux 隔离客户端已实测下落和上滚。Windows 客户端结果见文末 |
+| LOCAL-06 | OSK 与客户端兼容 | 本机 425 套游戏组件逐套通过 1K–10K 导出和归档校验。Linux 隔离客户端已实测下落和上滚。Windows 客户端结果及超大归档的复测范围见文末 |
 | LOCAL-07 | GUI 和性能 | Linux 和 Windows 完整工作台已实测启动及预览。原版演出的开场、失败、通关与结算已有本机记录。中文输入、硬件后端及性能继续验收 |
 | LOCAL-08 | 发行候选 | Ubuntu 24.04 AppImage 与 Windows x64 EXE 均在 10,000,000 字节以内，已离线启动并导出真实皮肤。正式发行需完成客户端验收 |
 
@@ -333,3 +333,12 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Linux 在中文系统语言下显示简体界面，终端可指定中文或英文。中文版覆盖皮肤库、使用引导、预览和导出，包括保存窗口的按钮和文件名。AppImage 在断网环境分别以两种语言启动，通过 1K／4K／8K／10K 样包和清单对照，导出逐字节一致。真实 Summer 4K／8K 与上一候选的同配置包也逐字节一致。
 - 用本机 DJMAX 素材搜索 `TAPSONIC 球`，列表只显示 TAPSONIC TOP。Linux 通过 X11 的 Fcitx5 拼音输入皮肤名称 `皮肤`，导出的 `皮肤.osk` 有 2031 项，CRC 校验通过，`skin.ini` 记录同名。断网的中文 AppImage 也通过界面保存了内置音符样包 `我的练习皮肤.osk`，验证了逐轨配色右键复位。配图和记录见 `test-results/rust-zh-ui/`。
 - Windows 10 断网普通账号读取系统界面语言 0x0804，打开中文工作台，用本机素材从中文保存窗口导出，并在文件名和 `skin.ini` 中验证了同一中文皮肤名。两平台的 Summer 样包 SHA-256 相同。10 项 GUI 测试通过。AppImage 为 6,207,992 字节，Windows EXE 为 5,454,848 字节。 [Windows 用户界面语言 API](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getuserdefaultuilanguage)
+
+## 本机游戏组件逐套导出
+
+- 旧候选只选择 Fever 或 Clear 音效时，会把包含 Ogg 的皮肤误判为空。修复后，只有所有素材均为空的导出才会被拒绝。成品 AppImage 的默认音效样包包含 `skin.ini` 和三段原版 Ogg。
+- 用 Python 版独立读取的目录驱动 Rust 成品 AppImage 导出。85 套原版音符、92 套 Gear、26 套判定、85 套 Coolbomb、29 套连击、70 套 Fever 和 38 套 Clear 共 425 套组件，均通过 1K–10K 归档检查。校验覆盖 ZIP CRC、每种键数的列宽、配置引用的 PNG 和连续帧编号。音符使用 DJMAX 8B L／R 贴图验证 8K，Gear 使用传统血条配置。所有音效的 Ogg 与原素材逐字节一致。
+- 早期全量导出超时的 Dreamit、Toktoktok、PixelArt 和 Clearbluesky 均通过十种键数的复查。11 套 Gear 的超长动画触发了常规分辨率回退，仍保留连续帧。最慢的是 Summer Gear，导出耗时 951 秒，50,707 个条目全部通过 CRC，共 4,993,289,254 字节。每种键数引用了 7,200 帧底饰序列。相同配置关掉底饰后耗时 16.12 秒，关闭全部饰件后耗时 0.44 秒。完整 Summer Gear 的超大 ZIP64 样包仅通过归档校验，尚未做 osu! 实机导入。
+- Ubuntu 24.04 断网环境通过原生窗口自检。用同一候选导出的 Summer 音符 4K／8K 样包与修复前逐字节一致。61 项核心测试和 10 项 GUI 测试通过。
+- Windows 10 断网普通账号运行单文件 EXE，从本机 DJMAX 目录和原版音效包的校验副本导出了同一份纯音效样包。Windows 样包的 ZIP CRC 通过，且与 Linux 样包逐字节一致。测试盘直读未能识别默认音效，成功结果使用虚拟机硬盘中的副本。Ubuntu 24.04 AppImage 为 6,207,992 字节，Windows EXE 为 5,454,848 字节，清单为 `asInvoker`。
+- 用 Python 版的开发环境运行 `scripts/verify_rust_catalog.py` 和 `scripts/verify_rust_exports.py`。传入 `--binary`、`--game` 和 `--report` 复验。第二个脚本会为每套组件写一行 JSON，检查后清理它生成的临时样包。候选包、报告和用于复查的长动画样包位于本机 `test-results/rust-full-corpus/`。

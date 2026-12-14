@@ -1,6 +1,6 @@
 use respect2mania::layout::{automatic_skin_name,column_widths,skin_filename,source_lanes};
 use respect2mania::note_design::{custom_note_parts,transform_lane,NoteDesign,Shape,TrackDesign};
-use respect2mania::osk::{archive_bytes,custom_skin,write_skin,write_skin_file};
+use respect2mania::osk::{archive_bytes,custom_skin,default_note_skin,write_skin,write_skin_file};
 use std::io::{Cursor,Read};
 use std::sync::Arc;
 use image::{Rgba,RgbaImage};
@@ -56,6 +56,22 @@ fn custom_1_to_10k_zip_png_and_configuration(){
     assert_eq!(&brick.parts[0].get_pixel(49,14).0[..3],&design.brick_colour);
     assert_eq!(ball.parts[2].height(),1);
 }
+#[test]
+fn archives_sound_without_images() {
+    let mut skin = default_note_skin(&[4], false).unwrap();
+    assert!(archive_bytes(&skin, "Sound Only", "Test").is_err());
+
+    let sound_path = "respect2mania/sounds/fever_start.ogg";
+    let sample = b"OggS\0\x01\x02\xff";
+    skin.extra.insert(sound_path.to_owned(), sample.to_vec());
+    let bytes = archive_bytes(&skin, "Sound Only", "Test").unwrap();
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert_eq!(archive.len(), 2);
+    let mut sound = Vec::new();
+    archive.by_name(sound_path).unwrap().read_to_end(&mut sound).unwrap();
+    assert_eq!(sound, sample);
+}
+
 #[test]
 fn rejects_duplicate_paths_and_preserves_existing_output(){
     let mut skin=custom_skin(&[4],&NoteDesign::default(),false).unwrap();

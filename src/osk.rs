@@ -147,7 +147,9 @@ fn safe_entry(name:&str)->bool{
     name.split('/').all(|part|!part.is_empty()&&part!="."&&part!="..")
 }
 pub fn write_archive<W:Write+Seek>(skin:&Skin,stream:W,name:&str,author:&str)->io::Result<W>{
-    if skin.images.is_empty()&&skin.encoded_images.is_empty(){return Err(invalid("没有可导出的素材。"));}
+    if skin.images.is_empty() && skin.encoded_images.is_empty() && skin.extra.is_empty() {
+        return Err(invalid("没有可导出的素材。"));
+    }
     let mut used=HashSet::from(["skin.ini".to_owned()]);
     let mut modes=HashSet::new();
     for (keys,row) in &skin.rows{
