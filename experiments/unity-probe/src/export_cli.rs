@@ -86,12 +86,12 @@ impl Command {
             output: None,
             list: false,
             name: None,
-            note: Some("NoteTradition".into()),
+            note: Some(catalog::DEFAULT_NOTE.into()),
             components: Components {
-                gear: Some("GearBus".into()),
-                judgement: Some("JudgementPixelArt".into()),
-                coolbomb: Some("CoolbombTradition".into()),
-                combo: Some("ComboDefault".into()),
+                gear: Some(catalog::DEFAULT_GEAR.into()),
+                judgement: Some(catalog::DEFAULT_JUDGEMENT.into()),
+                coolbomb: Some(catalog::DEFAULT_COOLBOMB.into()),
+                combo: Some(catalog::DEFAULT_COMBO.into()),
                 ..Components::default()
             },
             modes: vec![4, 5, 6, 8],

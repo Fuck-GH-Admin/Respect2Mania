@@ -8,8 +8,8 @@ Respect2Mania 从本机 DJMAX RESPECT V 读取皮肤素材，生成 osu!mania �
 
 ![首次启动引导高亮 Steam 自动定位、选择目录和路径输入](images/rust-quickstart-guide.webp)
 
-1. 点 `Auto detect` 读取 Steam 库配置。也可点 `Choose folder…` 浏览 DJMAX 安装目录、`StreamingAssets/aa` 目录或 Steam 目录。已经复制路径时，可以直接粘贴到输入框并点 `Load path`。
-2. 在左侧选 `Notes`、`Gear`、`Judgement` 或 `Combo`，从缩略图挑选素材。音符点 `Load selected note`，其余组件点 `Use selected component`。音符支持按名称或「球」「砖」搜索。`Use custom notes` 切回内置音符。
+1. 启动时会读取 Steam 库配置，找到游戏后自动加载默认皮肤组合。点 `Auto detect` 可重新查找，也可点 `Choose folder…` 浏览 DJMAX 安装目录、`StreamingAssets/aa` 目录或 Steam 目录。已经复制路径时，可以直接粘贴到输入框并点 `Load path`。
+2. 在左侧选 `Notes`、`Gear`、`Judgement` 或 `Combo`，单击缩略图就能切换素材。用 `‹` 和 `›` 可切换上一款和下一款。音符支持按名称或「球」「砖」搜索。`Custom notes` 使用内置音符，`osu! default` 将该组件交给 osu! 自己显示。
 3. 在中间点 `OSK preview` 检查 osu!mania 布局。`DJMAX preview` 显示原版素材在舞台上的呈现。
 4. 在右侧底部的 `Export modes` 勾选键数，可同时选择多个。
 5. `Skin name` 默认随已选组件更新，可以手动修改。点 `Export skin .osk…` 选择保存位置。保存窗口会填好文件名，也允许单独改文件名。用 osu! 打开生成的文件。
@@ -30,7 +30,7 @@ Respect2Mania 从本机 DJMAX RESPECT V 读取皮肤素材，生成 osu!mania �
 - `Hit explosions` 控制击中爆光，`Stage lights` 控制按住键时的光柱。Coolbomb 默认跟随音符，有同名素材时会用到它。开启 `Choose Coolbomb separately`，可在左侧 `Coolbomb` 里选用其它素材。清空独立选择后，osu! 使用自己的爆光。取消勾选可恢复跟随音符。
 - `Use DJMAX L/R artwork in 8K` 默认关闭。开启后，OSK 预览与导出把 DJMAX 8B 的 L／R 贴图放在 8K 的最外两列，仍然使用八条等宽轨道。
 - `Use Gear health slot (lazer)` 将 osu!lazer 的实时血量填到 Gear 血槽。为 osu!stable 导出时取消勾选，使用舞台侧边血条。常规单舞台 10K 需要 osu!lazer。
-- `Scan local sound packs` 读取 Fever 和 Clear 预设。选定后可以按事件试听，导出会把对应的本机 Ogg 文件写入皮肤。
+- 连接游戏时会读取 Fever 和 Clear 预设，并选中游戏默认音效。可按事件试听，也可以将任一项设为 `None`。导出时，所选预设的本机 Ogg 写入皮肤。点 `Rescan local sound packs` 可重新读取音效目录。
 
 ## 命令行
 

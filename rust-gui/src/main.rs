@@ -28,6 +28,29 @@ type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
 #[derive(Clone)]
 struct OriginalNotes { name: String, source: SourceLanes }
 type OriginalResult = Result<OriginalNotes,String>;
+
+#[derive(Clone)]
+enum NoteArtwork {
+    Client,
+    Custom,
+    Original(OriginalNotes),
+}
+
+impl NoteArtwork {
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Client => None,
+            Self::Custom => Some(catalog::CUSTOM_NOTE),
+            Self::Original(note) => Some(&note.name),
+        }
+    }
+}
+
+struct NoteLoad {
+    name: String,
+    result: mpsc::Receiver<OriginalResult>,
+}
+
 fn original_from_fixture(path:&Path)->OriginalResult{
     let mut store=AssetStore::new();
     store.add_bundle(path)?;
@@ -111,7 +134,7 @@ struct Workbench {
     game: String,
     catalog: Option<Catalog>,
     aa: Option<PathBuf>,
-    original: Option<OriginalNotes>,
+    notes: NoteArtwork,
     components: Components,
     unbind_decorations: bool,
     independent_coolbomb: bool,
@@ -123,13 +146,13 @@ struct Workbench {
     audition: Option<respect2mania_audio::Playback>,
     #[cfg(feature="audio")]
     audition_loading: Option<mpsc::Receiver<Result<respect2mania_audio::DecodedClip,String>>>,
-    original_loading: Option<mpsc::Receiver<OriginalResult>>,
+    requested_note: Option<String>,
+    original_loading: Option<NoteLoad>,
     export_loading: Option<mpsc::Receiver<Result<(PathBuf,Vec<String>),String>>>,
     tpk: String,
     loading: Option<mpsc::Receiver<LoadResult>>,
     search: String,
     category: &'static str,
-    selected_asset: Option<String>,
     skin_library: skin_library::SkinLibrary,
     guide: Guide,
     design: NoteDesign,
@@ -188,13 +211,18 @@ impl Workbench {
             }
         }
         let smoke_original=fixture.is_some();
-        let original=fixture.map(|path|original_from_fixture(&path).unwrap_or_else(|error|{eprintln!("Original fixture failed: {error}");std::process::exit(1);}));
+        let notes = fixture.map_or(NoteArtwork::Custom, |path| {
+            NoteArtwork::Original(original_from_fixture(&path).unwrap_or_else(|error| {
+                eprintln!("Original fixture failed: {error}");
+                std::process::exit(1);
+            }))
+        });
         let mut components = Components::default();
         components.gear_variant.seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
         Self {
-            game: String::new(), catalog: None, aa:None, original, components, unbind_decorations: false, independent_coolbomb: false, sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,original_loading:None, export_loading:None,
+            game: String::new(), catalog: None, aa:None, notes, components, unbind_decorations: false, independent_coolbomb: false, sound_index:None,sound_loading:None,fever_sound:None,clear_sound:None,#[cfg(feature="audio")] audition:None,#[cfg(feature="audio")] audition_loading:None,requested_note:None,original_loading:None, export_loading:None,
             tpk:String::new(),loading: None, search: String::new(),
-            category: "note", selected_asset: None, skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design: NoteDesign::default(),
+            category: "note", skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design: NoteDesign::default(),
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
             name: "Respect2Mania Custom".into(), last_save_directory: None, file_dialog: None,
             custom_name: false,
@@ -236,22 +264,46 @@ impl Workbench {
         match receiver.try_recv() {
             Ok(Ok((path, aa, catalog))) => {
                 self.game = path.to_string_lossy().into_owned();
-                self.catalog = Some(catalog);
-                self.selected_asset = None;
-                self.skin_library = Default::default();
-                self.aa=Some(aa);
-                self.components=Components {
-                    gear_variant: self.components.gear_variant,
-                    djmax_8k_lr: self.components.djmax_8k_lr,
-                    ..Components::default()
+                let pick = |category, name| {
+                    let items = &catalog[category];
+                    items.iter().find(|asset| asset.name == name)
+                        .or_else(|| items.first())
+                        .map(|asset| asset.name.clone())
                 };
+                let note = catalog["note"].iter().find(|asset| asset.name == catalog::DEFAULT_NOTE)
+                    .map(|asset| asset.name.clone());
+                self.components.gear = pick("gear", catalog::DEFAULT_GEAR);
+                self.components.judgement = pick("judgement", catalog::DEFAULT_JUDGEMENT);
+                self.components.coolbomb = pick("coolbomb", catalog::DEFAULT_COOLBOMB);
+                self.components.combo = pick("combo", catalog::DEFAULT_COMBO);
+                for choice in &mut self.components.decoration_choices {
+                    if let DecorationChoice::Gear(name) = choice {
+                        if !catalog["gear"].iter().any(|asset| &asset.name == name) {
+                            *choice = DecorationChoice::Follow;
+                        }
+                    }
+                }
+                self.catalog = Some(catalog);
+                self.skin_library = Default::default();
+                self.stage = None;
+                self.original_gear = None;
+                self.search.clear();
+                self.aa = Some(aa);
                 #[cfg(feature = "video")]
                 { self.media = None; }
-                self.sound_index=None;self.sound_loading=None;self.fever_sound=None;self.clear_sound=None;
+                self.sound_index = None;
+                self.sound_loading = None;
+                self.fever_sound = None;
+                self.clear_sound = None;
                 self.stop_audition();
-                self.use_custom();
-                self.status = "Catalog loaded. Select an original note and load its artwork.".into();
                 self.loading = None;
+                self.set_notes(NoteArtwork::Custom);
+                self.start_sound_scan();
+                if let Some(note) = note {
+                    self.select_note(note);
+                } else {
+                    self.status = "DJMAX skin library loaded.".into();
+                }
             }
             Ok(Err(error)) => { self.status = error; self.loading = None; }
             Err(mpsc::TryRecvError::Disconnected) => { self.status = "Catalog worker stopped.".into(); self.loading = None; }
@@ -264,7 +316,6 @@ impl Workbench {
         let Some(aa)=self.aa.clone()else{self.status="Load the local game catalog first.".into();return;};
         let tpk=self.tpk.trim().to_owned();
         let (send,recv)=mpsc::channel();self.sound_loading=Some(recv);
-        self.status="Scanning local sound packs…".into();
         std::thread::spawn(move||{
             let result=(||{
                 let packs=sounds::packs_for(&aa)?;
@@ -277,9 +328,17 @@ impl Workbench {
         let Some(recv)=&self.sound_loading else{return};
         match recv.try_recv(){
             Ok(Ok(index))=>{
-                self.status=format!("Sound presets: {} Fever, {} Clear; {} unreadable/nonmatching packs skipped",
-                    index.names(SoundCategory::Fever).len(),index.names(SoundCategory::Clear).len(),index.skipped_packs);
-                self.sound_index=Some(Arc::new(index));self.fever_sound=None;self.clear_sound=None;self.sound_loading=None;
+                let initial = self.sound_index.is_none();
+                for (category, choice) in [(SoundCategory::Fever, &mut self.fever_sound), (SoundCategory::Clear, &mut self.clear_sound)] {
+                    let names = index.names(category);
+                    if initial {
+                        *choice = names.first().map(|name| (*name).to_owned());
+                    } else if choice.as_deref().is_some_and(|name| !names.contains(&name)) {
+                        *choice = None;
+                    }
+                }
+                self.sound_index = Some(Arc::new(index));
+                self.sound_loading = None;
             }
             Ok(Err(error))=>{self.status=format!("Sound scan failed: {error}");self.sound_loading=None;}
             Err(mpsc::TryRecvError::Disconnected)=>{self.status="Sound scan stopped".into();self.sound_loading=None;}
@@ -359,25 +418,49 @@ impl Workbench {
         }
         self.practice=Some((Instant::now(),PracticeState::new(chart)));
     }
-    fn use_custom(&mut self){
-        self.original=None;self.preview_key=None;self.textures.clear();self.stop_practice();
+    fn set_notes(&mut self, notes: NoteArtwork) {
+        self.requested_note = None;
+        self.notes = notes;
+        self.preview_key = None;
+        self.textures.clear();
+        self.stop_practice();
         self.update_default_name();
     }
-    fn start_original(&mut self){
-        if self.loading.is_some()||self.original_loading.is_some(){return;}
-        let Some(aa)=self.aa.clone() else{self.status="Load the catalog first.".into();return;};
-        if self.category!="note"{self.status="Only original note extraction is connected.".into();return;}
-        let Some(asset)=self.catalog.as_ref().and_then(|c|c.get("note")).and_then(|items|items.iter().find(|item|Some(&item.name)==self.selected_asset.as_ref())).cloned() else{
-            self.status="Select a note from the library.".into();return;
+
+    fn select_note(&mut self, name: String) {
+        if self.notes.name() == Some(&name) {
+            self.requested_note = None;
+            self.status = format!("Active note: {name}");
+            return;
+        }
+        self.status = format!("Loading original note {name}…");
+        self.requested_note = Some(name);
+        self.stop_practice();
+        self.start_requested_note();
+    }
+
+    fn start_requested_note(&mut self) {
+        if self.original_loading.is_some() {
+            return;
+        }
+        let Some(name) = self.requested_note.as_deref() else { return };
+        let asset = self.catalog.as_ref().zip(self.aa.as_ref()).and_then(|(catalog, aa)| {
+            let asset = catalog["note"].iter().find(|asset| asset.name == name)?;
+            Some((asset.clone(), aa.clone()))
+        });
+        let Some((asset, aa)) = asset else {
+            self.status = format!("Note {name} could not be found in the local library.");
+            self.requested_note = None;
+            return;
         };
-        let tpk=self.tpk.trim().to_owned();
-        let (send,recv)=mpsc::channel();self.original_loading=Some(recv);
-        self.status=format!("Loading original note {}…",asset.name);self.stop_practice();
-        std::thread::spawn(move||{
-            let result=(||{
-                let mut store=AssetStore::new();
-                if !tpk.is_empty(){store.load_tpk(Path::new(&tpk))?;}
-                let root=store.load_prefab(&aa,&asset)?;
+        let tpk = self.tpk.trim().to_owned();
+        let (send, result) = mpsc::channel();
+        self.original_loading = Some(NoteLoad { name: asset.name.clone(), result });
+        std::thread::spawn(move || {
+            let result = (|| {
+                let mut store = AssetStore::new();
+                if !tpk.is_empty() { store.load_tpk(Path::new(&tpk))?; }
+                let root = store.load_prefab(&aa, &asset)?;
                 let source = match store.extract_notes(root, &[4, 5, 6, 8], true) {
                     Ok(source) => source,
                     Err(error) => {
@@ -385,26 +468,34 @@ impl Workbench {
                         store.extract_notes(root, &[4, 5, 6], false)?
                     }
                 };
-                Ok(OriginalNotes{name:asset.name,source})
+                Ok(OriginalNotes { name: asset.name, source })
             })();
-            let _=send.send(result);
+            let _ = send.send(result);
         });
     }
-    fn poll_original(&mut self,ctx:&egui::Context){
-        let Some(recv)=&self.original_loading else{return;};
-        match recv.try_recv(){
-            Ok(Ok(original))=>{
-                self.status=format!("Original note loaded: {}",original.name);
-                self.original=Some(original);self.update_default_name();self.preview_key=None;self.textures.clear();self.original_loading=None;
+
+    fn poll_original(&mut self, ctx: &egui::Context) {
+        let Some(load) = &self.original_loading else { return };
+        let result = match load.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Disconnected) => Err("the note worker stopped".into()),
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(40));
+                return;
             }
-            Ok(Err(error))=>{
-                // Retain previous selected artwork, but explicitly report which load failed.
-                self.status=format!("Original note load failed: {error}. Active artwork unchanged.");
-                self.original_loading=None;
+        };
+        let load = self.original_loading.take().expect("completed note load");
+        if self.requested_note.as_deref() == Some(&load.name) {
+            self.requested_note = None;
+            match result {
+                Ok(note) => {
+                    self.status = format!("Original note loaded: {}", note.name);
+                    self.set_notes(NoteArtwork::Original(note));
+                }
+                Err(error) => self.status = format!("Could not load {}: {error}", load.name),
             }
-            Err(mpsc::TryRecvError::Disconnected)=>{self.original_loading=None;self.status="Original note worker stopped. Active artwork unchanged.".into();}
-            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(40)),
         }
+        self.start_requested_note();
     }
     fn poll_export(&mut self,ctx:&egui::Context){
         let Some(recv)=&self.export_loading else{return;};
@@ -415,17 +506,21 @@ impl Workbench {
         }
     }
     fn refresh_textures(&mut self, ctx: &egui::Context) {
-        let lr = self.keys == 8 && self.original.is_some() && self.use_8k_lr();
+        let lr = self.keys == 8 && matches!(self.notes, NoteArtwork::Original(_)) && self.use_8k_lr();
         if self.preview_key.as_ref().is_some_and(|(mode, design, mapped)| {
             *mode == self.keys && design == &self.design && *mapped == lr
         }) { return; }
+        if matches!(self.notes, NoteArtwork::Client) {
+            self.preview_key = Some((self.keys, self.design.clone(), false));
+            return;
+        }
         let tracks = self.design.for_mode(self.keys).expect("validated UI state");
-        let original_lanes=match &self.original{
-            Some(original)=>match prepare_original_notes(&original.source,&[self.keys],&self.design,lr){
+        let original_lanes=match &self.notes{
+            NoteArtwork::Original(original)=>match prepare_original_notes(&original.source,&[self.keys],&self.design,lr){
                 Ok(mut lanes)=>lanes.remove(&self.keys),
                 Err(error)=>{self.status=format!("Preview failed: {error}");self.textures.clear();self.stop_practice();self.preview_key=Some((self.keys,self.design.clone(),lr));return;}
             },
-            None=>None,
+            _=>None,
         };
         let mut result = Vec::new();
         for (index, track) in tracks.into_iter().enumerate() {
@@ -450,7 +545,7 @@ impl Workbench {
     }
 
     fn animate_notes(&mut self, ctx: &egui::Context) {
-        if self.original.is_none() || ctx.input(|input| input.viewport().minimized == Some(true)) { return; }
+        if !matches!(self.notes, NoteArtwork::Original(_)) || ctx.input(|input| input.viewport().minimized == Some(true)) { return; }
         let practice = self.practice.as_ref().map(|(_, state)| state);
         let milliseconds = practice.map_or_else(|| self.note_clock.elapsed().as_secs_f64() * 1000.0, |state| state.time);
         let frame = (milliseconds * 60.0 / 1000.0) as usize;
@@ -480,16 +575,19 @@ impl Workbench {
         }
     }
 
-    fn selected_coolbomb(&self, note: &str) -> Option<&str> {
+    fn selected_coolbomb(&self, note: Option<&str>) -> Option<&str> {
         if self.independent_coolbomb {
             self.components.coolbomb.as_deref()
         } else {
-            catalog::matching_coolbomb(self.catalog.as_ref()?, note)
+            catalog::matching_coolbomb(self.catalog.as_ref()?, note?)
         }
     }
 
     fn supports_8k_lr(&self) -> bool {
-        self.original.as_ref().is_none_or(|note| note.source.contains_key(&8))
+        match &self.notes {
+            NoteArtwork::Original(note) => note.source.contains_key(&8),
+            _ => true,
+        }
     }
 
     fn use_8k_lr(&self) -> bool {
@@ -498,14 +596,14 @@ impl Workbench {
 
     fn export_components(&self) -> Components {
         let mut components = self.components.clone();
-        let note = self.original.as_ref().map_or(catalog::CUSTOM_NOTE, |note| note.name.as_str());
-        components.coolbomb = if components.hit_explosions { self.selected_coolbomb(note).map(str::to_owned) } else { None };
+        components.coolbomb = if components.hit_explosions { self.selected_coolbomb(self.notes.name()).map(str::to_owned) } else { None };
         components.djmax_8k_lr = self.use_8k_lr();
         components.decoration_choices = self.decoration_choices();
         components
     }
 
     fn update_stage(&mut self, ctx: &egui::Context) {
+        if self.requested_note.is_some() { return; }
         let desired = self.aa.as_ref().and_then(|path| {
             let mut components = self.export_components();
             components.djmax_8k_lr &= self.keys == 8;
@@ -526,21 +624,55 @@ impl Workbench {
             if let Err(error) = stage.update(ctx, time) { self.status = format!("Stage preview: {error}"); }
         }
     }
-    fn select_export_component(&mut self){
-        let Some(name)=self.selected_asset.clone()else{return;};
+    fn current_asset(&self) -> Option<&str> {
+        match self.category {
+            "note" => self.requested_note.as_deref().or_else(|| self.notes.name()),
+            "gear" => self.components.gear.as_deref(),
+            "judgement" => self.components.judgement.as_deref(),
+            "combo" => self.components.combo.as_deref(),
+            "coolbomb" => self.components.coolbomb.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn select_component(&mut self, name: Option<String>) {
         match self.category{
-            "gear"=>self.components.gear=Some(name),
-            "judgement"=>self.components.judgement=Some(name),
-            "coolbomb" if self.independent_coolbomb => self.components.coolbomb = Some(name),
-            "combo"=>self.components.combo=Some(name),
+            "note" => match name {
+                None => {
+                    self.set_notes(NoteArtwork::Client);
+                    self.status = "Using osu!mania's note artwork.".into();
+                }
+                Some(name) if name == catalog::CUSTOM_NOTE => {
+                    self.set_notes(NoteArtwork::Custom);
+                    self.show_original_gear = false;
+                    self.status = "Using custom notes.".into();
+                }
+                Some(name) => self.select_note(name),
+            },
+            "gear" => self.components.gear = name,
+            "judgement" => self.components.judgement = name,
+            "coolbomb" if self.independent_coolbomb => self.components.coolbomb = name,
+            "combo" => self.components.combo = name,
             _=>return,
         }
         self.update_default_name();
     }
+
+    fn cycle_component(&mut self, forward: bool) {
+        let Some(catalog) = &self.catalog else { return };
+        let mut names = vec![None];
+        if self.category == "note" { names.push(Some(catalog::CUSTOM_NOTE)); }
+        names.extend(catalog[self.category].iter().map(|asset| Some(asset.name.as_str())));
+        let current = names.iter().position(|&name| name == self.current_asset()).unwrap_or(0);
+        let step = if forward { 1 } else { names.len() - 1 };
+        let name = names[(current + step) % names.len()].map(str::to_owned);
+        self.search.clear();
+        self.select_component(name);
+    }
+
     fn update_default_name(&mut self){
         if self.custom_name { return; }
-        let note=self.original.as_ref().map(|o|o.name.as_str()).unwrap_or("NoteCustom");
-        self.name=respect2mania::layout::automatic_skin_name(self.components.gear.as_deref(),Some(note),self.components.judgement.as_deref(),self.components.combo.as_deref());
+        self.name=respect2mania::layout::automatic_skin_name(self.components.gear.as_deref(),self.notes.name(),self.components.judgement.as_deref(),self.components.combo.as_deref());
     }
     fn choose_game_directory(&mut self) {
         let entered = Path::new(self.game.trim());
@@ -609,11 +741,13 @@ impl Workbench {
     }
 
     fn export(&mut self, path: PathBuf, kind: ExportKind) {
-        if self.export_loading.is_some() || self.loading.is_some() || self.original_loading.is_some() {
+        if self.export_loading.is_some() || self.loading.is_some() ||
+            (matches!(kind, ExportKind::Skin) && (self.requested_note.is_some() || self.sound_loading.is_some()))
+        {
             return;
         }
         let modes:Vec<_>=self.modes.iter().enumerate().filter_map(|(i,on)|on.then_some(i+1)).collect();
-        let original=self.original.clone();let design=self.design.clone();
+        let notes=self.notes.clone();let design=self.design.clone();
         let components = self.export_components();
         let aa=self.aa.clone();
         let catalog=self.catalog.clone();let tpk=self.tpk.trim().to_owned();
@@ -625,9 +759,11 @@ impl Workbench {
                 if matches!(kind, ExportKind::Practice) {
                     return practice::write_practice_chart(&practice::practice_chart(keys).map_err(|e|e.to_string())?,&path).map(|path|(path,vec![])).map_err(|e|e.to_string());
                 }
-                let mut skin=if let Some(original)=original{
-                    original_note_skin(&original.source,&modes,&design,upscroll,components.djmax_8k_lr)
-                }else{custom_skin(&modes,&design,upscroll)}.map_err(|e|e.to_string())?;
+                let mut skin = match notes {
+                    NoteArtwork::Original(original) => original_note_skin(&original.source, &modes, &design, upscroll, components.djmax_8k_lr),
+                    NoteArtwork::Custom => custom_skin(&modes, &design, upscroll),
+                    NoteArtwork::Client => respect2mania::osk::default_note_skin(&modes, upscroll),
+                }.map_err(|e|e.to_string())?;
                 let mut warnings=Vec::new();
                 if components.needs_assets(){
                     let aa=aa.as_deref().ok_or("Load the game catalog before exporting components")?;
@@ -678,44 +814,64 @@ impl Workbench {
             });
         });
         let library = ui.add_enabled_ui(onboarding::allows(step, Step::Library), |ui| {
-            for (key, label) in [("note", "Notes"), ("gear", "Gear"), ("judgement", "Judgement"), ("coolbomb", "Coolbomb"), ("combo", "Combo")] {
-                if key == "coolbomb" && !self.independent_coolbomb { continue; }
-                if ui.selectable_label(self.category == key, label).clicked() {
-                    self.category = key;
-                    self.selected_asset = None;
+            ui.horizontal_wrapped(|ui| {
+                for (category, label) in [
+                    ("note", "Notes"), ("gear", "Gear"), ("judgement", "Judgement"),
+                    ("combo", "Combo"), ("coolbomb", "Coolbomb"),
+                ] {
+                    if category == "coolbomb" && !self.independent_coolbomb { continue; }
+                    if ui.selectable_label(self.category == category, label).clicked() && self.category != category {
+                        self.category = category;
+                        self.search.clear();
+                    }
                 }
-            }
+            });
             let search_hint = if self.category == "note" { "Search name, 球 or 砖" } else { "Search skins" };
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(search_hint));
-            let ready = self.selected_asset.is_some() && self.loading.is_none() && self.original_loading.is_none();
-            if self.category == "note" {
-                if ui.add_enabled(ready, egui::Button::new("Load selected note")).clicked() {
-                    self.start_original();
+            let ready = self.loading.is_none();
+            ui.add_enabled_ui(ready, |ui| {
+                let picked = self.current_asset().map(str::to_owned);
+                let summary = picked.as_deref().map_or("osu! default", |name| {
+                    if name == catalog::CUSTOM_NOTE { "Custom notes" }
+                    else { respect2mania::layout::component_name(self.category, name) }
+                });
+                if self.catalog.is_some() {
+                    ui.horizontal(|ui| {
+                        let previous = ui.button("‹").on_hover_text("Previous component").clicked();
+                        let width = (ui.available_width() - 27.0).max(0.0);
+                        let pending = self.category == "note" && self.requested_note.is_some();
+                        let title = if pending { format!("Loading {summary}…").into() } else { std::borrow::Cow::Borrowed(summary) };
+                        ui.add_sized(vec2(width, 18.0), egui::Label::new(title.as_ref()).truncate());
+                        let next = ui.button("›").on_hover_text("Next component").clicked();
+                        if previous || next { self.cycle_component(next); }
+                    });
                 }
-            } else if ui.add_enabled(ready, egui::Button::new("Use selected component")).clicked() {
-                self.select_export_component();
-            }
-            if self.original_loading.is_some() {
-                ui.spinner();
-            }
-            if ui.add_enabled(self.original_loading.is_none(), egui::Button::new("Use custom notes")).clicked() {
-                self.use_custom();
-            }
-            ui.label(match &self.original {
-                Some(original) => format!("Active: {}", original.name),
-                None => "Active: custom notes".into(),
+                if self.category == "note" && ui.selectable_label(
+                    matches!(self.notes, NoteArtwork::Custom) && self.requested_note.is_none(),
+                    "Custom notes",
+                ).clicked() {
+                    self.select_component(Some(catalog::CUSTOM_NOTE.into()));
+                }
+                if self.catalog.is_some() && ui.selectable_label(self.current_asset().is_none(), "osu! default").clicked() {
+                    self.select_component(None);
+                }
+                if let Some((catalog, aa)) = self.catalog.as_ref().zip(self.aa.as_deref()) {
+                    let selected = self.current_asset().map(str::to_owned);
+                    if let Some(name) = self.skin_library.show(
+                        ui, aa, &self.tpk, &catalog[self.category], selected.as_deref(), &self.search, self.category,
+                    ) {
+                        self.select_component(Some(name));
+                    }
+                } else {
+                    ui.small("Load your local game to browse its catalog.");
+                }
             });
-            if let Some((catalog, aa)) = self.catalog.as_ref().zip(self.aa.as_deref()) {
-                self.skin_library.show(ui, aa, &self.tpk, &catalog[self.category], &mut self.selected_asset, &self.search, self.category);
-            } else {
-                ui.small("Load your local game to browse its catalog.");
-            }
         }).response.rect.intersect(ui.clip_rect());
         (locate, library)
     }
     fn right(&mut self,ui:&mut egui::Ui) {
         ui.heading("Note export");
-        ui.add_enabled_ui(self.original.is_none(),|ui|{
+        ui.add_enabled_ui(matches!(self.notes, NoteArtwork::Custom),|ui|{
         ui.horizontal(|ui|{
             ui.selectable_value(&mut self.design.shape,Shape::Ball,"Ball");
             ui.selectable_value(&mut self.design.shape,Shape::Brick,"Brick");
@@ -744,7 +900,7 @@ impl Workbench {
         egui::CollapsingHeader::new("Per-lane palette").show(ui,|ui|{
             for (i,track) in tracks.iter_mut().enumerate(){
                 ui.label(format!("Lane {}",i+1));
-                ui.add_enabled_ui(self.original.is_none(),|ui|ui.horizontal(|ui|{
+                ui.add_enabled_ui(matches!(self.notes, NoteArtwork::Custom),|ui|ui.horizontal(|ui|{
                     ui.selectable_value(&mut track.shape,None,"Default");
                     ui.selectable_value(&mut track.shape,Some(Shape::Ball),"Ball");
                     ui.selectable_value(&mut track.shape,Some(Shape::Brick),"Brick");
@@ -792,10 +948,9 @@ impl Workbench {
             && !self.independent_coolbomb && self.category == "coolbomb"
         {
             self.category = "note";
-            self.selected_asset = None;
+            self.search.clear();
         }
-        let note = self.original.as_ref().map_or(catalog::CUSTOM_NOTE, |note| note.name.as_str());
-        let effect = self.selected_coolbomb(note).map(|name| respect2mania::layout::component_name("coolbomb", name));
+        let effect = self.selected_coolbomb(self.notes.name()).map(|name| respect2mania::layout::component_name("coolbomb", name));
         let mut clear_effect = false;
         ui.horizontal(|ui| {
             ui.label(format!("Coolbomb: {}", effect.unwrap_or("osu! default")));
@@ -836,7 +991,8 @@ impl Workbench {
             .on_hover_text("Clear for the osu!stable health bar beside the right decoration.");
         ui.separator();
         ui.label("Original Fever / Clear sound presets");
-        if ui.add_enabled(self.aa.is_some()&&self.loading.is_none()&&self.sound_loading.is_none(),egui::Button::new("Scan local sound packs")).clicked(){
+        let scan_label = if self.sound_index.is_some() { "Rescan local sound packs" } else { "Scan local sound packs" };
+        if ui.add_enabled(self.aa.is_some()&&self.loading.is_none()&&self.sound_loading.is_none(),egui::Button::new(scan_label)).clicked(){
             self.start_sound_scan();
         }
         if self.sound_loading.is_some(){ui.spinner();}
@@ -869,7 +1025,8 @@ impl Workbench {
     }
 
     fn export_controls(&mut self, ui: &mut egui::Ui, step: Option<Step>) -> (Rect, Rect) {
-        let ready = self.export_loading.is_none() && self.loading.is_none() && self.original_loading.is_none();
+        let ready = self.export_loading.is_none() && self.loading.is_none();
+        let skin_ready = ready && self.requested_note.is_none() && self.sound_loading.is_none();
         let modes = ui.add_enabled_ui(onboarding::allows(step, Step::Modes), |ui| {
             ui.label("Export modes");
             for group in 0..2 {
@@ -888,7 +1045,7 @@ impl Workbench {
             }
             let width = ui.available_width();
             let export = theme::action("Export skin .osk…").min_size(vec2(width, 30.0));
-            if ui.add_enabled(ready, export).clicked() {
+            if ui.add_enabled(skin_ready, export).clicked() {
                 self.choose_export_file(ExportKind::Skin);
             }
         }).response.rect;
@@ -990,21 +1147,22 @@ impl Workbench {
         });
         let speed = (self.original_gear_speed * 10.0).round() as u16;
         self.original_preview_effects.hit_explosions = self.components.hit_explosions;
-        let request = self.aa.as_ref().zip(self.catalog.as_ref()).map(|(aa, catalogue)| {
-            let note = self.original.as_ref().map_or_else(|| "NoteTradition".into(), |note| note.name.clone());
-            let coolbomb = self.selected_coolbomb(&note).map(str::to_owned);
+        let request = self.aa.as_ref().map(|aa| {
+            let note = match &self.notes {
+                NoteArtwork::Original(note) => Some(note.name.as_str()),
+                _ => None,
+            };
+            let coolbomb = self.selected_coolbomb(note).map(str::to_owned);
             original_stage::Request {
                 aa: aa.clone(), schema: self.tpk.trim().to_owned(),
                 gear: self.components.gear.clone(), gear_variant: self.components.gear_variant, mode: self.original_gear_mode,
                 decorations: self.decoration_choices(),
-                note,
-                judgement: self.components.judgement.clone().or_else(|| {
-                    catalogue["judgement"].iter().find(|asset| asset.name == "JudgementPixelArt").map(|asset| asset.name.clone())
-                }),
+                note: note.map(str::to_owned),
+                judgement: self.components.judgement.clone(),
                 coolbomb,
             }
         });
-        if self.original_gear.as_ref().map(|preview| &preview.request) != request.as_ref() {
+        if self.requested_note.is_none() && self.original_gear.as_ref().map(|preview| &preview.request) != request.as_ref() {
             self.original_gear = request.zip(self.catalog.as_ref()).and_then(|(request, catalog)| {
                 original_stage::OriginalStagePreview::start(request, catalog, ui.ctx(), speed, self.original_note_colours, self.original_preview_effects)
             });
@@ -1013,7 +1171,7 @@ impl Workbench {
             original.show(ui, speed, &mut self.original_note_colours, &mut self.original_preview_effects, &mut self.original_demo_options);
             (original.take_fever_trigger(), original.take_clear_trigger())
         } else {
-            ui.label("Load the DJMAX skin library.");
+            ui.label(if self.requested_note.is_some() { "Loading note artwork…" } else { "Load the DJMAX skin library." });
             (false, None)
         };
         if let Some((event, name)) = clear_triggered.zip(self.clear_sound.clone()) {
@@ -1026,7 +1184,7 @@ impl Workbench {
     }
 
     fn preview(&mut self, ui: &mut egui::Ui) {
-        let ready = self.textures.len() == self.keys && self.original_loading.is_none()
+        let ready = self.loading.is_none() && self.requested_note.is_none()
             && self.stage.as_ref().is_none_or(|stage| !stage.loading() || stage.scene().is_some());
         ui.horizontal(|ui| {
             ui.heading("osu!mania export preview");
@@ -1034,7 +1192,7 @@ impl Workbench {
             if self.practice.is_some() {
                 if ui.button("Stop").clicked() { self.stop_practice(); }
             } else {
-                if ui.add_enabled(ready, egui::Button::new("Practice")).clicked() {
+                if ui.add_enabled(ready && self.textures.len() == self.keys, egui::Button::new("Practice")).clicked() {
                     self.start_practice();
                 }
                 if ui.add_enabled(ready, egui::Button::new("Test hit")).clicked() {
@@ -1218,6 +1376,7 @@ impl Workbench {
             }
         }
         let mut caption = format!("{}K  ·  {}", self.keys, labels.join("  "));
+        if matches!(self.notes, NoteArtwork::Client) { caption.push_str("  ·  osu! default notes"); }
         if let Some(state) = practice {
             caption.push_str(&format!("  ·  {}x  ·  HP {:.0}%", state.combo, state.health * 100.0));
             if let Some(offset) = state.last_hit.and_then(|hit| hit.offset) {
@@ -1252,7 +1411,7 @@ impl Workbench {
             write_skin(&skin,&parent.join("gui-custom.osk"),"GUI smoke","Respect2Mania")?;
             practice::write_practice_chart(&practice::practice_chart(5)?,&parent.join("gui-practice.osz"))?;
             if self.smoke_original{
-                let original=self.original.as_ref().ok_or("Original fixture not loaded")?;
+                let NoteArtwork::Original(original) = &self.notes else { return Err("Original fixture not loaded".into()); };
                 let skin=original_note_skin(&original.source,&(1..=10).collect::<Vec<_>>(),&self.design,false,self.use_8k_lr())?;
                 write_skin(&skin,&parent.join("gui-original.osk"),"Original GUI fixture","Respect2Mania")?;
             }
@@ -1377,6 +1536,8 @@ fn main()->eframe::Result{
             if let Some(path) = options.game {
                 app.game = path.to_string_lossy().into_owned();
                 app.start_load(Some(path));
+            } else {
+                app.start_load(None);
             }
         }
         Ok(Box::new(app))

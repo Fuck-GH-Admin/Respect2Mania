@@ -16,6 +16,11 @@ pub const CATEGORIES: [(&str, &str); 5] = [
     ("coolbomb", "Coolbomb"), ("combo", "连击"),
 ];
 pub const CUSTOM_NOTE: &str = "NoteCustom";
+pub const DEFAULT_NOTE: &str = "NoteTradition";
+pub const DEFAULT_GEAR: &str = "GearBus";
+pub const DEFAULT_JUDGEMENT: &str = "JudgementPixelArt";
+pub const DEFAULT_COOLBOMB: &str = "CoolbombTradition";
+pub const DEFAULT_COMBO: &str = "ComboDefault";
 
 const SOURCE_PREFIXES: [(&str, &str); 10] = [
     ("note", "Skins/Notes/"), ("gear", "Gears/Prefabs/"),

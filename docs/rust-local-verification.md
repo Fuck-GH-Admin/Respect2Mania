@@ -294,3 +294,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 舞台使用固定的 16∶9 参考画面，缩放窗口时轨道、左右饰件和 HUD 共用同一比例。预览直接采用导出配置里的 `HitPosition`、`JudgementLine` 和轨道边线颜色。根据 osu!lazer 的长键位置逻辑，提前按下时音符仍向判定线移动，过线后首部才贴住判定线，中段按剩余范围裁切。漏接或提前松手后，长键在 60 毫秒内变暗。 [长键位置](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Objects/Drawables/DrawableHoldNote.cs) · [长键颜色](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyBodyPiece.cs)
 - 用 Linux 桌面实测 Arcaea／Summer／PixelArt 的上下滚和 Bus／Tradition／PixelArt 的下落，覆盖球形和砖形长键的提前按下、接住、提前松手和重新按住。用 `Test hit` 和点击外侧轨道验证试击。逐帧检查确认光柱松手后随时间收缩淡出，两类特效开关分别生效。 [键光的松手时间](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyColumnBackground.cs)
 - 60 项核心测试和 7 项 GUI 测试通过。Ubuntu 24.04 断网 AppImage 实测窗口及真实 Summer 4K／8K 导出，Windows 10 普通测试账号离线通过原版音符窗口自检及同一皮肤导出。两平台的归档逐字节一致，也与修改前的 Linux 归档一致。AppImage 为 6,195,704 字节，EXE 为 5,442,560 字节，Windows 清单为 `asInvoker`。候选包、截图、归档和日志位于 `test-results/rust-osk-feedback/`。
+
+## 工作台自动连接与皮肤选择
+
+- Linux 首次启动自动找到 Steam 安装并选中 Tradition、Bus、PixelArt、RESPECT 及默认 Fever、Clear 音效。连续单击 Alice、Arcaea、BlueArchive 后，工作台采用 BlueArchive。再次切换音符并选 `Custom notes` 后，预览保持自定义音符。Gear 的前后切换在 Bus 和 Cat 之间生效。`osu! default` 也已验证可省略该组件，Gear-only 导出包含键帽素材和三段默认原版 Ogg，由客户端提供音符图。
+- Linux 桌面默认组合生成的 4K 包有 1134 个条目。和显式启用默认音效的同配置 CLI 样包相比，所有素材逐字节一致，`skin.ini` 的作者字段使用各入口已有的署名。更换游戏路径、引导的上一步和跳过、在无 Steam 的断网环境导出内置音符均已验证，使用手册的两张截图已更新。
+- Windows 10 普通测试账号在断网环境使用模拟 Steam 清单自动定位真实素材副本，工作台启动后显示默认组合，并成功导出 4K。Windows 和 Linux 的无额外音效默认样包均有 1131 个条目，1117 个逐字节一致。其余 14 张光效和底饰 PNG 的最大通道差值为 1。Ubuntu 24.04 AppImage 为 6,199,800 字节，Windows EXE 为 5,440,512 字节，Windows 清单为 `asInvoker`。60 项核心、7 项 GUI 与 4 项 Unity 适配器测试通过。候选包、截图、样包和测试记录位于 `test-results/rust-library-flow/`。

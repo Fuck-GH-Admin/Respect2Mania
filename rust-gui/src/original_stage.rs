@@ -66,7 +66,7 @@ pub struct Request {
     pub gear: Option<String>,
     pub gear_variant: GearVariant,
     pub decorations: [DecorationChoice; 3],
-    pub note: String,
+    pub note: Option<String>,
     pub judgement: Option<String>,
     pub coolbomb: Option<String>,
     pub mode: usize,
@@ -246,11 +246,9 @@ impl OriginalStagePreview {
                 .find(|asset| &asset.name == name)
                 .cloned()
         });
-        let note = catalog
-            .get("note")?
-            .iter()
-            .find(|asset| asset.name == request.note)?
-            .clone();
+        let note = request.note.as_ref().and_then(|name| {
+            catalog.get("note")?.iter().find(|asset| &asset.name == name).cloned()
+        });
         let judgement = request.judgement.as_ref().and_then(|name| {
             catalog
                 .get("judgement")?
@@ -296,8 +294,12 @@ impl OriginalStagePreview {
                     if stop.load(Ordering::Relaxed) {
                         return Ok(());
                     }
-                    let root = store.load_prefab(&work.aa, &note)?;
-                    let notes = store.extract_original_note_scene(root, work.mode, Some(&stop))?;
+                    let notes = if let Some(note) = &note {
+                        let root = store.load_prefab(&work.aa, note)?;
+                        Some(store.extract_original_note_scene(root, work.mode, Some(&stop))?)
+                    } else {
+                        None
+                    };
                     let mut judgements = Default::default();
                     let mut coolbombs = Default::default();
                     if let Some(asset) = &judgement {
@@ -326,7 +328,7 @@ impl OriginalStagePreview {
                         }
                     };
                     let has_fever = fever.is_some();
-                    let stage = OriginalStage::new(gear, Some(notes), work.mode)?
+                    let stage = OriginalStage::new(gear, notes, work.mode)?
                         .with_decoration_gears(replaced_slots, decoration_gears)
                         .with_effects(judgements, coolbombs)
                         .with_fever(fever);
@@ -993,8 +995,9 @@ impl OriginalStagePreview {
                     }
                 }
             }
-            let note = respect2mania::layout::component_name("note", &self.request.note);
-            ui.small(note);
+            if let Some(note) = &self.request.note {
+                ui.small(respect2mania::layout::component_name("note", note));
+            }
             ui.label("Side notes");
             ui.color_edit_button_srgb(&mut colours.side);
             if self.request.gear.is_some() {

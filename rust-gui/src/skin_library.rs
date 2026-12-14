@@ -153,10 +153,10 @@ impl SkinLibrary {
         aa: &Path,
         schema: &str,
         assets: &[Asset],
-        selected: &mut Option<String>,
+        selected: Option<&str>,
         query: &str,
         category: &'static str,
-    ) {
+    ) -> Option<String> {
         let thumbnails = matches!(category, "note" | "gear" | "judgement" | "combo");
         if thumbnails {
             self.refresh(ui.ctx(), aa, schema);
@@ -192,13 +192,14 @@ impl SkinLibrary {
             ui.spacing().interact_size.y
         };
         let mut visible = Vec::new();
+        let mut clicked = None;
         egui::ScrollArea::vertical().id_salt(category).show_rows(
             ui,
             row_height,
             filtered.len(),
             |ui, rows| {
                 for &(asset, text) in &filtered[rows] {
-                    let selected_asset = selected.as_ref() == Some(&asset.name);
+                    let selected_asset = selected == Some(asset.name.as_str());
                     let preview = self.thumbnails.get(&asset.address).and_then(Option::as_ref);
                     let button = match preview {
                         Some(preview) => {
@@ -221,7 +222,7 @@ impl SkinLibrary {
                         )
                         .clicked()
                     {
-                        *selected = Some(asset.name.clone());
+                        clicked = Some(asset.name.clone());
                     }
                     if thumbnails && !self.thumbnails.contains_key(&asset.address) {
                         visible.push(asset.clone());
@@ -240,5 +241,6 @@ impl SkinLibrary {
                     .collect::<Vec<_>>(),
             );
         }
+        clicked
     }
 }
