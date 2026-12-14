@@ -2,34 +2,18 @@
 # Experimental dependency probe only. Never publish the built libraries from here.
 set -euo pipefail
 root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
+source "$root/packaging/rust/ffmpeg-settings.sh"
 work="$root/build/ffmpeg-probe"
 source="$work/source"
 prefix="$work/install"
 audit="$work/audit"
-version=8.1.4
-revision=b591b1fc0f69af869a2462963b96ef8aeeb456b6
 mkdir -p "$work" "$audit"
-if [[ ! -d "$source/.git" ]]; then
-  git init "$source"
-  git -C "$source" remote add origin https://github.com/FFmpeg/FFmpeg.git
-  git -C "$source" fetch --depth 1 origin "refs/tags/n$version"
-  git -C "$source" checkout --detach FETCH_HEAD
-fi
-actual="$(git -C "$source" rev-parse HEAD)"
-[[ "$actual" == "$revision" ]] || { echo "Unexpected FFmpeg revision: $actual" >&2; exit 1; }
-[[ -z "$(git -C "$source" status --porcelain --untracked-files=no)" ]] || { echo 'Modified FFmpeg source' >&2; exit 1; }
-printf '%s %s\n' "$version" "$revision" > "$audit/source.txt"
+prepare_ffmpeg_source "$source"
+printf '%s %s\n' "$ffmpeg_version" "$ffmpeg_revision" > "$audit/source.txt"
 
 mkdir -p "$work/build"
 cd "$work/build"
-set -- "--prefix=$prefix" \
-  --disable-all --disable-autodetect --disable-network \
-  --disable-programs --disable-doc --disable-debug \
-  --disable-static --enable-shared --enable-pic --enable-small \
-  --disable-gpl --disable-nonfree \
-  --enable-avutil --enable-avcodec --enable-avformat --enable-swscale \
-  --enable-demuxer=mov,matroska --enable-decoder=h264,vp8 \
-  --enable-parser=h264,vp8 --enable-protocol=file
+set -- "--prefix=$prefix" "${ffmpeg_flags[@]}"
 printf '%s\n' "$@" > "$audit/configure-options.txt"
 "$source/configure" "$@" | tee "$audit/configure-summary.txt"
 make -j"$(nproc)" > "$audit/build.log" 2>&1 || { tail -100 "$audit/build.log"; exit 1; }

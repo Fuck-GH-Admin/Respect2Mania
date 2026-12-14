@@ -1103,6 +1103,33 @@ impl eframe::App for Workbench{
         self.finish_smoke(ctx);
     }
 }
+fn window_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size(Vec2::new(1120.0, 760.0))
+            .with_min_inner_size(Vec2::new(900.0, 540.0)),
+        #[cfg(windows)]
+        wgpu_options: windows_graphics(),
+        ..Default::default()
+    }
+}
+
+#[cfg(windows)]
+fn windows_graphics() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+
+    WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
+            instance_descriptor: wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::DX12,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 fn main()->eframe::Result{
     let args:Vec<_>=std::env::args_os().skip(1).collect();
     if args.len()==1&&args[0]=="--version"{println!("Respect2Mania GUI v{} (Rust dev)",env!("CARGO_PKG_VERSION"));return Ok(());}
@@ -1116,7 +1143,5 @@ fn main()->eframe::Result{
     let (smoke,fixture)=if args.len()==2&&args[0]=="--smoke"{(Some(PathBuf::from(&args[1])),None)}
         else if args.len()==3&&args[0]=="--smoke-original"{(Some(PathBuf::from(&args[1])),Some(PathBuf::from(&args[2])))}
         else if args.is_empty(){(None,None)}else{eprintln!("Usage: respect2mania-gui [--note-export <game> <note> <output.osk> | --smoke report.txt | --smoke-original report.txt fixture.bundle]");std::process::exit(2)};
-    let options=eframe::NativeOptions{renderer:eframe::Renderer::Glow,
-        viewport:egui::ViewportBuilder::default().with_inner_size(Vec2::new(1120.0,760.0)).with_min_inner_size(Vec2::new(900.0,540.0)),..Default::default()};
-    eframe::run_native("Respect2Mania Rust dev",options,Box::new(move|cc|Ok(Box::new(Workbench::new(cc,smoke,fixture)))))
+    eframe::run_native("Respect2Mania Rust dev",window_options(),Box::new(move|cc|Ok(Box::new(Workbench::new(cc,smoke,fixture)))))
 }

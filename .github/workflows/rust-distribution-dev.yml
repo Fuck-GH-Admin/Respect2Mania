@@ -10,6 +10,9 @@ on:
       - 'rust-video/**'
       - 'experiments/unity-probe/**'
       - 'packaging/rust/**'
+      - 'packaging/respect2mania.desktop'
+      - 'packaging/respect2mania.png'
+      - 'packaging/verify_windows_manifest.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/rust-distribution-dev.yml'
@@ -87,4 +90,49 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: respect2mania-rust-linux-candidate
+          path: build/distribution/
+
+  windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install the Windows cross-build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-mingw-w64-x86-64 nasm xz-utils python3-venv
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup target add --toolchain 1.99.0 x86_64-pc-windows-gnu
+          python3 -m venv build/audit-python
+          build/audit-python/bin/pip install pefile==2024.8.26
+          echo "$PWD/build/audit-python/bin" >> "$GITHUB_PATH"
+      - name: Build the pinned Windows media libraries
+        run: |
+          bash packaging/rust/prepare-miniaudio.sh
+          bash packaging/rust/ffmpeg-minimal-windows.sh
+      - name: Build the full workbench and portable x64 EXE
+        env:
+          RUSTUP_TOOLCHAIN: '1.99.0'
+          MINIAUDIO_DIR: ${{ github.workspace }}/build/miniaudio-source
+          FFMPEG_DIR: ${{ github.workspace }}/build/ffmpeg-windows/install
+          FFMPEG_SOURCE_DIR: ${{ github.workspace }}/build/ffmpeg-probe/source
+          CARGO_TARGET_DIR: ${{ github.workspace }}/build/distribution-target
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+        run: |
+          target=x86_64-pc-windows-gnu
+          cargo build --release --locked --features video --target "$target" --manifest-path rust-gui/Cargo.toml
+          bash packaging/rust/windows-exe.sh "$CARGO_TARGET_DIR/$target/release/respect2mania-gui.exe" \
+            build/distribution/Respect2Mania-windows-x86_64.exe
+          mkdir -p build/distribution/ffmpeg-source
+          git -C "$FFMPEG_SOURCE_DIR" archive --prefix=ffmpeg-8.1.4/ --format=tar.gz HEAD \
+            > build/distribution/ffmpeg-source/ffmpeg-8.1.4.tar.gz
+          sed 's/--prefix=.*/--prefix=install/' build/ffmpeg-windows/audit/configure-options.txt \
+            > build/distribution/ffmpeg-source/configure-options.txt
+          cp build/ffmpeg-windows/audit/{source,configure-summary,shared-library-size}.txt \
+            build/distribution/ffmpeg-source/
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: respect2mania-rust-windows-candidate
           path: build/distribution/

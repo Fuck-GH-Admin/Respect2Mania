@@ -1,17 +1,17 @@
-# Rust 重构：本机待验收清单
+# Rust 重构本机验收记录
 
 本机真实资源/客户端测试与开发 CI 分离。未实际执行的项目不得标记通过。使用合法安装的本地 DJMAX，只读游戏资源；不提交或上传商业游戏文件。人工验收不阻塞不依赖游戏数据的开发。
 
 | ID | 范围 | 当前状态 / 复验方式 |
 | --- | --- | --- |
-| LOCAL-01 | Windows/Linux Steam 自动发现 | 待测；运行 cargo run --release -- --locate，与实际游戏路径对照，包含额外盘、Flatpak/Snap |
-| LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 待测；运行 scripts/verify_rust_catalog.py --binary <Rust开发二进制> --game <安装目录> --report <本地报告>，对照 Python 五类目录 |
+| LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam 实际安装、Windows 普通账号的 Steam 注册表与外部库目录通过。Flatpak/Snap 和 Windows 真实 Steam 安装待测 |
+| LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 本机目录五类条目与 Python 基准逐项一致 |
 | LOCAL-03 | UnityFS 真实 bundle 目录/随机读 | 待测；--bundle-info <本地.bundle>，对照 bundle.py 的 Archive.entries；后续加入跨块数据 hash 差分 |
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 合成对象图/原版 note/effects/字体已运行；真实 Unity 脚本、TPK、SpriteAtlas、紧密网格/UV、BC7/ASTC 和实际像素差分待验收 |
-| LOCAL-05 | 视频和音频 | Linux 已验证实际 BGA、失败视频和原版 Ogg 的独立预览及示范谱联动。双平台 miniaudio null 回调通过。物理设备延迟和 Windows 视频播放待验收 |
-| LOCAL-06 | OSK 与客户端兼容 | 原版 85 套音符、92 套 Gear 及独立效果已通过本机抽取或渲染测试。1K–10K 样包通过归档和配置对照。osu!stable 与 osu!lazer 的完整实打、血条与上下滚验收待完成 |
-| LOCAL-07 | GUI 和性能 | 双平台开发构建和 Linux 原版、自定义及音频窗口实测通过。原版演出的开场、失败、通关与结算已有本机记录。完整功能、中文和输入、硬件后端及性能继续验收 |
-| LOCAL-08 | 最终发行 | 实现未完成；完整 EXE/AppImage、干净系统离线运行、总包 <= 10,000,000 字节、许可证与依赖清单 |
+| LOCAL-05 | 视频和音频 | Linux 已验证实际 BGA、失败视频和原版 Ogg 的预览及示范谱联动。Windows 已验证 BGA、失败视频解码和原版 Ogg 导出。双平台 miniaudio null 回调通过。物理设备延迟待验收 |
+| LOCAL-06 | OSK 与客户端兼容 | 原版 85 套音符、92 套 Gear 及独立效果已通过本机抽取或渲染测试。1K–10K 样包通过归档和配置对照。Linux 隔离客户端已实测下落和上滚。Windows 客户端结果见文末 |
+| LOCAL-07 | GUI 和性能 | Linux 和 Windows 完整工作台已实测启动及预览。原版演出的开场、失败、通关与结算已有本机记录。中文输入、硬件后端及性能继续验收 |
+| LOCAL-08 | 发行候选 | Ubuntu 24.04 AppImage 与 Windows x64 EXE 均在 10,000,000 字节以内，已离线启动并导出真实皮肤。正式发行需完成客户端验收 |
 
 不得用上述表格中的“待测”作为停止实现其他独立模块的理由。记录每次实际测试的版本、命令、平台、结果和证据链接，敏感路径按需脱敏。
 
@@ -259,3 +259,12 @@ Linux 工作台验证了 Bus 基础 Gear、Alice 左饰、关闭右饰和 Arcaea
 用 Arcaea／Tradition／PixelArt 的上滚样包实测了八条普通轨道和十条普通轨道。osu!stable b20261118.1 使用传统血条样包，Auto 完成 8K 上滚。osu!lazer 2026.804.2.0 使用原位血条样包，Auto 完成 10K 上滚并得到 1,000,000 分。实机画面显示了顶部饰件、长键、轨道光效和判定。样包及客户端证据位于 `test-results/rust-client-compat/`。
 
 Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本机编译的候选需要 glibc 2.43，换成 Ubuntu 24.04 编译后使用 glibc 2.39。断网容器通过了命令行启动、原生窗口、自定义皮肤、对照谱和真实 Bus／Summer 4K 导出。后者的 1019 项文件名、字节长度和 CRC 与本机开发版一致。相同的四个共享库也通过了本机原版 BGA 和失败视频的解码与前后跳转测试。包体清单、实际运行日志和候选包位于 `test-results/rust-distribution/`。
+
+## Windows 10 普通账号离线复测
+
+测试系统为 Windows 10 22H2 x64。使用独立标准账号，通过该账号的 Steam 注册表和 `libraryfolders.vdf` 定位到只读测试盘中的 DJMAX 安装。盘中使用本机安装的原版素材。工作台、两套 osu! 测试配置和产物都保存在测试账号中。
+
+- 完整 EXE 为 5,352,960 字节，清单为 `asInvoker`。离线通过版本查询、组件解包和 GUI 自检。工作台能识别库、显示音符缩略图、扫描 Fever/Clear 音效并播放原版 BGA 和失败视频。
+- 用单文件 EXE 和 Ubuntu 24.04 AppImage 分别离线生成 Bus／Summer 4K。两包各有 1022 项，包含 Gear 原位血条布局和三段原版 Ogg。逐个文件对比 SHA-256，有 1016 项一致。其余六张底饰帧各有一个像素的通道值相差 1。检查运行时或样包时分别使用 `test-results/rust-client-compat/windows/` 和 `test-results/rust-distribution/ubuntu24/current-offline/` 中的记录。
+- osu!lazer 2026.1117.0 在 Windows 测试账号下导入此包及 4K 对照谱。实机截图显示了 Bus 饰件、原位血条和 Summer 球形音符，Autoplay 取得 1,000,000 分和 100.00% 准确率。
+- 同一 EXE 用 `--legacy-health` 导出的 4K 包通过全部 1018 项 CRC 检查。该包导入 Linux 的隔离 osu!stable b20261118.1 后实际显示了球形长键、键光、Bus 底饰和右侧传统血条，Autoplay 取得 1,000,000 分和 100.00% 准确率。Windows 虚拟机上的官方 stable 客户端停在创建图形上下文，尚未执行原生 Windows stable 的导入和打歌验收。对应证据在 `test-results/rust-client-compat/stable/` 与 `test-results/rust-client-compat/windows/`。

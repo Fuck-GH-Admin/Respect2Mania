@@ -42,7 +42,7 @@ jobs:
           else
             echo "MINIAUDIO_DIR=$PWD/build/miniaudio-source" >> "$GITHUB_ENV"
           fi
-      - name: Build glow-only workbench and audit
+      - name: Build the native workbench and audit the target renderer
         run: |
           rustup toolchain install 1.99.0 --profile minimal
           mkdir -p build/gui-audit
