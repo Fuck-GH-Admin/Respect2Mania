@@ -35,7 +35,7 @@ Rust 工作台的操作、命令行示例和配图见[使用手册](docs/rust-us
 2. 左侧、右侧和底部饰件默认跟随 Gear 一起切换。在右侧开启「取消绑定饰件」，可以留在 DJMAX 预览里分别替换三处饰件。混搭沿用各饰件在原预制体里的尺寸和位置，分数、键光与 SIDE TRACK 继续来自所选 Gear。
 3. 勾选要导出的键数并导出 OSK。皮肤和文件默认按「Gear + 音符 + 判定 + 连击」命名，名称栏和保存对话框都可以修改。osu! 会按目标客户端的判定规则游玩。
 
-导出默认勾选 4K、5K、6K、8K，可以另外勾选 1K、2K、3K、7K、9K 和 10K。新增键数从 DJMAX 普通按键的贴图重排，奇数键布局会使用 5B 的中键素材。DJMAX 的 SIDE TRACK 只在原版预览出现，Gear 左右饰件仍可以随包导出。osu!stable 的常规单舞台键数为 1K–9K，10K 单舞台使用 osu!lazer。 [stable 键数选项](https://osu.ppy.sh/wiki/en/Gameplay/Game_modifier/xK) · [lazer 单舞台定义](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/ManiaRuleset.cs)
+导出默认勾选 4K、5K、6K、8K，可以另外勾选 1K、2K、3K、7K、9K 和 10K。新增键数从 DJMAX 普通按键的贴图重排，奇数键布局会使用 5B 的中键素材。DJMAX 的 SIDE TRACK 只在原版预览出现，Gear 左右饰件仍可以随包导出。osu!stable 和 osu!lazer 都可以在原生 10K 谱面上使用导出的单舞台布局。 [osu!stable 舞台布局字段](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania) · [lazer 单舞台定义](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/ManiaRuleset.cs)
 
 8K 默认用 6B 普通键素材排成八条等宽轨道。勾选「8K 使用 DJMAX L／R 素材」可将 8B 的两侧大键贴图用在最外两列，osu!mania 的列宽和输入规则照常。命令行用 `--djmax-8k-lr` 打开此选项。无键帽的 Gear 会使用透明键帽；带按下贴图的 Gear 会保留对应反馈，并按重排后的列宽缩放。 [lazer 普通列与特殊列](https://github.com/ppy/osu/blob/master/osu.Game.Rulesets.Mania/Beatmaps/StageDefinition.cs)
 
@@ -83,7 +83,7 @@ OSK 预览的「下落」和「上滚」也决定导出的舞台布置。上滚�
 
 开启「长饰件使用短循环」可减轻 osu! 加载大型皮肤时的内存压力。超过 8 秒的舞台动画会以标准分辨率循环前 8 秒，OSK 预览采用同样的时长。命令行用 `--short-stage-loop`。
 
-底饰帧很多、同时使用多种舞台布局时，导出会给每套动画单独使用一个子目录，沿用原来的帧顺序和循环时长。若 osu!stable 导入特别大的皮肤包后退出，重开客户端并选择刚导入的皮肤。
+底饰帧很多、同时使用多种舞台布局时，导出会给每套动画单独使用一个子目录，沿用原来的帧顺序和循环时长。工作台和命令行会在导出含大量贴图的包后给出提示。若 osu!stable 首次导入后退出，重开客户端并选择刚导入的皮肤。
 
 右侧「导出设置」可单独关闭「击中爆光」和「轨道键光」。前者控制短键、长键击中的 Coolbomb，后者控制按住键时亮起的光束。默认两项都开启，可先在「OSK 预览」里点「试玩」比较效果，再导出。关闭时包内会写入透明贴图，防止 osu! 补回默认光效。命令行分别用 `--no-hit-explosions` 和 `--no-stage-lights`。 [osu!mania 光效素材](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#lighting)
 

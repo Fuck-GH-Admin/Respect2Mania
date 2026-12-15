@@ -10,6 +10,9 @@ use std::path::{Path,PathBuf};
 use std::sync::Arc;
 use zip::{write::SimpleFileOptions,CompressionMethod,ZipWriter};
 
+pub const STABLE_IMPORT_RESTART_WARNING: &str =
+    "This skin has many images. If osu!stable closes after importing it, reopen osu! and select the installed skin.";
+
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput,message) }
 fn zip_error(error: zip::result::ZipError) -> io::Error { io::Error::other(error) }
 fn one_line(s:&str)->String { s.lines().collect::<Vec<_>>().join(" ").trim().replace("//","/") }
@@ -25,6 +28,12 @@ pub struct Skin {
     pub health_hud: Option<crate::gear::HealthHud>,
 }
 impl Skin {
+    pub fn may_require_stable_restart(&self) -> bool {
+        // A first-import failure was reproduced in stable with 28,800 PNG entries.
+        let image_count = self.images.len() + self.encoded_images.len();
+        image_count >= 28_800
+    }
+
     /// Resolve a legacy sprite, preferring high-resolution art and frame zero
     /// of an animation when a static sprite isn't present.
     pub fn preview_image(&self, name: &str) -> io::Result<Option<(Arc<RgbaImage>, u32)>> {
@@ -77,6 +86,10 @@ fn mania_row(mode: usize, upscroll: bool) -> io::Result<Vec<(String, String)>> {
     let mut row = Vec::new();
     pair(&mut row, "ColumnStart", 320 - widths.iter().sum::<u32>() / 2);
     pair(&mut row, "ColumnWidth", widths.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+    if mode == 10 {
+        // The exported Gear frames one playfield. Stable otherwise splits 10K into two.
+        pair(&mut row, "SplitStages", 0);
+    }
     for (key, value) in [("HitPosition", "405"), ("JudgementLine", "1"), ("NoteBodyStyle", "0"),
         ("NoteFlipWhenUpsideDownT", "1"), ("KeysUnderNotes", "1")]
     {

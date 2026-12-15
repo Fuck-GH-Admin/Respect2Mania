@@ -1005,7 +1005,14 @@ impl Workbench {
                     let index=sound_index.as_ref().ok_or("Scan local sound packs before export")?;
                     index.add_to_skin(&mut skin,fever_sound.as_deref(),clear_sound.as_deref())?;
                 }
-                write_skin_file(&skin,&path,&name,"Respect2Mania").map(|path|(path,warnings)).map_err(|e|e.to_string())
+                let path = write_skin_file(&skin, &path, &name, "Respect2Mania").map_err(|e| e.to_string())?;
+                if skin.may_require_stable_restart() {
+                    warnings.insert(0, tr(
+                        respect2mania::osk::STABLE_IMPORT_RESTART_WARNING,
+                        "这个皮肤包包含大量贴图。若 osu!stable 导入后退出，请重开 osu! 并选择已安装的皮肤。",
+                    ).into());
+                }
+                Ok((path, warnings))
             })();
             let _=send.send(result);
         });

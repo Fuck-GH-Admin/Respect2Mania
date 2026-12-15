@@ -1,7 +1,7 @@
 use respect2mania::gear::{apply_gear, Gear, KeyPair};
 use respect2mania::layout::{automatic_skin_name,column_widths,skin_filename,source_lanes};
 use respect2mania::note_design::{custom_note_parts,transform_lane,NoteDesign,Shape,TrackDesign};
-use respect2mania::osk::{archive_bytes,custom_skin,default_note_skin,write_skin,write_skin_file};
+use respect2mania::osk::{archive_bytes,custom_skin,default_note_skin,write_skin,write_skin_file,Skin};
 use std::io::{Cursor,Read};
 use std::sync::Arc;
 use image::{Rgba,RgbaImage};
@@ -46,6 +46,9 @@ fn custom_1_to_10k_zip_png_and_configuration(){
     let ini=std::str::from_utf8(&ini[3..]).unwrap();
     assert!(ini.contains("Name: Test Name\r\n"));assert!(ini.contains("Colour1: 30,35,70,255\r\n"));
     assert_eq!(ini.matches("[Mania]").count(),10);assert_eq!(ini.matches("UpsideDown: 1").count(),10);
+    let ten_keys = ini.split("[Mania]\r\n").find(|row| row.starts_with("Keys: 10\r\n")).unwrap();
+    assert!(ten_keys.lines().any(|line| line == "SplitStages: 0"));
+    assert_eq!(ini.matches("SplitStages:").count(), 1);
     for (filename,img) in &skin.images{
         let mut png=Vec::new();archive.by_name(filename).unwrap().read_to_end(&mut png).unwrap();
         assert_eq!(image::load_from_memory_with_format(&png,image::ImageFormat::Png).unwrap().to_rgba8(),**img);
@@ -71,6 +74,17 @@ fn archives_sound_without_images() {
     let mut sound = Vec::new();
     archive.by_name(sound_path).unwrap().read_to_end(&mut sound).unwrap();
     assert_eq!(sound, sample);
+}
+
+#[test]
+fn stable_import_warning_counts_each_archived_png() {
+    let mut skin = Skin::default();
+    let encoded = Arc::new(Vec::new());
+    skin.encoded_images.extend((0..28_799).map(|frame| (format!("stage-{frame}.png"), encoded.clone())));
+    assert!(!skin.may_require_stable_restart());
+
+    skin.images.insert("note.png".into(), Arc::new(RgbaImage::new(1, 1)));
+    assert!(skin.may_require_stable_restart());
 }
 
 #[test]

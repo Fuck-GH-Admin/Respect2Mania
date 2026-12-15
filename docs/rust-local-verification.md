@@ -459,3 +459,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 提交 `cf2745e` 的候选工作流完成 Linux、Windows 和原生 Windows 成品自检。Linux AppImage 为 6,347,256 字节，glibc 基线 2.39。Windows EXE 为 5,591,552 字节，清单为 `asInvoker` 且 `uiAccess=false`。本机独立断网的 AppImage 还从真实 DJMAX 导出 4K、8K、10K 的 Summer 短循环样包，2,144 项全部通过 ZIP CRC，每套底饰保留 480 帧。CI 的 Windows 成品自检使用合成资源。 [双平台候选工作流](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49481370432)
 - 另用 Windows 10 虚拟机新建的普通账号运行同一 CI EXE。工作台通过该账号的 Steam 注册表路径和 ACF 找到本机 DJMAX 资源的副本，真实素材列表、窗口、预览、试玩文件，以及 4K、8K、10K 短循环导出均通过。Windows 输出的 2,144 个 ZIP 条目全部通过 CRC。与 Linux 样包比较，移除测试名称后的 `skin.ini` 和 2,143 项素材路径一致。1,177 个素材文件字节相同，剩余 966 个文件的预乘 RGBA 差异最多为 8 位色阶中的 1 级。
 - Windows 原生 lazer 从该 EXE 的输出导入了皮肤，96 张不同底饰贴图均与归档中的 SHA-256 相符。以这份皮肤从头跑完 4K 的 130 秒 Auto 对照谱，获得 1,000,000 分、100% 准确率、262 连击，实机确认了底饰、判定、轨道键光和球形音符。原生 stable 完成官方更新，但独立客户端启动时仍无法创建图形上下文。分别尝试了默认、兼容和进程本地的软件 OpenGL，均未开始导入。Windows 测试日志和截图位于 `test-results/rust-stage-folder-qa/windows-native/`。
+
+## osu!stable 大包首次导入和 10K 舞台
+
+- 在 Wine stable b20261118.1 中，28,800 张合成 PNG 全部安装并通过 CRC 后出现 `StackOverflowException`。另外两份 50,400 张对照包也复现了异常。一份只引用单张静态底饰，另一份将 `skin.ini` 放到 ZIP 末尾。两份包的所有动画帧都已安装并通过 CRC。这将故障定位到导入后的客户端处理阶段，具体调用栈尚未取得。
+- 一份 12 帧的红蓝底饰样包设为 `AnimationFramerate: 6`，在 stable 录制 12 秒并取样 720 帧，完整色块持续时间的中位数是 0.1 秒，对应 60 FPS。完整导出继续保留原帧数。GUI 和 CLI 在成功导出包含至少 28,800 个 PNG 条目的皮肤时提示首次导入后退出的恢复方法。这个条数来自复现样包，客户端在其他环境中的触发条件仍待核实。对照包、录屏取样和 CRC 日志位于 `test-results/rust-stage-folder-qa/stable-frame-diagnostics/`。
+- 用 Windows EXE 导出的 Summer Gear 短循环包及同一份 10K 对照谱，在 Wine stable 里对照两份皮肤。原配置拆成两个 5K 舞台并重复了边框和底饰。只在 `Keys: 10` 配置中写入 `SplitStages: 0` 后，两侧边框包住连续的十列，底饰只绘制一次。Rust 导出器现在为 10K 统一写入该字段。对照截图位于 `test-results/rust-stage-folder-qa/Summer-10K-unspecified-Diagnostics/` 和 `Summer-10K-unified-Diagnostics/`。 [osu!stable 舞台布局字段](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania)

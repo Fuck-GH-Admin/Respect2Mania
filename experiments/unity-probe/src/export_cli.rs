@@ -320,7 +320,11 @@ impl Command {
                 self.components.combo.as_deref(),
             )
         });
-        osk::write_skin(&skin, output, &title, "DJMAX RESPECT V").map_err(|e| e.to_string())
+        let path = osk::write_skin(&skin, output, &title, "DJMAX RESPECT V").map_err(|e| e.to_string())?;
+        if skin.may_require_stable_restart() {
+            eprintln!("{}", osk::STABLE_IMPORT_RESTART_WARNING);
+        }
+        Ok(path)
     }
 }
 
