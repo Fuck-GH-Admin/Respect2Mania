@@ -2177,6 +2177,7 @@ version = "0.1.11"
 dependencies = [
  "image",
  "lz4_flex 0.11.6",
+ "rustix 1.1.6",
  "serde",
  "texture2ddecoder",
  "windows-sys 0.59.0",

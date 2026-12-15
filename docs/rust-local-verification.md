@@ -504,3 +504,8 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - `dbfe23a` 对不同的舞台帧并行执行合成、缩放和 PNG 编码，按原帧顺序写回并应用分辨率回退。最多四个处理线程，图像尺寸较大时会限制并行数。图像和时序规则保持一致。
 - 在同一台 Ryzen 5 5600 上，将两版进程都限定在同一组四个物理核心。Summer 4K／10K 完整 120 秒包的总耗时从 189.93 秒降到 151.92 秒，舞台生成从 146.72 秒降到 106.93 秒，峰值常驻内存增加约 17 MiB。Bus 4K／8K 的上滚和侧饰动画导出从 52.44 秒降到 27.66 秒，峰值常驻内存增加约 75 MiB。两组样包均与旧版逐字节一致。单核导出的 Summer 4K／10K 短循环样包也与基准一致。计时、校验及复跑脚本见 `test-results/rust-stage-parallel/`。
 - Linux 核心测试通过 72 项，覆盖并行任务期间的分辨率回退和帧顺序。Windows GNU 核心编译通过。Linux AppImage 为 6,375,928 字节，Windows EXE 为 5,602,304 字节，清单为 `asInvoker` 且 `uiAccess=false`。双平台候选包的成品自检通过。 [GitHub Actions 候选构建](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49521551419)
+
+## Linux 移动盘保存
+
+- 在私有挂载命名空间中用旧版重现了 exFAT 的导出失败。Linux 改用同目录原子重命名，目标已存在时保留原文件。应用复用 GUI 已有的 Rustix 版本，在 Linux 核心中启用文件系统与标准库接口。 [Linux 重命名接口](https://man7.org/linux/man-pages/man2/rename.2.html)
+- 普通用户在实际挂载的 exFAT 和 FAT32 测试卷上保存了中文文件名的 `.osk` 和 `.osz`，归档均通过 CRC。两个卷上的同名文件保护和双进程并发导出均通过，原文件哈希保持一致，无残留部分文件。工作台在 exFAT 上导出了真实 Bus 4K 样包，1,140 个条目通过 CRC。验证日志与截图位于 `test-results/rust-linux-removable-export/`。

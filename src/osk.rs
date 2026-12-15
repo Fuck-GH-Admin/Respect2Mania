@@ -259,9 +259,33 @@ fn publish_staged(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn publish_staged(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::hard_link(source, destination)
+    use rustix::{
+        fs::{renameat_with, RenameFlags, CWD},
+        io::Errno,
+    };
+
+    // Same-directory rename works on removable filesystems without hard links.
+    match renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => link_staged(source, destination),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn publish_staged(source: &Path, destination: &Path) -> io::Result<()> {
+    link_staged(source, destination)
+}
+
+#[cfg(not(windows))]
+fn link_staged(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::hard_link(source, destination)?;
+    match fs::remove_file(source) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// Shared no-clobber publisher for generated skins and practice maps.
@@ -285,12 +309,11 @@ where F:FnOnce(std::fs::File)->io::Result<std::fs::File> {
         drop(file);
         publish_staged(&temp, destination)
     })();
-    let removed = fs::remove_file(&temp);
-    result?;
-    match removed {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
+    // A successful rename freed the staging name for another export. Only clean up on failure.
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
     }
+    result
 }
 pub fn archive_bytes(skin:&Skin,name:&str,author:&str)->io::Result<Vec<u8>>{
     write_archive(skin,Cursor::new(Vec::new()),name,author).map(Cursor::into_inner)
