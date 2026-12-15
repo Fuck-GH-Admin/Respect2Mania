@@ -19,6 +19,8 @@ use std::{
 };
 
 const STAGE_LIGHT_RELEASE_MS: f64 = 250.0;
+const KEY_RELEASE_MS: f64 = 80.0;
+const BAR_LINE_FADE_MS: f64 = 150.0;
 pub const TEST_PRESS_MS: f64 = 65.0;
 pub const TEST_HIT_MS: f64 = TEST_PRESS_MS + STAGE_LIGHT_RELEASE_MS;
 const COMBO_PULSE_MS: f64 = 300.0;
@@ -74,6 +76,14 @@ pub fn stage_light_strength(pressed: bool, since_release_ms: Option<f64>) -> f32
             (1.0 - elapsed / STAGE_LIGHT_RELEASE_MS).clamp(0.0, 1.0) as f32
         })
     }
+}
+
+pub fn key_is_down(pressed: bool, since_release_ms: Option<f64>) -> bool {
+    pressed || since_release_ms.is_some_and(|elapsed| elapsed < KEY_RELEASE_MS)
+}
+
+pub fn bar_line_opacity(age_ms: f64) -> f32 {
+    (1.0 - age_ms / BAR_LINE_FADE_MS).clamp(0.0, 1.0) as f32
 }
 
 pub fn preview_screen(available: Rect) -> (Rect, f32) {
@@ -836,5 +846,24 @@ mod tests {
         assert_eq!(stage_light_strength(false, Some(125.0)), 0.5);
         assert_eq!(stage_light_strength(false, Some(250.0)), 0.0);
         assert_eq!(stage_light_strength(false, Some(350.0)), 0.0);
+    }
+
+    #[test]
+    fn key_art_reverts_before_the_beam_finishes_fading() {
+        assert!(!key_is_down(false, None));
+        assert!(key_is_down(true, None));
+        assert!(key_is_down(false, Some(0.0)));
+        assert!(key_is_down(false, Some(79.9)));
+        assert!(!key_is_down(false, Some(80.0)));
+        assert!(stage_light_strength(false, Some(80.0)) > 0.0);
+    }
+
+    #[test]
+    fn bar_line_fades_after_crossing_the_judgement_line() {
+        assert_eq!(bar_line_opacity(-150.0), 1.0);
+        assert_eq!(bar_line_opacity(0.0), 1.0);
+        assert_eq!(bar_line_opacity(75.0), 0.5);
+        assert_eq!(bar_line_opacity(150.0), 0.0);
+        assert_eq!(bar_line_opacity(300.0), 0.0);
     }
 }

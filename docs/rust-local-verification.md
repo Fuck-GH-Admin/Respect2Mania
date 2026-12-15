@@ -404,3 +404,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 用真实 Summer Gear 验证 1K–10K。样包由 4,993,289,254 字节降至 351,876,592 字节，包含七组各 480 帧的前景。ZIP CRC 通过，全部 3,360 帧的 CRC 与完整样包对应的前 8 秒一致。短循环样包在本机导出用时约 91 秒。
 - Linux 的隔离 stable 在 Wine 下成功导入及校验全部 3,360 张前景图，使用该皮肤 Auto 完成 4K 对照谱，获得 1,000,000 分和 100% 准确率。Linux 独立 lazer 成功导入全部 336 张不同内容的前景贴图，选用样包后 Auto 完成 10K 对照谱并进入结算。日志、截图和样包位于 `test-results/rust-stage-animation-compat/`。
 - 断网 Ubuntu 24.04 AppImage 和 Windows 10 普通账号 EXE 通过窗口自检。两平台导出的 Summer 4K 短循环样包均通过 CRC 校验，660 个归档条目的名称和 `skin.ini` 一致。480 张动画帧包含 48 张不同内容的贴图，两平台所有差异贴图的最大通道差为 1。Windows 原生 lazer 导入并逐张校验了这 48 张贴图。常规 Bus／Summer／S21 4K 回归样包与上一候选逐字节一致。AppImage 为 6,334,968 字节，EXE 为 5,587,456 字节，清单为 `asInvoker`。成品和双平台记录位于 `test-results/rust-stage-animation-compat/final/`。Windows 原生 stable 的实机验收仍待完成。
+
+## 4K 试玩的按键反馈与小节线
+
+- OSK 预览的按下贴图在松键后保留 80 毫秒，轨道光柱仍按自己的 250 毫秒时间衰减。试玩和试击采用相同的键帽时序。小节线以白色移动，越过判定线后继续移动并在 150 毫秒内淡出。 [lazer 键帽逻辑](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyKeyArea.cs) · [lazer 小节线逻辑](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Objects/Drawables/DrawableBarLine.cs)
+- 在隔离的 osu!lazer 2026.804.2 上用 Arcaea／Tradition 运行 4K 对照谱，流速 8.0、上滚，Auto 得到 1,000,000 分与 100.00% 准确率。判定线距舞台顶部的比例在工作台为 30.07%，在实机为 30.14%。工作台试击的按下贴图在 120 FPS 录像中持续了 18 帧，约 150 毫秒，包含试击模拟的 65 毫秒按键和松键后的 80 毫秒。隔离的 osu!stable 在 Wine 中导入同一组合的传统血条样包并核对了底饰贴图 CRC。Arcaea／Tradition 和 Bus／Summer 的 4K 上滚包均与修改前的同配置包逐字节一致。截图、录像与归档见 `test-results/rust-preview-client-geometry/`。
+- Linux 离线构建通过 87 项测试，23 项需指定素材或额外环境的测试默认跳过。成品 AppImage 通过窗口自检，为 6,334,968 字节。Windows 10 断网普通账号成功启动 5,581,312 字节的单文件 EXE，并用真实素材导出 Bus／Summer 4K 上滚包。双平台 `skin.ini` 相同，585 个归档项通过 CRC，8 张差异 PNG 的最大通道差值为 1。Windows 原生 lazer 导入后核对了包中的全部 8 张键帽贴图。单文件 EXE 的清单为 `asInvoker`。Windows 原生 stable 打歌仍待验收。

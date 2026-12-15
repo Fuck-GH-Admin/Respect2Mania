@@ -1551,11 +1551,12 @@ impl Workbench {
         }
         if let Some(state) = practice {
             for measure in (0..state.chart.duration).step_by(2000) {
-                let position = state.chart.y_at(f64::from(measure), state.time, hit_position, self.speed);
-                if (0.0..hit_position).contains(&position) {
-                    let row = Rect::from_center_size(pos2(field.center().x, map_y(position)), vec2(field.width(), scale * 0.75));
-                    lane_painter.rect_filled(row, 0.0, Color32::from_white_alpha(110));
-                }
+                let time = f64::from(measure);
+                let opacity = export_preview::bar_line_opacity(state.time - time);
+                if opacity == 0.0 { continue; }
+                let y = map_y(state.chart.y_at(time, state.time, hit_position, self.speed));
+                let row = Rect::from_center_size(pos2(field.center().x, y), vec2(field.width(), scale * 0.75));
+                lane_painter.rect_filled(row, 0.0, Color32::WHITE.gamma_multiply(opacity));
             }
         }
         for (index, lane) in lanes.iter().copied().enumerate() {
@@ -1568,15 +1569,16 @@ impl Workbench {
             } else {
                 (false, None)
             };
+            let key_down = export_preview::key_is_down(pressed, since_release);
             if let Some(stage) = scene {
                 let strength = export_preview::stage_light_strength(pressed, since_release);
                 stage.paint_stage_light(&lane_painter, index, lane, scale, strength, upscroll);
-                if stage.paint_key(&lane_painter, index, lane, scale, pressed, upscroll) { continue; }
+                if stage.paint_key(&lane_painter, index, lane, scale, key_down, upscroll) { continue; }
             }
             let h = scale * 23.0;
             let y = if upscroll { lane.top() } else { lane.bottom() - h };
             let cap = Rect::from_min_size(pos2(lane.left(), y), vec2(lane.width(), h));
-            lane_painter.rect_filled(cap, 2.0, if pressed { Color32::from_rgb(50, 126, 220) } else { Color32::from_gray(44) });
+            lane_painter.rect_filled(cap, 2.0, if key_down { Color32::from_rgb(50, 126, 220) } else { Color32::from_gray(44) });
             lane_painter.text(cap.center(), egui::Align2::CENTER_CENTER, labels[index], FontId::proportional(13.0), Color32::WHITE);
         }
 
