@@ -4,7 +4,7 @@
 
 | ID | 范围 | 当前状态 / 复验方式 |
 | --- | --- | --- |
-| LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam 实际安装、Windows 普通账号的 Steam 注册表与外部库目录通过。Flatpak、Snap 和旧 Debian 的目录布局已用隔离数据目录和本机游戏素材复核。实际 Flatpak、Snap 和 Windows Steam 客户端安装待测 |
+| LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam、实际安装的 Flatpak Steam、Windows 普通账号的 Steam 注册表与外部库目录均已通过。Snap 和旧 Debian 的目录布局用隔离数据目录与本机游戏素材复核。实际 Snap 和 Windows Steam 客户端安装待测 |
 | LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 本机五类视觉组件和 Fever、Clear 音效列表均与 Python 基准逐项一致 |
 | LOCAL-03 | UnityFS 真实 bundle 目录和跨块随机读取 | 本机 20 个普通 UnityFS 包逐项通过。已知共用占位头的 110 个曲目容器另见文末 |
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 原版音符、特效、字体和实际 TPK v2 已验证。68 张真实紧密网格 Sprite 对照见文末。本机抽查的 Windows 游戏资源未发现 ASTC，ASTC 有合成样本测试 |
@@ -476,6 +476,7 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 
 - 用独立的临时用户目录模拟 Flatpak `data/Steam`、Snap 小写 `steam` 目录和旧 Debian 的 `~/.steam`，以只读方式引用同一套本机 DJMAX 素材。旧版在这三处均找不到游戏，修正后自动定位及枚举所得清单与显式指定本机游戏目录一致。Flatpak 的 `/run/host/` 外部库映射也通过相同检查。 [Flathub Steam 数据目录](https://github.com/flathub/com.valvesoftware.Steam/issues/480) · [Canonical Snap Steam 启动脚本](https://github.com/canonical/steam-snap/blob/main/src/desktop-launch)
 - 手动传入相对路径 `steamapps` 时，修正后的定位器能沿软链接找到改名的库目录。候选包自检增加了外部 Steam 库自动定位，Linux 使用独立 Snap 目录，Windows 使用当前用户下可恢复的 `SteamPath` 测试值。实际素材检查记录位于 `test-results/rust-steam-installation/`。
+- 实际安装的 Flathub Steam 在隔离用户目录完成自更新和启动。将现有 DJMAX 库只读挂载到 Steam 生成的目录后，离线运行 `9e32684` 的 AppImage，无需手动指定游戏路径即可枚举皮肤并导出 Summer／Bus 4K、10K。1,107 个归档条目通过 CRC。空白用户目录的对照测试返回未找到游戏。测试后卸载了隔离 Steam 应用和运行时，证据保存在 `test-results/rust-flatpak-steam/`。 [Flathub Steam](https://github.com/flathub/com.valvesoftware.Steam) · [双平台候选工作流](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49509452403)
 
 ## Linux 用户字体和中文输入
 
@@ -488,4 +489,5 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 
 - 在离线 Windows 10 22H2 普通账号下使用 `82ddbf1` 的 EXE 枚举实际 DJMAX 资源、启动工作台并导出 Summer／Bus 1K、4K、8K、10K。Windows 和 Linux 样包的 1,347 个条目全部通过 CRC，文件路径一致，`skin.ini` 仅有测试名称不同。1,346 份素材中有 1,338 份逐字节一致，其余 8 张 PNG 的预乘 RGBA 差异最多为 8 位色阶的一级。
 - 在相同环境用微软拼音提交了中文搜索词，也复现了清空皮肤名称时工作台即时写回建议名称的问题。`9e32684` 将建议名称改为占位提示。复测先清空旧输入，再用微软拼音输入「测试」并从工作台导出。`测试.osk` 的内部皮肤名同为「测试」，4K、5K、6K、8K 共 1,556 个条目通过 CRC。Linux 候选 AppImage 同样通过清空后重新输入的复测。 [双平台候选工作流](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49509452403)
-- 同一 Windows 普通账号中的原生 osu!stable 在导入开始前退出或停在更新器。另一次联网试验只启动客户端更新器，未传入皮肤或对照谱，客户端仍在主菜单前退出。Windows 原生 stable 的实际导入和打歌仍待验收。日志、屏幕截图和样包位于 `test-results/rust-native-win-82ddbf1/`。
+- 同一 Windows 普通账号中的原生 osu!stable 曾在进入主菜单前退出或停在更新器。该次联网试验仍记录 DNS 解析失败。日志、屏幕截图和样包位于 `test-results/rust-native-win-82ddbf1/`。
+- 复测确认 Windows 10 普通账号能解析官方域名并取得 HTTPS 200。使用有效 Authenticode 签名的官方 stable 安装器，补齐少数停滞的下载，按官方清单逐项核验了 15 个组件。联网时更新日志报告无需更新。默认渲染和离线兼容渲染均在 QXL 虚拟机弹出无法取得图形上下文的提示。两次均未送入皮肤或对照谱，Windows 原生 stable 的实际导入和打歌仍待验收。证据位于 `test-results/rust-native-stable-network/`。 [osu! 官方下载](https://osu.ppy.sh/home/download)
