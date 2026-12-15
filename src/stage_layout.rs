@@ -166,6 +166,16 @@ struct SideProjection {
     projected: Option<(usize, RgbaImage)>,
 }
 
+impl SideProjection {
+    fn left(&self, slot: Slot, field_width: u32, margin: u32) -> i64 {
+        if slot == Slot::Left {
+            i64::from(margin) - i64::from(self.width - self.overlap)
+        } else {
+            i64::from(margin) + i64::from(field_width) - i64::from(self.overlap)
+        }
+    }
+}
+
 /// Reuses the legacy stage layout and frame selection for export and live preview.
 pub struct StageForeground {
     layout: Layout,
@@ -264,6 +274,50 @@ impl StageForeground {
         })
     }
 
+    fn transparent_edge_trim(&self) -> u32 {
+        if self.output_frames <= SHORT_LOOP_FRAMES {
+            return 0;
+        }
+        let field_width = self.layout.gear_width * DENSITY;
+        let footer_width = self.layout.footer.map_or(0, |(width, _, _, _)| width * DENSITY);
+        let canvas_width = if self.sides.is_empty() {
+            footer_width
+        } else {
+            field_width + 2 * self.margin
+        };
+        let mut left = i64::from(canvas_width);
+        let mut right = 0;
+        let mut include = |start, end| {
+            left = left.min(start);
+            right = right.max(end);
+        };
+        if let Some(footer) = &self.footer {
+            let offset = (i64::from(canvas_width) - i64::from(footer_width)).div_euclid(2);
+            for frame in &footer.frames {
+                let Some([start, _, end, _]) = frame.alpha else { continue };
+                let scale = f64::from(footer_width) / f64::from(frame.dimensions[0]);
+                // Lanczos3 support in destination pixels plus a pixel for rounding.
+                let support = 3.0 * scale.max(1.0) + 1.0;
+                let first = (f64::from(start) * scale - support).floor() as i64;
+                let last = (f64::from(end) * scale + support).ceil() as i64;
+                include(offset + first.max(0), offset + last.min(i64::from(footer_width)));
+            }
+        }
+        for (&slot, side) in &self.sides {
+            let x = side.left(slot, field_width, self.margin);
+            include(x, x + i64::from(side.width));
+        }
+        if left >= right {
+            return 0;
+        }
+        // Retain a transparent border through the @2x-to-SD filter and trim by
+        // whole legacy pixels so neither texture's centre moves in the client.
+        let padding = 8;
+        let margin = left.min(i64::from(canvas_width) - right);
+        let usable = (margin - padding).max(0) as u32;
+        usable / DENSITY * DENSITY
+    }
+
     fn render(
         &mut self,
         index: usize,
@@ -310,11 +364,7 @@ impl StageForeground {
                     side.projected = Some((selected, art));
                 }
                 let (_, art) = side.projected.as_ref().expect("projected side");
-                let x = if slot == Slot::Left {
-                    margin - i64::from(side.width - side.overlap)
-                } else {
-                    margin + i64::from(width) - i64::from(side.overlap)
-                };
+                let x = side.left(slot, width, self.margin);
                 if side.overlap > 0 {
                     imageops::overlay(&mut target, art, x, 0);
                 } else {
@@ -377,6 +427,7 @@ impl StageForeground {
         let mut density = if shortened { 1 } else { DENSITY };
         let mut source_width = 0;
         let mut cache = HashMap::<_, Arc<PackedFrame>>::new();
+        let trim = self.transparent_edge_trim();
         for frame in 0..frames {
             // Keep the source's existing cadence throughout the shortened loop.
             let index = if shortened { self.source_index(frame) } else { frame };
@@ -390,6 +441,11 @@ impl StageForeground {
                 backdrop = band;
                 source_width = image.width();
             }
+            let image = if trim > 0 {
+                imageops::crop_imm(&image, trim, 0, image.width() - 2 * trim, image.height()).to_image()
+            } else {
+                image
+            };
             let mut packed = if density == DENSITY {
                 PackedFrame::encode(&image)?
             } else {
@@ -673,6 +729,61 @@ mod tests {
         assert_eq!(last, baked.frames[479].decode().unwrap());
         let first = short.frame_at(8_000.0).unwrap().unwrap();
         assert_eq!(first, baked.frames[0].decode().unwrap());
+    }
+
+    #[test]
+    fn long_animation_trims_only_transparent_edges_with_either_anchor() {
+        let art = |x, colour| {
+            let mut image = RgbaImage::new(400, 100);
+            let sprite = RgbaImage::from_pixel(50, 65, Rgba(colour));
+            imageops::replace(&mut image, &sprite, x, 32);
+            Arc::new(PackedFrame::encode(&image).unwrap())
+        };
+        let mut frames = vec![art(60, [255, 0, 0, 255]); 100];
+        frames.extend(vec![art(240, [0, 255, 0, 255]); 100]);
+        let footer = BakedSlot::new(Slot::Bottom, Slot::Bottom.viewport(), frames, 20.0, 0);
+        let sides = BTreeMap::from([(
+            Slot::Right,
+            BakedSlot::new(Slot::Right, Slot::Right.viewport(), vec![art(0, [0, 0, 255, 255])], 60.0, 250),
+        )]);
+        for (upscroll, sides) in [(false, BTreeMap::new()), (true, sides)] {
+            let layout = Layout {
+                width: 216,
+                gear_width: 216,
+                footer: Some((500, 150, 0, 0)),
+                key: Some((360, 400)),
+                hint: true,
+                upscroll,
+            };
+            let mut renderer = StageForeground::new(layout, Some(&footer), &sides, false).unwrap();
+            let short = StageForeground::new(layout, Some(&footer), &sides, true).unwrap();
+            assert_eq!(short.transparent_edge_trim(), 0);
+            let trim = renderer.transparent_edge_trim();
+            assert!(trim > 0 && trim % DENSITY == 0);
+            let baked = renderer.bake(usize::MAX).unwrap();
+            let count = baked.frames.len();
+            assert_eq!(count, renderer.count);
+            assert_eq!(legacy_frame_count(count as f64 * FRAMES_PER_SECOND / baked.fps).unwrap(), 600);
+            assert_eq!(baked.source_width, 1000);
+            for index in [0, count / 2 - 1, count / 2, count - 1] {
+                let (original, _) = renderer.render(index, false).unwrap();
+                let trimmed = baked.frames[index].decode().unwrap();
+                for (before, crop, offset) in [
+                    (original.clone(), trimmed.clone(), trim),
+                    (standard_resolution(&original).unwrap(), standard_resolution(&trimmed).unwrap(), trim / DENSITY),
+                ] {
+                    assert_eq!(before.width() - crop.width(), 2 * offset);
+                    let mut restored = RgbaImage::new(before.width(), before.height());
+                    imageops::replace(&mut restored, &crop, i64::from(offset), 0);
+                    for (a, b) in before.pixels().zip(restored.pixels()) {
+                        assert_eq!(a[3], b[3]);
+                        if a[3] != 0 {
+                            assert_eq!(a, b);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
