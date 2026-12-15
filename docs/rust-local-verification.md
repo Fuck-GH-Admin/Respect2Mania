@@ -383,3 +383,10 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Python 主分支 `a4b20d8` 与 Rust 导出的 Bus／Summer 4K 常规动画样包均通过 CRC。两份 `skin.ini` 的 57 个字段值中只有分键数的轨道光效资源名不同。抽样短键、长键头身尾和击中爆光的像素一致。键帽、判定线和血条尺寸一致，部分动画判定帧和缩放图仍有像素差异。
 - Ubuntu 24.04 AppImage 和 Windows 10 普通账号的 EXE 都通过断网窗口与原版皮肤导出验证。两平台各自生成的 Bus／Summer 4K 样包与上一次同配置样包逐字节一致。AppImage 为 6,330,872 字节，EXE 为 5,582,336 字节，Windows 清单为 `asInvoker`。候选包和日志位于 `test-results/rust-python-parity/final/`。
 - Windows 10 的独立普通账号再次尝试用程序目录里的 Mesa 启动官方 stable。模块加载记录显示该进程实际使用的是 `SysWOW64\opengl32.dll`。随后客户端自带的 ANGLE 创建窗口表面时仍返回 `BAD_ALLOC`。原生 Windows stable 的导入和打歌仍待验收。虚拟机网络与测试安装恢复原状。跟踪仅保留本次客户端进程的模块和图形异常，位于 `test-results/rust-python-parity/windows-stable/`。 [Mesa 程序目录部署](https://docs.mesa3d.org/drivers/llvmpipe.html) · [Microsoft DLL 装载说明](https://learn.microsoft.com/en-us/windows/desktop/Dlls/dynamic-link-library-search-order)
+
+## 原版判定动画的取样与画质
+
+- 用主分支 `a4b20d8` 的 Python 版对照本机全部 26 套判定。两版均导出六档判定，每档五帧，共 780 张 PNG。Rust 现在用原始透明度求可见时段，使 Bus、S20 和 Valentine 的 12 张末尾帧恢复到应取的动画时刻。
+- 原尺寸贴图在烘焙时按整像素放置，让静止的细描边保持清晰。需要缩放的动画帧继续平滑采样。760 张同尺寸帧的透明度差异中位数由 2.12% 降至 0.49%。Default 和 Live 的另外 20 张帧，Python 因小数误差多出一列透明边缘。Diein 仍有少数帧存在半像素位置差。逐帧报告、测试脚本和对照图保存在 `test-results/rust-judgement-parity/`。
+- 以 Bus／Summer／S21／RESPECT 4K 样包验证导入。在隔离的 Linux lazer 和 Wine 下的 stable 中，30 张判定帧均成功读取，客户端保存的 PNG 与导出包逐字节相同。
+- 断网 Ubuntu 24.04 的 AppImage 通过窗口自检。Windows 10 的 EXE 在虚拟机控制台环境导出同一款 4K 皮肤，归档与 Linux 逐字节一致。Windows 普通账号本次未登录，系统拒绝启动该账号的后台任务，普通账号 GUI 与 Windows stable 仍待复验。AppImage 为 6,330,872 字节，EXE 为 5,578,752 字节，清单为 `asInvoker`。候选包及开发测试记录位于 `test-results/rust-judgement-parity/final/`。

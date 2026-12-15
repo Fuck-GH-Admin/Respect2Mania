@@ -173,6 +173,23 @@ struct Judgement {
 }
 
 impl Judgement {
+    fn poses(
+        &self,
+        age: f64,
+        display: HudDisplay,
+    ) -> impl Iterator<Item = (&TweenSprite, [f64; 5])> + '_ {
+        let time = age * self.speed;
+        let visible = display != HudDisplay::Off && (0.0..self.duration).contains(&time);
+        self.sprites.iter().filter_map(move |sprite| {
+            if !visible || !(0.0..sprite.tween.duration).contains(&(time * sprite.tween.speed)) {
+                return None;
+            }
+            let pose = sprite.tween.pose(time);
+            let [_, _, sx, sy, alpha] = pose;
+            (alpha > 0.0 && sx != 0.0 && sy != 0.0).then_some((sprite, pose))
+        })
+    }
+
     fn layers(
         &self,
         age: f64,
@@ -181,23 +198,16 @@ impl Judgement {
     ) -> impl Iterator<Item = (Layer, MaskMode)> + '_ {
         let time = age * self.speed;
         let offset = f64::from(position) * 40.0;
-        let visible = display != HudDisplay::Off && (0.0..self.duration).contains(&time);
-        self.sprites.iter().filter_map(move |sprite| {
-            if !visible || !(0.0..sprite.tween.duration).contains(&(time * sprite.tween.speed)) {
-                return None;
-            }
-            let [x, y, sx, sy, alpha] = sprite.tween.pose(time);
-            if alpha == 0.0 || sx == 0.0 || sy == 0.0 {
-                return None;
-            }
-            let mut layer = sprite.layer.clone();
-            layer.matrix = sprite.parent.compose(Affine([sx, 0.0, 0.0, sy, x, y]));
-            layer.matrix.0[5] += offset;
-            let [r, g, b] = sprite.tween.tint(time);
-            layer.colour = [r, g, b, (alpha * 255.0).round_ties_even() as u8];
-            layer.order = layer_order(layer.order, display);
-            Some((layer, sprite.mask))
-        })
+        self.poses(age, display)
+            .map(move |(sprite, [x, y, sx, sy, alpha])| {
+                let mut layer = sprite.layer.clone();
+                layer.matrix = sprite.parent.compose(Affine([sx, 0.0, 0.0, sy, x, y]));
+                layer.matrix.0[5] += offset;
+                let [r, g, b] = sprite.tween.tint(time);
+                layer.colour = [r, g, b, (alpha * 255.0).round_ties_even() as u8];
+                layer.order = layer_order(layer.order, display);
+                (layer, sprite.mask)
+            })
     }
 
     fn draws(
@@ -232,9 +242,10 @@ impl Judgement {
         }
         let count = (duration * 120.0).ceil().max(1.0) as usize;
         let time_at = |index| duration * (index as f64 + 0.5) / count as f64;
+        // Determine the visible span before quantizing sprite opacity for rasterization.
         let mut visible = (0..count).filter(|&index| {
-            self.layers(time_at(index), 0, HudDisplay::Front)
-                .any(|(layer, _)| layer.colour[3] > 1)
+            self.poses(time_at(index), HudDisplay::Front)
+                .any(|(_, pose)| pose[4] > 1.0 / 255.0)
         });
         let Some(first) = visible.next() else {
             return Ok(Vec::new());
@@ -273,7 +284,10 @@ impl Judgement {
         let frames = samples
             .into_iter()
             .map(|time| {
-                let draws = self.draws(view, time, PreviewEffects::default())?;
+                let mut draws = self.draws(view, time, PreviewEffects::default())?;
+                for draw in &mut draws {
+                    snap_unscaled_judgement(&mut draw.layer, view, scale);
+                }
                 scene_render::render(view, &draws).map_err(|error| error.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -285,6 +299,68 @@ impl Judgement {
             return Ok(Vec::new());
         }
         Ok(frames)
+    }
+}
+
+fn snap_unscaled_judgement(layer: &mut Layer, view: Viewport, scale: f64) {
+    let [a, b, c, d, x, y] = layer.matrix.0;
+    let width = layer.rect.width() * a * scale;
+    let height = layer.rect.height() * d * scale;
+    // At native texel size, keep thin strokes sharp through the stationary pose.
+    if b != 0.0
+        || c != 0.0
+        || (width / f64::from(layer.image.width()) - 1.0).abs() > 4.0 * f64::EPSILON
+        || (height / f64::from(layer.image.height()) - 1.0).abs() > 4.0 * f64::EPSILON
+    {
+        return;
+    }
+    let left = (a * layer.rect.left + x - view.bounds.left) * scale;
+    let top = (view.bounds.top - (d * layer.rect.top + y)) * scale;
+    layer.matrix.0[4] += (left.round() - left) / scale;
+    layer.matrix.0[5] -= (top.round() - top) / scale;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn native_size_judgement_keeps_a_one_pixel_stroke_sharp() {
+        let mut sprite = RgbaImage::new(3, 2);
+        for y in 0..2 {
+            sprite.put_pixel(1, y, Rgba([255; 4]));
+        }
+        let view = Viewport {
+            bounds: Bounds {
+                left: 0.0,
+                bottom: 0.0,
+                right: 8.0,
+                top: 8.0,
+            },
+            width: 8,
+            height: 8,
+        };
+        let mut layer = Layer {
+            image: Arc::new(sprite),
+            matrix: Affine([1.0, 0.0, 0.0, 1.0, 2.3, 3.7]),
+            rect: Bounds {
+                left: 0.0,
+                bottom: 0.0,
+                right: 3.0,
+                top: 2.0,
+            },
+            order: 0,
+            colour: [255; 4],
+            blend: Blend::Over,
+            slice: None,
+            clip_bottom: None,
+        };
+        snap_unscaled_judgement(&mut layer, view, 1.0);
+        let rendered = scene_render::render(view, &[Draw { layer, mask: None }]).unwrap();
+        assert_eq!(rendered.get_pixel(3, 2)[3], 255);
+        assert_eq!(rendered.get_pixel(4, 2)[3], 0);
+        assert_eq!(rendered.pixels().filter(|pixel| pixel[3] != 0).count(), 2);
     }
 }
 
