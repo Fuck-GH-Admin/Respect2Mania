@@ -1,7 +1,7 @@
 //! Legacy osu!mania stage placement for baked Unity decoration slots.
 use crate::{decoration::{self,BakedSlot,Decorations,PackedFrame,Slot},gear::{self,Gear,LEGACY_SCALE,STAGE_HEIGHT,FIXED_HIT_POSITION},layout::column_widths,osk::Skin};
 use image::{Rgba,RgbaImage,imageops::{self,FilterType}};
-use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
+use std::{collections::{BTreeMap,HashMap,HashSet},io,sync::Arc};
 const DENSITY:u32=2;
 const MAX_BYTES:usize=256*1024*1024;
 // Match the legacy exporter threshold before a large animation needs ZIP64.
@@ -132,6 +132,27 @@ struct Foreground {
     backdrop: Option<Arc<RgbaImage>>,
     source_width: u32,
     density: u32,
+}
+
+struct StoredLayout {
+    foreground: String,
+    backdrop: Option<Arc<RgbaImage>>,
+    legacy_frames: usize,
+}
+
+fn combine_side_layers(base: &RgbaImage, strip: &RgbaImage, slot: Slot) -> io::Result<RgbaImage> {
+    let scale = LEGACY_SCALE * f64::from(DENSITY);
+    let width = dim(f64::from(strip.width()) * scale)?;
+    let height = dim(f64::from(strip.height()) * scale)?;
+    let strip = resize(strip, width, height)?;
+    let base = resize(base, base.width(), height)?;
+    let mut image = canvas(base.width().max(width), height)?;
+    let x = |width| if slot == Slot::Left { i64::from(image.width() - width) } else { 0 };
+    let base_x = x(base.width());
+    let strip_x = x(width);
+    imageops::replace(&mut image, &base, base_x, 0);
+    imageops::overlay(&mut image, &strip, strip_x, 0);
+    Ok(image)
 }
 
 fn standard_resolution(image: &RgbaImage) -> io::Result<RgbaImage> {
@@ -485,6 +506,124 @@ impl StageForeground {
     }
 }
 
+fn decode_png(png: &[u8]) -> io::Result<RgbaImage> {
+    image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map(|image| image.into_rgba8())
+        .map_err(io::Error::other)
+}
+
+fn split_static_sides(
+    layout: Layout,
+    frames: &mut [Arc<Vec<u8>>],
+) -> io::Result<Option<BTreeMap<Slot, RgbaImage>>> {
+    let reference = decode_png(&frames[0])?;
+    let (width, height) = reference.dimensions();
+    let exterior = width.saturating_sub(layout.width);
+    if height != STAGE_HEIGHT || exterior < 4 || exterior % 2 != 0 {
+        return Ok(None);
+    }
+    let mut strips = BTreeMap::new();
+    let left = exterior / 2;
+    let right = width - left;
+    let row_at = |offset| if layout.upscroll { height - 1 - offset } else { offset };
+    let mut rows = (0..height)
+        .take_while(|&offset| {
+            (left - 2..right + 2).all(|x| reference.get_pixel(x, row_at(offset))[3] == 0)
+        })
+        .count() as u32;
+    let minimum = height / 4 + 3;
+    // Keep three rows on the foreground at the seam. Only compare packed
+    // frames with different source identities, regardless of repetition.
+    if rows < minimum {
+        return Ok(None);
+    }
+    let mut seen = HashSet::from([Arc::as_ptr(&frames[0])]);
+    let row_bytes = width as usize * 4;
+    for frame in frames.iter().skip(1).filter(|frame| seen.insert(Arc::as_ptr(frame))) {
+        let image = decode_png(frame)?;
+        rows = (0..rows).take_while(|&offset| {
+            let start = row_at(offset) as usize * row_bytes;
+            let span = start..start + row_bytes;
+            let before = &reference.as_raw()[span.clone()];
+            let after = &image.as_raw()[span];
+            before == after || before.chunks_exact(4).zip(after.chunks_exact(4))
+                .all(|(a, b)| a == b || a[3] == 0 && b[3] == 0)
+        }).count() as u32;
+        if rows < minimum {
+            return Ok(None);
+        }
+    }
+    rows -= 3;
+    let strip_top = if layout.upscroll { height - rows } else { 0 };
+    for (slot, x) in [(Slot::Left, 0), (Slot::Right, right)] {
+        let pixels = imageops::crop_imm(&reference, x, strip_top, left, rows).to_image();
+        if decoration::alpha_bounds(&pixels).is_some() {
+            let mut strip = canvas(left, height)?;
+            imageops::replace(&mut strip, &pixels, 0, i64::from(strip_top));
+            strips.insert(slot, strip);
+        }
+    }
+    // A wholly transparent band needs no StageLeft/StageRight texture,
+    // but can still be removed from the numbered frames.
+    let body_top = if layout.upscroll { 0 } else { rows };
+    let mut cropped = HashMap::new();
+    for frame in frames {
+        let body = match cropped.entry(Arc::as_ptr(frame)) {
+            std::collections::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let image = decode_png(frame)?;
+                let image = imageops::crop_imm(&image, 0, body_top, width, height - rows).to_image();
+                Arc::clone(entry.insert(PackedFrame::encode(&image)?.png))
+            }
+        };
+        *frame = body;
+    }
+    Ok(Some(strips))
+}
+
+fn split_standard_layouts(skin: &mut Skin, layouts: &HashMap<Layout, StoredLayout>) -> io::Result<()> {
+    for (&layout, stored) in layouts {
+        let prefix = &stored.foreground;
+        if stored.legacy_frames <= SHORT_LOOP_FRAMES
+            || !skin.encoded_images.contains_key(&format!("{prefix}-0.png"))
+            || skin.encoded_images.contains_key(&format!("{prefix}-0@2x.png"))
+        {
+            continue;
+        }
+        let names: Vec<_> = (0..stored.legacy_frames).map(|i| format!("{prefix}-{i}.png")).collect();
+        let mut frames = names.iter().map(|name| {
+            skin.encoded_images.get(name).cloned().ok_or_else(|| invalid("Missing numbered stage frame"))
+        }).collect::<io::Result<Vec<_>>>()?;
+        let Some(strips) = split_static_sides(layout, &mut frames)? else {
+            continue;
+        };
+        let uses_layout = |row: &[(String, String)]| {
+            row.iter().any(|(key, value)| key == "StageBottom" && value == prefix)
+        };
+        for (slot, strip) in strips {
+            let field = if slot == Slot::Left { "StageLeft" } else { "StageRight" };
+            let original = skin.rows.iter().find(|(_, row)| uses_layout(row))
+                .and_then(|(_, row)| row.iter().find(|(key, _)| key == field))
+                .map(|(_, value)| value.clone())
+                .unwrap_or_else(|| format!("mania-stage-{}", slot.name()));
+            let base = match skin.preview_image(&original)? {
+                Some((image, DENSITY)) => image.as_ref().clone(),
+                Some((image, _)) => resize(&image, image.width() * DENSITY, image.height() * DENSITY)?,
+                None => RgbaImage::new(1, 1),
+            };
+            let combined = combine_side_layers(&base, &strip, slot)?;
+            let suffix = prefix.strip_prefix("mania-stage-bottom").unwrap_or_default();
+            let name = format!("mania-stage-{}-split{suffix}", slot.name());
+            store(skin, &name, &[Arc::new(PackedFrame::encode(&combined)?)], 60.0, true)?;
+            for (_, row) in skin.rows.iter_mut().filter(|(_, row)| uses_layout(row)) {
+                row_set(row, field, &name);
+            }
+        }
+        skin.encoded_images.extend(names.into_iter().zip(frames));
+    }
+    Ok(())
+}
+
 /// Apply authored decoration art and align the same Gear keycaps against its foreground.
 /// Returns warnings from the Gear base conversion; native health uses authored slots.
 pub fn apply(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,stage_lights:bool,animate_sides:bool,upscroll:bool)->io::Result<Vec<String>>{
@@ -583,7 +722,7 @@ fn install(
     let hint=gear.and_then(|g|g.line.as_ref()).is_some_and(|img|decoration::alpha_bounds(img).is_some());
     let fill=gear.map_or([0,0,0,0],|g|{let c=g.colour.map(|n|(f64::from(n)*0.48).round_ties_even()as u8);[c[0],c[1],c[2],255]});
     let mut backdrops=BTreeMap::new();
-    let mut layouts=HashMap::<Layout,(String,Option<Arc<RgbaImage>>)>::new();
+    let mut layouts=HashMap::<Layout,StoredLayout>::new();
     let mut side_names=std::collections::HashSet::new();
     let mut health_margin = 0.0_f64;
     let mut standard_only = false;
@@ -606,6 +745,7 @@ fn install(
                 let prefix=if layouts.is_empty(){"mania-stage-bottom".to_owned()}else{format!("mania-stage-bottom-layout{}",layouts.len()+1)};
                 let mut stage = StageForeground::new(layout, footer, &foreground_sides, short_loop)?;
                 shortened |= stage.shortened();
+                let legacy_frames = stage.output_frames;
                 let (pixel_width, backdrop) = if let Some(preview) = preview.as_deref_mut() {
                     let (image, backdrop) = stage.render(0, true)?;
                     let pixel_width = image.width();
@@ -629,11 +769,11 @@ fn install(
                 };
                 let foreground_width = f64::from(pixel_width) / f64::from(DENSITY);
                 health_margin = health_margin.max((foreground_width - f64::from(width)) / 2.0);
-                layouts.insert(layout,(prefix,backdrop));
+                layouts.insert(layout, StoredLayout { foreground: prefix, backdrop, legacy_frames });
             }
-            let(prefix,backdrop)=&layouts[&layout];
-            if let Some(backdrop)=backdrop{backdrops.insert(mode,backdrop.clone());}
-            row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,"StageBottom",prefix);
+            let stored = &layouts[&layout];
+            if let Some(backdrop)=&stored.backdrop{backdrops.insert(mode,backdrop.clone());}
+            row_set(&mut skin.rows.iter_mut().find(|(m,_)|*m==mode).unwrap().1,"StageBottom",&stored.foreground);
         }
         for (slot,key) in [(Slot::Left,"StageLeft"),(Slot::Right,"StageRight")]{
             if !decos.contains_key(&slot){continue;}
@@ -666,6 +806,9 @@ fn install(
     }
     if compact_large_foregrounds(skin, LEGACY_ARCHIVE_LIMIT) || standard_only {
         warnings.push("Large stage animation: some layouts use standard resolution to retain every frame".into());
+    }
+    if preview.is_none() {
+        split_standard_layouts(skin, &layouts)?;
     }
     if let Some(gear)=gear{
         warnings.extend(gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)?);
@@ -787,6 +930,75 @@ mod tests {
     }
 
     #[test]
+    fn long_standard_foreground_moves_only_static_rows_outside_the_lanes() {
+        let frame = |width, height, colour| {
+            Arc::new(PackedFrame::encode(&RgbaImage::from_pixel(width, height, Rgba(colour))).unwrap())
+        };
+        let mut frames = vec![frame(160, 72, [190, 15, 12, 255]); 100];
+        frames.extend(vec![frame(160, 72, [14, 173, 25, 255]); 100]);
+        let footer = BakedSlot::new(Slot::Bottom, Slot::Bottom.viewport(), frames, 20.0, 0);
+        let side = |slot, x, colour| {
+            let mut art = RgbaImage::new(160, 960);
+            let ornament = RgbaImage::from_pixel(144, 960, Rgba(colour));
+            imageops::replace(&mut art, &ornament, x, 0);
+            BakedSlot::new(slot, slot.viewport(), vec![Arc::new(PackedFrame::encode(&art).unwrap())], 60.0, 0)
+        };
+        let left = side(Slot::Left, 0, [200, 80, 28, 255]);
+        let right = side(Slot::Right, 16, [26, 89, 160, 255]);
+        let sides = BTreeMap::from([(Slot::Left, left), (Slot::Right, right)]);
+        for upscroll in [false, true] {
+            let layout = Layout {
+                width: 216,
+                gear_width: 216,
+                footer: Some((180, 150, 0, 0)),
+                key: Some((370, 410)),
+                hint: true,
+                upscroll,
+            };
+            let mut renderer = StageForeground::new(layout, Some(&footer), &sides, false).unwrap();
+            let baked = renderer.bake(usize::MAX).unwrap();
+            let mut resized = HashMap::new();
+            let original: Vec<_> = baked.frames.iter().map(|frame| {
+                Arc::clone(resized.entry(Arc::as_ptr(frame)).or_insert_with(|| {
+                    let standard = standard_resolution(&frame.decode().unwrap()).unwrap();
+                    PackedFrame::encode(&standard).unwrap().png
+                }))
+            }).collect();
+            let mut frames = original.clone();
+            let strips = split_static_sides(layout, &mut frames).unwrap().unwrap();
+            assert_eq!(strips.len(), 2);
+            assert_eq!(frames.len(), original.len());
+            for index in [0, original.len() - 1] {
+                let before = decode_png(&original[index]).unwrap();
+                let body = decode_png(&frames[index]).unwrap();
+                assert!(body.height() < 180);
+                let top = if upscroll { 0 } else { i64::from(before.height() - body.height()) };
+                let mut restored = canvas(before.width(), before.height()).unwrap();
+                imageops::replace(&mut restored, &body, 0, top);
+                let left = &strips[&Slot::Left];
+                let right = &strips[&Slot::Right];
+                imageops::overlay(&mut restored, left, 0, 0);
+                imageops::overlay(&mut restored, right, i64::from(before.width() - right.width()), 0);
+                for (expected, actual) in before.pixels().zip(restored.pixels()) {
+                    assert_eq!(expected[3], actual[3]);
+                    if expected[3] > 0 {
+                        assert_eq!(expected, actual);
+                    }
+                }
+            }
+
+            let mut moving_side = decode_png(original.last().unwrap()).unwrap();
+            let y = if upscroll { moving_side.height() - 1 } else { 0 };
+            moving_side.put_pixel(4, y, Rgba([12, 67, 89, 255]));
+            frames = original;
+            *frames.last_mut().unwrap() = PackedFrame::encode(&moving_side).unwrap().png;
+            let before = frames.clone();
+            assert!(split_static_sides(layout, &mut frames).unwrap().is_none());
+            assert!(before.iter().zip(&frames).all(|(a, b)| Arc::ptr_eq(a, b)));
+        }
+    }
+
+    #[test]
     fn oversized_animation_keeps_its_timing_and_smaller_layouts_keep_hd() {
         let mut skin = Skin::default();
         for (mode, stage, bytes) in [(4, "stage", 9), (5, "stage-layout2", 5)] {
@@ -804,5 +1016,33 @@ mod tests {
             assert!(skin.encoded_images.contains_key(&format!("stage-layout2-{index}@2x.png")));
         }
         assert!(skin.encoded_images.contains_key("another@2x.png"));
+    }
+
+    #[test]
+    fn split_follows_archive_compaction_and_updates_shared_layouts() {
+        let mut skin = Skin::default();
+        let name = "mania-stage-bottom";
+        let frames = [200, 55].map(|colour| {
+            let mut art = RgbaImage::new(64, STAGE_HEIGHT * DENSITY);
+            imageops::replace(&mut art, &RgbaImage::from_pixel(10, 900, Rgba([80, 90, 100, 255])), 1, 0);
+            imageops::replace(&mut art, &RgbaImage::from_pixel(16, 120, Rgba([colour, 50, 20, 255])), 24, 820);
+            Arc::new(PackedFrame::encode(&art).unwrap())
+        });
+        for key in [4, 6] {
+            skin.rows.push((key, vec![("StageBottom".into(), name.into())]));
+        }
+        let layout = Layout { width: 8, gear_width: 8, footer: None, key: None, hint: false, upscroll: false };
+        let layouts = HashMap::from([(layout, StoredLayout { foreground: name.into(), backdrop: None, legacy_frames: 600 })]);
+        store(&mut skin, name, &frames, 0.2, true).unwrap();
+        split_standard_layouts(&mut skin, &layouts).unwrap();
+        assert_eq!(decode_png(&skin.encoded_images[&format!("{name}-0.png")]).unwrap().height(), 480);
+        assert!(compact_large_foregrounds(&mut skin, 1));
+        split_standard_layouts(&mut skin, &layouts).unwrap();
+        assert!(!skin.encoded_images.contains_key(&format!("{name}-0@2x.png")));
+        assert!(decode_png(&skin.encoded_images[&format!("{name}-599.png")]).unwrap().height() < 100);
+        assert!(skin.encoded_images.contains_key("mania-stage-left-split@2x.png"));
+        assert!(skin.rows.iter().all(|(_, row)| row.iter().any(|(field, value)| {
+            field == "StageLeft" && value == "mania-stage-left-split"
+        })));
     }
 }

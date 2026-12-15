@@ -426,3 +426,11 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Linux 离线构建通过 89 项测试，23 项按用例默认跳过。6,334,968 字节的 AppImage 通过断网窗口自检。最终成品导出的 Summer 4K 全长包与实机样包逐字节一致，短循环包与上一候选逐字节一致。
 - 5,595,648 字节的 Windows EXE 在断网普通账号中通过窗口自检，清单为 `asInvoker`。Windows 本机导出的 Summer 4K 全长包含 7,200 张 462×480 贴图。原生 lazer 2026.1117.0.0 导入短循环包并核对了 48 张不同内容的贴图。原生 stable 在本次启动测试期间未导入短循环包。构建产物和记录见 `test-results/rust-lossless-stage-trim/final/`。
 - Summer 4K 样包中，发生变化的像素集中在 228×89 的矩形内。按轨道两侧的边界统计，轨道外有 22,028 个可见像素全程静止。假设将这些像素移到静态侧饰，剩余像素落在底部 228×146 的矩形内。还需验证侧饰的锚点、缩放和图层顺序能否保留边界处的原像素。 [lazer 两侧与轨道背景源码](https://github.com/ppy/osu/blob/57991d1633e33d4e63b52eda80b7f5c448c0b58f/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageBackground.cs)
+
+## 全长底饰动画的静止区域拆分
+
+- 发行导出先按原规则选择分辨率。对最终以标准分辨率保存的长循环，再逐张核对轨道外的像素。只有远离底饰锚点、整段静止且不进入轨道的区域会移到对应的侧饰。分层后仍使用原帧号、键数配置和循环时长。两侧贴图在客户端独立缩放，接缝附近可能出现少量插值差异。 [lazer 侧饰几何](https://github.com/ppy/osu/blob/57991d1633e33d4e63b52eda80b7f5c448c0b58f/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageBackground.cs) · [底饰采样频率](https://github.com/ppy/osu/blob/57991d1633e33d4e63b52eda80b7f5c448c0b58f/osu.Game/Skinning/LegacySkinExtensions.cs)
+- Summer 下落 4K 和 10K 的 7,200 张编号贴图从 462×480 减至 462×153，逐张核对保留区域的 RGBA 均一致。10K `.osk` 从 632,694,270 字节降至 506,558,082 字节。上滚 4K 全长及下落 4K 短循环分别与同配置的上一候选逐字节一致。
+- Linux 隔离 lazer 2026.804.2 在 7 GiB 测试上限下使用 10K 全长成品跑完 130 秒对照谱，越过首轮 120 秒循环，Auto 得分 1,000,000，准确率 100%，262 连击。进程组内存峰值为 5,247,598,592 字节，约 4.89 GiB。Wine 中的独立 stable 导入下落 4K 全长样包，7,200 张贴图的 CRC 校验通过，Auto 同样得到 1,000,000 分。截图、帧检查与进程组记录位于 `test-results/rust-stage-layer-split/`。
+- Ubuntu 24.04 断网构建通过 91 项测试，23 项按用例默认跳过。AppImage 为 6,343,160 字节，断网窗口自检通过。检查了旧 1K–10K 完整导出中七种布局的实际像素，各布局均存在至少 327 行可移出的静止外饰。此轮实机打歌使用 4K 和 10K 单键数样包，完整 1K–10K 整包的重新导出及客户端验收仍待完成。
+- Windows 10 的断网普通账号通过 5,596,160 字节 EXE 的窗口与试玩文件自检，清单为 `asInvoker`。Windows 导出的 4K 全长包为 516,604,894 字节，7,200 张贴图均为 462×153。原生 lazer 2026.1117.0.0 成功导入该包并核对 720 张不同内容的贴图。测试账号的 Windows 首次启动设置仍覆盖桌面，本轮 Windows 测试验证了导入，实机游玩仍待完成。
