@@ -58,7 +58,8 @@ def check_steam_discovery(package, game, report, catalogue):
         home = Path(directory)
         library = home / "外部 Steam 库"
         steamapps = library / "steamapps"
-        copytree(game, steamapps / "common" / game.name)
+        fixture = steamapps / "common" / game.name
+        copytree(game, fixture)
         (steamapps / "appmanifest_960170.acf").write_text(
             f'"AppState" {{ "appid" "960170" "installdir" "{game.name}" }}\n', encoding="utf-8",
         )
@@ -77,7 +78,11 @@ def check_steam_discovery(package, game, report, catalogue):
             auto = run_package(package, ["--list"], report, "steam-auto", {
                 **os.environ, "HOME": str(home), "XDG_DATA_HOME": str(home / "xdg-data"),
             })
-        if catalogue.splitlines() != auto.splitlines():
+        header, _, entries = auto.partition("\n")
+        prefix = "DJMAX · "
+        if not header.startswith(prefix) or not Path(header.removeprefix(prefix)).samefile(fixture):
+            raise ValueError(f"Steam discovery did not locate the external library fixture: {header!r}")
+        if catalogue.splitlines()[1:] != entries.splitlines():
             raise ValueError("Steam discovery did not find the same catalogue as --game")
 
 
