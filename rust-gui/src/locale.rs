@@ -73,17 +73,49 @@ fn cjk_fonts() -> [(PathBuf, u32); 2] {
     [(fonts.join("msyh.ttc"), 0), (fonts.join("simsun.ttc"), 0)]
 }
 
+fn read_font(path: PathBuf, index: u32) -> Option<FontData> {
+    fs::read(path).ok().map(|bytes| FontData {
+        index,
+        ..FontData::from_owned(bytes)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn fontconfig_face(output: &[u8]) -> Option<(PathBuf, u32)> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let mut fields = output.splitn(3, |&byte| byte == b'\n');
+    let languages = std::str::from_utf8(fields.next()?).ok()?;
+    // Fontconfig returns the closest font even when it cannot cover Chinese.
+    if !languages.split('|').any(|tag| matches!(tag, "zh-cn" | "zh-sg" | "zh")) {
+        return None;
+    }
+    let index = std::str::from_utf8(fields.next()?).ok()?.parse::<u32>().ok()?;
+    let file = PathBuf::from(OsStr::from_bytes(fields.next()?));
+    // FreeType packs a variable font's named instance above the face index.
+    file.is_absolute().then_some((file, index & 0xffff))
+}
+
+#[cfg(target_os = "linux")]
+fn fontconfig_cjk_font() -> Option<FontData> {
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{lang}\n%{index}\n%{file}", "sans-serif:lang=zh-cn"])
+        .output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let (path, index) = fontconfig_face(&output.stdout)?;
+    read_font(path, index)
+}
+
 pub fn initialize(ctx: &Context) {
     let language = env::var("RESPECT2MANIA_LANGUAGE")
         .ok()
         .filter(|setting| !setting.is_empty())
         .map_or_else(system_language, |setting| from_locale(&setting));
-    let font = cjk_fonts().into_iter().find_map(|(path, index)| {
-        fs::read(path).ok().map(|bytes| FontData {
-            index,
-            ..FontData::from_owned(bytes)
-        })
-    });
+    let font = cjk_fonts().into_iter().find_map(|(path, index)| read_font(path, index));
+    #[cfg(target_os = "linux")]
+    let font = font.or_else(fontconfig_cjk_font);
     let available_language = if let Some(font) = font {
         let mut fonts = FontDefinitions::default();
         let name = "system-cjk";
@@ -182,5 +214,16 @@ mod tests {
         for name in ["", "C.UTF-8", "en-US", "ja_JP.UTF-8", "fr_CA"] {
             assert_eq!(from_locale(name), Language::English);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fontconfig_fallback_uses_the_chinese_collection_face() {
+        let file = "/home/test/.local/share/fonts/思源 黑体.ttc";
+        let result = format!("en|zh-cn|zh-sg\n65538\n{file}");
+        assert_eq!(fontconfig_face(result.as_bytes()), Some((PathBuf::from(file), 2)));
+        assert!(fontconfig_face(b"en|fr\n0\n/usr/share/fonts/font.ttf").is_none());
+        assert!(fontconfig_face(b"zh-cn\n0\nrelative.ttf").is_none());
+        assert!(fontconfig_face(b"zh-cn\n0").is_none());
     }
 }

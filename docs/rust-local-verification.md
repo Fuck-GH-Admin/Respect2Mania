@@ -10,7 +10,7 @@
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 原版音符、特效、字体和实际 TPK v2 已验证。68 张真实紧密网格 Sprite 对照见文末。本机抽查的 Windows 游戏资源未发现 ASTC，ASTC 有合成样本测试 |
 | LOCAL-05 | 视频和音频 | Linux 已验证实际 BGA、失败视频和原版 Ogg 的预览及示范谱联动。Windows 已验证 BGA、失败视频解码和原版 Ogg 导出。双平台 miniaudio null 回调通过。物理设备延迟待验收 |
 | LOCAL-06 | OSK 与客户端兼容 | 本机 425 套游戏组件逐套通过 1K–10K 导出和归档校验。Linux 隔离客户端已实测下落和上滚。Windows 客户端结果及超大归档的复测范围见文末 |
-| LOCAL-07 | GUI 和性能 | Linux 和 Windows 完整工作台已实测启动及预览。原版演出的开场、失败、通关与结算已有本机记录。中文输入、硬件后端及性能继续验收 |
+| LOCAL-07 | GUI 和性能 | Linux 和 Windows 完整工作台已实测启动及预览。原版演出的开场、失败、通关与结算已有本机记录。Linux X11 已验证用户中文字体和 Fcitx5 拼音输入。Wayland、Windows 输入法和其他硬件后端继续验收 |
 | LOCAL-08 | 发行候选 | Ubuntu 24.04 AppImage 与 Windows x64 EXE 均在 10,000,000 字节以内，已离线启动并导出真实皮肤。正式发行需完成客户端验收 |
 
 不得用上述表格中的“待测”作为停止实现其他独立模块的理由。记录每次实际测试的版本、命令、平台、结果和证据链接，敏感路径按需脱敏。
@@ -476,3 +476,8 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 
 - 用独立的临时用户目录模拟 Flatpak `data/Steam`、Snap 小写 `steam` 目录和旧 Debian 的 `~/.steam`，以只读方式引用同一套本机 DJMAX 素材。旧版在这三处均找不到游戏，修正后自动定位及枚举所得清单与显式指定本机游戏目录一致。Flatpak 的 `/run/host/` 外部库映射也通过相同检查。 [Flathub Steam 数据目录](https://github.com/flathub/com.valvesoftware.Steam/issues/480) · [Canonical Snap Steam 启动脚本](https://github.com/canonical/steam-snap/blob/main/src/desktop-launch)
 - 手动传入相对路径 `steamapps` 时，修正后的定位器能沿软链接找到改名的库目录。候选包自检增加了外部 Steam 库自动定位，Linux 使用独立 Snap 目录，Windows 使用当前用户下可恢复的 `SteamPath` 测试值。实际素材检查记录位于 `test-results/rust-steam-installation/`。
+
+## Linux 用户字体和中文输入
+
+- 在隔离的 X11 会话中隐藏常用系统字体目录，只通过 Fontconfig 提供安装于用户目录的中文字体。旧候选虽然能通过 `fc-match` 找到字体，工作台仍显示英文和方框。修正后保留简体中文界面。在同一隔离会话中用 Fcitx5 拼音输入 `zhongwen` 并提交候选，工作台搜索框显示「中文」，复制回来的 UTF-8 字节也一致。截图和记录位于 `test-results/rust-cjk-fontconfig/`。 [Fontconfig 字体与语言匹配](https://www.freedesktop.org/software/fontconfig/fontconfig-user.html)
+- 将「中文皮肤」粘贴到皮肤名称并从工作台导出。生成的 `中文皮肤.osk` 含同名 `skin.ini` 配置，5 个文件通过 CRC。截图分别记录了拼音候选、提交后的搜索框和中文保存窗口。
