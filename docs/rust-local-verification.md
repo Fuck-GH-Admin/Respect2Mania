@@ -509,3 +509,4 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 
 - 在私有挂载命名空间中用旧版重现了 exFAT 的导出失败。Linux 改用同目录原子重命名，目标已存在时保留原文件。应用复用 GUI 已有的 Rustix 版本，在 Linux 核心中启用文件系统与标准库接口。 [Linux 重命名接口](https://man7.org/linux/man-pages/man2/rename.2.html)
 - 普通用户在实际挂载的 exFAT 和 FAT32 测试卷上保存了中文文件名的 `.osk` 和 `.osz`，归档均通过 CRC。两个卷上的同名文件保护和双进程并发导出均通过，原文件哈希保持一致，无残留部分文件。工作台在 exFAT 上导出了真实 Bus 4K 样包，1,140 个条目通过 CRC。验证日志与截图位于 `test-results/rust-linux-removable-export/`。
+- 提交 `7548c05` 的 Linux AppImage 为 6,371,832 字节，Windows EXE 为 5,604,352 字节，双平台成品自检通过。将同一 CI AppImage 放入断网命名空间，使用普通用户导出到 exFAT，结果与源码构建的同配置样包逐字节一致。 [双平台候选构建](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49523912020)
