@@ -226,8 +226,7 @@ struct Workbench {
     modes: [bool;10],
     keys: usize,
     upscroll: bool,
-    name: String,
-    custom_name: bool,
+    skin_name_override: String,
     last_save_directory: Option<PathBuf>,
     file_dialog: Option<(FileAction, FileDialog)>,
     status: String,
@@ -286,8 +285,7 @@ impl Workbench {
             tpk:String::new(),loading: None, search: String::new(),
             category: "note", skin_library: Default::default(), guide: Guide::new(smoke.is_none()), design, note_settings, note_settings_error,
             modes: std::array::from_fn(|i| matches!(i+1,4|5|6|8)), keys: 4, upscroll: false,
-            name: "Respect2Mania Custom".into(), last_save_directory: None, file_dialog: None,
-            custom_name: false,
+            skin_name_override: String::new(), last_save_directory: None, file_dialog: None,
             status: tr("Load your local DJMAX installation to browse original skins.", "请定位本机的 DJMAX 安装目录以浏览原版皮肤。").into(),
             preview_key: None, textures: Vec::new(),
             shown_layout,
@@ -490,7 +488,6 @@ impl Workbench {
         self.notes = notes;
         self.preview_key = None;
         self.stop_practice();
-        self.update_default_name();
     }
 
     fn select_note(&mut self, name: String) {
@@ -792,7 +789,6 @@ impl Workbench {
             }
             _=>return,
         }
-        self.update_default_name();
     }
 
     fn cycle_component(&mut self, forward: bool) {
@@ -895,9 +891,17 @@ impl Workbench {
         }
     }
 
-    fn update_default_name(&mut self){
-        if self.custom_name { return; }
-        self.name=respect2mania::layout::automatic_skin_name(self.components.gear.as_deref(),self.notes.name(),self.components.judgement.as_deref(),self.components.combo.as_deref());
+    fn default_skin_name(&self) -> String {
+        respect2mania::layout::automatic_skin_name(
+            self.components.gear.as_deref(),
+            self.notes.name(),
+            self.components.judgement.as_deref(),
+            self.components.combo.as_deref(),
+        )
+    }
+    fn export_skin_name(&self) -> String {
+        let name = self.skin_name_override.trim();
+        if name.is_empty() { self.default_skin_name() } else { name.to_owned() }
     }
     fn choose_game_directory(&mut self) {
         let entered = Path::new(self.game.trim());
@@ -920,7 +924,7 @@ impl Workbench {
                 tr("Export osu!mania skin", "导出 osu!mania 皮肤"),
                 tr("osu! skin", "osu! 皮肤"),
                 "osk",
-                respect2mania::layout::skin_filename(&self.name),
+                respect2mania::layout::skin_filename(&self.export_skin_name()),
             ),
             ExportKind::Practice => (
                 tr("Save osu!mania comparison chart", "保存 osu!mania 对照谱"),
@@ -977,7 +981,7 @@ impl Workbench {
         let aa=self.aa.clone();
         let catalog=self.catalog.clone();let tpk=self.tpk.trim().to_owned();
         let sound_index=self.sound_index.clone();let fever_sound=self.fever_sound.clone();let clear_sound=self.clear_sound.clone();
-        let (keys,upscroll,name)=(self.keys,self.upscroll,self.name.clone());
+        let (keys,upscroll,name)=(self.keys,self.upscroll,self.export_skin_name());
         let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status=tr("Exporting…", "正在导出…").into();
         std::thread::spawn(move||{
             let result=(||->Result<(PathBuf,Vec<String>),String>{
@@ -1182,7 +1186,6 @@ impl Workbench {
         }
         ui.separator();
         ui.label(tr("Additional export components", "导出组件"));
-        let mut cleared = false;
         for (label, selected) in [
             ("Gear", &mut self.components.gear),
             (tr("Judgement", "判定"), &mut self.components.judgement),
@@ -1190,10 +1193,9 @@ impl Workbench {
         ] {
             ui.horizontal(|ui|{
                 ui.label(format!("{label}: {}",selected.as_deref().unwrap_or(tr("Default", "默认"))));
-                if ui.add_enabled(selected.is_some(),egui::Button::new(tr("Clear", "清除"))).clicked(){*selected=None;cleared=true;}
+                if ui.add_enabled(selected.is_some(),egui::Button::new(tr("Clear", "清除"))).clicked(){*selected=None;}
             });
         }
-        if cleared { self.update_default_name(); }
         if ui.checkbox(&mut self.independent_coolbomb, tr("Choose Coolbomb separately", "单独选择打击爆光")).changed()
             && !self.independent_coolbomb && self.category == "coolbomb"
         {
@@ -1302,10 +1304,8 @@ impl Workbench {
         }).response.rect;
         let export = ui.add_enabled_ui(onboarding::allows(step, Step::Export), |ui| {
             ui.label(tr("Skin name", "皮肤名称"));
-            if ui.text_edit_singleline(&mut self.name).changed() {
-                self.custom_name = !self.name.trim().is_empty();
-                self.update_default_name();
-            }
+            let default_name = self.default_skin_name();
+            ui.add(egui::TextEdit::singleline(&mut self.skin_name_override).hint_text(default_name));
             let width = ui.available_width();
             let export = theme::action(tr("Export skin .osk…", "导出皮肤 .osk…")).min_size(vec2(width, 30.0));
             let export = ui.add_enabled(skin_ready, export);
