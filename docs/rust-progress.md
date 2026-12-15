@@ -1,6 +1,6 @@
 # Rust 重构进度
 
-> 当前 Rust 候选已经用本机 DJMAX 安装验证了素材读取、原版舞台、OSK 试玩与 1K–10K 导出。Linux AppImage 和 Windows EXE 均小于 10 MB，已通过离线启动和导出验证。osu!lazer 已在 Linux 和原生 Windows 打歌，osu!stable 已在 Linux 的独立 Wine 环境打歌。Windows 原生 stable 卡在创建图形上下文阶段，仍待验收。以下条目按开发时间记录，最新结果见 [本机验收记录](rust-local-verification.md)。
+> 当前 Rust 候选已经用本机 DJMAX 安装验证了素材读取、原版舞台、OSK 试玩与 1K–10K 导出。Linux AppImage 和 Windows EXE 均小于 10 MB，候选构建和成品自检已通过。osu!lazer 已在 Linux 和原生 Windows 打歌。Wine stable 能从已安装目录启动整包并跑完 4K 对照谱，首次激活 50,400 帧的整包仍可能退出。Windows 虚拟机中的原生 stable 已完成官方更新，图形上下文初始化仍阻挡导入和打歌验收。以下条目按开发时间记录，最新结果见 [本机验收记录](rust-local-verification.md)。
 
 基准：Python v0.1.11；dev 创建于 main 的 6e8f6389。现有 Python 发行方式保留作参照，本分支的 Rust 构建尚不是正式发行版。
 
