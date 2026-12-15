@@ -4,7 +4,7 @@
 
 | ID | 范围 | 当前状态 / 复验方式 |
 | --- | --- | --- |
-| LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam 实际安装、Windows 普通账号的 Steam 注册表与外部库目录通过。Flatpak/Snap 和 Windows 真实 Steam 安装待测 |
+| LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam 实际安装、Windows 普通账号的 Steam 注册表与外部库目录通过。Flatpak、Snap 和旧 Debian 的目录布局已用隔离数据目录和本机游戏素材复核。实际 Flatpak、Snap 和 Windows Steam 客户端安装待测 |
 | LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 本机五类视觉组件和 Fever、Clear 音效列表均与 Python 基准逐项一致 |
 | LOCAL-03 | UnityFS 真实 bundle 目录和跨块随机读取 | 本机 20 个普通 UnityFS 包逐项通过。已知共用占位头的 110 个曲目容器另见文末 |
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 原版音符、特效、字体和实际 TPK v2 已验证。68 张真实紧密网格 Sprite 对照见文末。本机抽查的 Windows 游戏资源未发现 ASTC，ASTC 有合成样本测试 |
@@ -471,3 +471,8 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 
 - stable 结算页从归档根目录读取 `mania-hit*.png` 或同名动画首帧。PixelArt 的打歌动画帧直接用于结算时，较长的 MAX 百分比标签会顶到屏幕左边，部分等级还会挨到计数。对照样包将打歌贴图移入 `judgement/`，各键数用 `Hit0` 至 `Hit300g` 指向原贴图。根目录保留适合结算栏宽度的原图缩放版本。两次 Wine stable Auto 均以 100% 完成同一张 130 秒谱，缩放后的六项标签完整显示。测试截图位于 `test-results/rust-stage-folder-qa/Summer-10K-unified-Diagnostics/result.png` 和 `Summer-10K-Compact-Results-Diagnostics/result.png`。 [osu!mania 判定素材路径](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#hit-bursts)
 - Rust CLI 从真实 DJMAX 导出 PixelArt 4K、10K 样包，六项打歌判定的静态图和全部动画帧与 `0c46eb4` 样包逐字节一致。结算图裁去透明边缘后等比限制在 192×32，较小的原图按原尺寸保存。工作台 OSK 预览读取各键数的打歌路径。本机 26 套判定全部通过 1K–10K 的导出、CRC 和路径校验，记录位于 `test-results/rust-stage-folder-qa/stable-frame-diagnostics/`。
+
+## Steam 数据目录和软链接
+
+- 用独立的临时用户目录模拟 Flatpak `data/Steam`、Snap 小写 `steam` 目录和旧 Debian 的 `~/.steam`，以只读方式引用同一套本机 DJMAX 素材。旧版在这三处均找不到游戏，修正后自动定位及枚举所得清单与显式指定本机游戏目录一致。Flatpak 的 `/run/host/` 外部库映射也通过相同检查。 [Flathub Steam 数据目录](https://github.com/flathub/com.valvesoftware.Steam/issues/480) · [Canonical Snap Steam 启动脚本](https://github.com/canonical/steam-snap/blob/main/src/desktop-launch)
+- 手动传入相对路径 `steamapps` 时，修正后的定位器能沿软链接找到改名的库目录。候选包自检增加了外部 Steam 库自动定位，Linux 使用独立 Snap 目录，Windows 使用当前用户下可恢复的 `SteamPath` 测试值。实际素材检查记录位于 `test-results/rust-steam-installation/`。

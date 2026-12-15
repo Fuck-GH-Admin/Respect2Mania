@@ -73,3 +73,52 @@ fn malformed_keyvalues_rejected() {
         assert!(parse_keyvalues(data).is_err());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn auto_locate_finds_packaged_and_legacy_steam_installations() {
+    use std::process::Command;
+
+    let temp = TempDir::new();
+    for (name, root) in [
+        ("flatpak-share", ".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        ("flatpak-data", ".var/app/com.valvesoftware.Steam/data/Steam"),
+        ("flatpak-lower", ".var/app/com.valvesoftware.Steam/data/steam"),
+        ("snap-common", "snap/steam/common/.local/share/Steam"),
+        ("snap-lower", "snap/steam/common/.local/share/steam"),
+        ("snap-current", "snap/steam/current/.local/share/steam"),
+        ("debian-legacy", ".steam"),
+    ] {
+        let home = temp.0.join(name);
+        let expected = install(&home.join(root), "DJMAX 本地", "960170");
+        let output = Command::new(env!("CARGO_BIN_EXE_respect2mania"))
+            .arg("--locate")
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", home.join("xdg-data"))
+            .output().unwrap();
+        assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim_end(), expected.to_str().unwrap());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn manual_locate_follows_a_linked_steamapps_directory() {
+    use std::{os::unix::fs::symlink, process::Command};
+
+    let temp = TempDir::new();
+    let root = temp.0.join("Steam");
+    let game = install(&root, "DJMAX 本地", "960170");
+    let storage = temp.0.join("Relocated Steam Library");
+    fs::rename(root.join("steamapps"), &storage).unwrap();
+    symlink(&storage, root.join("steamapps")).unwrap();
+    let expected = storage.join(game.strip_prefix(root.join("steamapps")).unwrap());
+
+    assert_eq!(manual_installation(&root.join("steamapps")).unwrap().aa, expected);
+    let output = Command::new(env!("CARGO_BIN_EXE_respect2mania"))
+        .args(["--locate", "steamapps"])
+        .current_dir(&root)
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim_end(), expected.to_str().unwrap());
+}

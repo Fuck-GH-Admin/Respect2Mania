@@ -88,7 +88,7 @@ jobs:
             --smoke build/distribution/smoke/workbench.txt
           python experiments/unity-probe/make_fixture.py build/distribution-fixtures
           python packaging/rust/smoke-package.py "$package" \
-            'build/distribution-fixtures/Fixture Game' build/distribution/smoke/cli
+            'build/distribution-fixtures/Fixture Game' build/distribution/smoke/cli --check-steam
           mkdir -p build/distribution/smoke/original
           timeout 60s xvfb-run -a "$package" --appimage-extract-and-run \
             --smoke-original build/distribution/smoke/original/workbench.txt \
@@ -162,7 +162,7 @@ jobs:
         run: |
           python experiments/unity-probe/make_fixture.py build/distribution-fixtures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python packaging/rust/smoke-package.py build/distribution/Respect2Mania-windows-x86_64.exe 'build/distribution-fixtures/Fixture Game' build/distribution-smoke
+          python packaging/rust/smoke-package.py build/distribution/Respect2Mania-windows-x86_64.exe 'build/distribution-fixtures/Fixture Game' build/distribution-smoke --check-steam
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:

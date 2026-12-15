@@ -237,6 +237,11 @@ fn platform_roots() -> Vec<PathBuf> {
             ".var/app/com.valvesoftware.Steam/.steam/root",
             ".var/app/com.valvesoftware.Steam/.steam/steam",
             "snap/steam/common/.local/share/Steam", "snap/steam/current/.local/share/Steam",
+            ".steam", ".local/share/steam",
+            ".var/app/com.valvesoftware.Steam/.local/share/steam",
+            ".var/app/com.valvesoftware.Steam/data/Steam",
+            ".var/app/com.valvesoftware.Steam/data/steam",
+            "snap/steam/common/.local/share/steam", "snap/steam/current/.local/share/steam",
         ] { roots.push(home.join(relative)); }
     }
     roots
@@ -296,16 +301,21 @@ pub fn find_installation() -> Option<Installation> {
 }
 
 pub fn manual_installation(folder: &Path) -> io::Result<Installation> {
-    let path = expand_home(folder).canonicalize()?;
+    let requested = expand_home(folder);
+    let path = requested.canonicalize()?;
     for relative in ["", "aa", "StreamingAssets/aa", ASSET_DIRECTORY] {
         let candidate = path.join(relative);
         if has_catalog(&candidate) {
             return Ok(Installation { aa: candidate.canonicalize()?, manifest: None });
         }
     }
-    let root = if path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("steamapps")) {
-        path.parent().unwrap_or(&path)
-    } else { &path };
+    // Keep the selected path in case steamapps is a link to a differently named directory.
+    let root = [&requested, &path].into_iter()
+        .find(|candidate| candidate.file_name().and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("steamapps")))
+        .and_then(|steamapps| steamapps.parent())
+        .map(|parent| if parent.as_os_str().is_empty() { Path::new(".") } else { parent })
+        .unwrap_or(&path);
     installation_from_roots([root.to_owned()]).ok_or_else(|| io::Error::new(
         io::ErrorKind::NotFound, "请选择 DJMAX RESPECT V 游戏目录、aa 资源目录或 Steam 安装目录。"))
 }

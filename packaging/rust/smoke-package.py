@@ -1,14 +1,18 @@
 """Exercise the native packaged CLI with a synthetic DJMAX installation."""
 
 import argparse
+from contextlib import contextmanager
 from hashlib import file_digest
+import os
 from pathlib import Path
 import re
+from shutil import copytree
 import subprocess
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 
-def run_package(package, arguments, report, label):
+def run_package(package, arguments, report, label, env=None):
     command = [package]
     if package.suffix == ".AppImage":
         command.append("--appimage-extract-and-run")
@@ -18,12 +22,63 @@ def run_package(package, arguments, report, label):
         encoding="utf-8",
         errors="replace",
         timeout=90,
+        env=env,
     )
     (report / f"{label}.stdout.txt").write_text(process.stdout, encoding="utf-8")
     (report / f"{label}.stderr.txt").write_text(process.stderr, encoding="utf-8")
     if process.returncode:
         raise RuntimeError(f"{label} exited with {process.returncode}\n{process.stderr}")
     return process.stdout
+
+
+@contextmanager
+def windows_steam_path():
+    import winreg
+
+    name = "SteamPath"
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+        try:
+            previous = winreg.QueryValueEx(key, name)
+        except FileNotFoundError:
+            previous = None
+        winreg.SetValueEx(key, name, 0, winreg.REG_EXPAND_SZ, "%RESPECT2MANIA_SMOKE_STEAM%")
+        try:
+            yield
+        finally:
+            if previous is None:
+                winreg.DeleteValue(key, name)
+            else:
+                value, kind = previous
+                winreg.SetValueEx(key, name, 0, kind, value)
+
+
+def check_steam_discovery(package, game, report, catalogue):
+    with TemporaryDirectory(prefix="respect2mania-steam-", dir=report.parent) as directory:
+        home = Path(directory)
+        library = home / "外部 Steam 库"
+        steamapps = library / "steamapps"
+        copytree(game, steamapps / "common" / game.name)
+        (steamapps / "appmanifest_960170.acf").write_text(
+            f'"AppState" {{ "appid" "960170" "installdir" "{game.name}" }}\n', encoding="utf-8",
+        )
+        steam = home / ("Steam" if os.name == "nt" else "snap/steam/common/.local/share/steam")
+        (steam / "steamapps").mkdir(parents=True)
+        path = str(library).replace("\\", "\\\\").replace('"', '\\"')
+        (steam / "steamapps/libraryfolders.vdf").write_text(
+            f'"libraryfolders" {{ "1" {{ "path" "{path}" }} }}\n', encoding="utf-8",
+        )
+        if os.name == "nt":
+            with windows_steam_path():
+                auto = run_package(package, ["--list"], report, "steam-auto", {
+                    **os.environ, "RESPECT2MANIA_SMOKE_STEAM": str(steam),
+                })
+        else:
+            auto = run_package(package, ["--list"], report, "steam-auto", {
+                **os.environ, "HOME": str(home), "XDG_DATA_HOME": str(home / "xdg-data"),
+            })
+        if catalogue.splitlines() != auto.splitlines():
+            raise ValueError("Steam discovery did not find the same catalogue as --game")
 
 
 def check_skin(path, modes):
@@ -54,6 +109,7 @@ def main():
     parser.add_argument("package", type=Path)
     parser.add_argument("game", type=Path)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--check-steam", action="store_true", help="Use an isolated Steam library fixture and, on Windows, temporarily set the current user's SteamPath")
     options = parser.parse_args()
     package, game, report = (p.resolve() for p in (options.package, options.game, options.report))
     report.mkdir(parents=True, exist_ok=True)
@@ -63,6 +119,8 @@ def main():
     catalogue = run_package(package, ["--game", game, "--list"], report, "catalogue")
     if "  NoteFixture" not in catalogue.splitlines():
         raise ValueError("The packaged CLI did not find the note through its catalogue")
+    if options.check_steam:
+        check_steam_discovery(package, game, report, catalogue)
     modes = (1, 4, 8, 10)
     path = report / "Fixture 轨道.osk"
     run_package(package, [
@@ -79,6 +137,8 @@ def main():
         f"Validated Addressables catalogue and {entries} archive entries for "
         f"{', '.join(f'{mode}K' for mode in modes)}.\n"
     )
+    if options.check_steam:
+        summary += "Auto-located DJMAX in an external Steam library.\n"
     (report / "summary.txt").write_text(summary, encoding="utf-8")
     print(summary, end="")
 
