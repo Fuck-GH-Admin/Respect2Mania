@@ -10,6 +10,7 @@ use unity_asset_binary::{
 };
 use unity_asset_core::{UnityClass, UnityValue};
 pub mod export_cli;
+pub mod export_progress;
 pub mod prefab;
 pub mod selection;
 pub mod sounds;

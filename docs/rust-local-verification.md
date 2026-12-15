@@ -493,3 +493,8 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 在相同环境用微软拼音提交了中文搜索词，也复现了清空皮肤名称时工作台即时写回建议名称的问题。`9e32684` 将建议名称改为占位提示。复测先清空旧输入，再用微软拼音输入「测试」并从工作台导出。`测试.osk` 的内部皮肤名同为「测试」，4K、5K、6K、8K 共 1,556 个条目通过 CRC。Linux 候选 AppImage 同样通过清空后重新输入的复测。 [双平台候选工作流](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49509452403)
 - 同一 Windows 普通账号中的原生 osu!stable 曾在进入主菜单前退出或停在更新器。该次联网试验仍记录 DNS 解析失败。日志、屏幕截图和样包位于 `test-results/rust-native-win-82ddbf1/`。
 - 复测确认 Windows 10 普通账号能解析官方域名并取得 HTTPS 200。使用有效 Authenticode 签名的官方 stable 安装器，补齐少数停滞的下载，按官方清单逐项核验了 15 个组件。联网时更新日志报告无需更新。默认渲染和离线兼容渲染均在 QXL 虚拟机弹出无法取得图形上下文的提示。两次均未送入皮肤或对照谱，Windows 原生 stable 的实际导入和打歌仍待验收。证据位于 `test-results/rust-native-stable-network/`。 [osu! 官方下载](https://osu.ppy.sh/home/download)
+
+## 工作台导出进度与计时
+
+- Rust 工作台恢复了读取素材和写入文件时的阶段提示。导出按钮下持续显示当前阶段与已用时间。使用优化构建在实际 Summer Gear 上从工作台导出 4K 静帧样包，734 项通过 CRC，界面正确显示进度和保存状态。
+- 命令行 `--timings` 将阶段与耗时写入标准错误流，标准输出仍是保存路径。同配置启用和关闭计时的样包逐字节一致。Linux 上以真实 Summer Gear 和 Summer 音符导出 4K、10K，120 秒完整动画耗时 231.81 秒，其中渲染原版饰件 50.76 秒、生成 Mania 舞台 176.35 秒、写入 OSK 3.72 秒。8 秒短循环和静帧底饰分别耗时 66.93 秒和 16.40 秒。样包、日志与截图位于 `test-results/rust-export-timings/`。

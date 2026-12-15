@@ -1,5 +1,5 @@
 //! Shared, explicit skin export component selection for CLI and native GUI.
-use crate::{prefab::{DecorationSource, GearVariant}, AssetStore};
+use crate::{export_progress::ExportStage, prefab::{DecorationSource, GearVariant}, AssetStore};
 use respect2mania::{
     catalog::Catalog, decoration::{Decorations, Slot}, gear::Gear, osk::Skin,
     skin_effects, stage_layout::{self, StageForeground, StageOptions},
@@ -139,12 +139,29 @@ impl Components{
     }
 
     pub fn apply(&self, store: &mut AssetStore, aa: &Path, catalog: &Catalog, skin: &mut Skin) -> Result<Vec<String>, String> {
-        let (gear, decorations, mut warnings) = self.load_stage(store, aa, catalog, skin)?
-            .bake(false, self.animate_bottom, None)?;
+        self.apply_with_progress(store, aa, catalog, skin, |_| {})
+    }
+
+    pub fn apply_with_progress(
+        &self,
+        store: &mut AssetStore,
+        aa: &Path,
+        catalog: &Catalog,
+        skin: &mut Skin,
+        mut progress: impl FnMut(ExportStage),
+    ) -> Result<Vec<String>, String> {
+        progress(ExportStage::Gear);
+        let stage = self.load_stage(store, aa, catalog, skin)?;
+        if !stage.slots.is_empty() {
+            progress(ExportStage::Decorations);
+        }
+        let (gear, decorations, mut warnings) = stage.bake(false, self.animate_bottom, None)?;
         let options = self.stage_options(skin);
+        progress(ExportStage::Layout);
         warnings.extend(stage_layout::apply_with_options(
             skin, gear.as_ref(), &decorations, options,
         ).map_err(|error| error.to_string())?);
+        progress(ExportStage::Effects);
         warnings.extend(self.apply_effects(store, aa, catalog, skin)?);
         Ok(warnings)
     }

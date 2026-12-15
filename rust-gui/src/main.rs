@@ -25,7 +25,7 @@ use respect2mania::{
     original_notes::{prepare_original_notes, SourceLanes},
     osk::{custom_skin, original_note_skin, write_skin, write_skin_file}, practice::{self, PracticeState}, steam,
 };
-use respect2mania_unity_probe::{AssetStore,selection::{Components,DecorationChoice},sounds::{self,SoundIndex,Category as SoundCategory}};
+use respect2mania_unity_probe::{AssetStore,export_progress::ExportStage,selection::{Components,DecorationChoice},sounds::{self,SoundIndex,Category as SoundCategory}};
 use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
@@ -63,6 +63,33 @@ impl NoteArtwork {
 struct NoteLoad {
     name: String,
     result: mpsc::Receiver<OriginalResult>,
+}
+
+enum ExportMessage {
+    Stage(ExportStage),
+    Finished(Result<(PathBuf, Vec<String>), String>),
+}
+
+struct ExportTask {
+    messages: mpsc::Receiver<ExportMessage>,
+    stage: ExportStage,
+    started: Instant,
+}
+
+fn export_stage_label(stage: ExportStage) -> &'static str {
+    use ExportStage::*;
+    let chinese = match stage {
+        Catalogue => "正在读取皮肤库",
+        Notes => "正在准备音符",
+        Gear => "正在读取 Gear 和饰件素材",
+        Decorations => "正在渲染 DJMAX 饰件",
+        Layout => "正在生成 Mania 舞台",
+        Effects => "正在准备判定、击键特效和连击",
+        Sounds => "正在准备音效",
+        Archive => "正在写入 .osk",
+        Practice => "正在写入对照谱",
+    };
+    tr(stage.english_label(), chinese)
 }
 
 fn original_from_fixture(path:&Path)->OriginalResult{
@@ -213,7 +240,7 @@ struct Workbench {
     audition_loading: Option<mpsc::Receiver<Result<respect2mania_audio::DecodedClip,String>>>,
     requested_note: Option<String>,
     original_loading: Option<NoteLoad>,
-    export_loading: Option<mpsc::Receiver<Result<(PathBuf,Vec<String>),String>>>,
+    export_loading: Option<ExportTask>,
     tpk: String,
     loading: Option<mpsc::Receiver<LoadResult>>,
     search: String,
@@ -560,21 +587,34 @@ impl Workbench {
         }
         self.start_requested_note();
     }
-    fn poll_export(&mut self,ctx:&egui::Context){
-        let Some(recv)=&self.export_loading else{return;};
-        match recv.try_recv(){
-            Ok(result) => {
-                self.export_loading = None;
-                self.status = match result {
-                    Ok((path, warnings)) => {
-                        let saved = tr_format!("Saved {}", "已保存 {}", path.display());
-                        if warnings.is_empty() { saved } else { format!("{saved} | {}", warnings.join("; ")) }
-                    }
-                    Err(error) => tr_format!("Export failed ({error})", "导出失败（{error}）"),
-                };
-            }
-            Err(mpsc::TryRecvError::Disconnected)=>{self.export_loading=None;self.status=tr("Export worker stopped.", "导出任务中断。").into();}
-            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(40)),
+    fn poll_export(&mut self, ctx: &egui::Context) {
+        let Some(task) = &mut self.export_loading else { return; };
+        loop {
+            let result = match task.messages.try_recv() {
+                Ok(ExportMessage::Stage(stage)) => {
+                    task.stage = stage;
+                    continue;
+                }
+                Ok(ExportMessage::Finished(result)) => result,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.export_loading = None;
+                    self.status = tr("Export worker stopped.", "导出任务中断。").into();
+                    return;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                    return;
+                }
+            };
+            self.export_loading = None;
+            self.status = match result {
+                Ok((path, warnings)) => {
+                    let saved = tr_format!("Saved {}", "已保存 {}", path.display());
+                    if warnings.is_empty() { saved } else { format!("{saved} | {}", warnings.join("; ")) }
+                }
+                Err(error) => tr_format!("Export failed ({error})", "导出失败（{error}）"),
+            };
+            return;
         }
     }
     fn refresh_textures(&mut self, ctx: &egui::Context) {
@@ -982,8 +1022,17 @@ impl Workbench {
         let catalog=self.catalog.clone();let tpk=self.tpk.trim().to_owned();
         let sound_index=self.sound_index.clone();let fever_sound=self.fever_sound.clone();let clear_sound=self.clear_sound.clone();
         let (keys,upscroll,name)=(self.keys,self.upscroll,self.export_skin_name());
-        let (send,recv)=mpsc::channel();self.export_loading=Some(recv);self.status=tr("Exporting…", "正在导出…").into();
-        std::thread::spawn(move||{
+        let (send, messages) = mpsc::channel();
+        let initial_stage = match kind {
+            ExportKind::Skin => ExportStage::Notes,
+            ExportKind::Practice => ExportStage::Practice,
+        };
+        self.export_loading = Some(ExportTask { messages, stage: initial_stage, started: Instant::now() });
+        self.status.clear();
+        std::thread::spawn(move || {
+            let progress = |stage| {
+                let _ = send.send(ExportMessage::Stage(stage));
+            };
             let result=(||->Result<(PathBuf,Vec<String>),String>{
                 if matches!(kind, ExportKind::Practice) {
                     return practice::write_practice_chart(&practice::practice_chart(keys).map_err(|e|e.to_string())?,&path).map(|path|(path,vec![])).map_err(|e|e.to_string());
@@ -999,16 +1048,18 @@ impl Workbench {
                     let catalog=catalog.as_ref().ok_or("Game catalog missing")?;
                     let mut store=AssetStore::new();
                     if !tpk.is_empty(){store.load_tpk(Path::new(&tpk))?;}
-                    warnings=components.apply(&mut store,aa,catalog,&mut skin)?;
+                    warnings=components.apply_with_progress(&mut store,aa,catalog,&mut skin,progress)?;
                     for warning in &warnings{eprintln!("{warning}");}
                 }else{
                     if !components.hit_explosions{respect2mania::skin_effects::disable_hit_explosions(&mut skin);}
                     if !components.stage_lights{respect2mania::gear::disable_stage_lights(&mut skin);}
                 }
                 if fever_sound.is_some()||clear_sound.is_some(){
+                    progress(ExportStage::Sounds);
                     let index=sound_index.as_ref().ok_or("Scan local sound packs before export")?;
                     index.add_to_skin(&mut skin,fever_sound.as_deref(),clear_sound.as_deref())?;
                 }
+                progress(ExportStage::Archive);
                 let path = write_skin_file(&skin, &path, &name, "Respect2Mania").map_err(|e| e.to_string())?;
                 if skin.may_require_stable_restart() {
                     warnings.insert(0, tr(
@@ -1018,7 +1069,7 @@ impl Workbench {
                 }
                 Ok((path, warnings))
             })();
-            let _=send.send(result);
+            let _ = send.send(ExportMessage::Finished(result));
         });
     }
     fn left(&mut self, ui: &mut egui::Ui, step: Option<Step>) -> (Rect, Rect) {
@@ -1318,8 +1369,13 @@ impl Workbench {
         if ui.add_enabled(ready && step.is_none(), egui::Button::new(tr("Save comparison chart .osz…", "保存对照谱 .osz…"))).clicked() {
             self.choose_export_file(ExportKind::Practice);
         }
-        if self.export_loading.is_some() {
-            ui.spinner();
+        if let Some(task) = &self.export_loading {
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                let stage = export_stage_label(task.stage);
+                let seconds = task.started.elapsed().as_secs();
+                ui.small(tr_format!("{stage} · {seconds} s", "{stage} · {seconds} 秒"));
+            });
         }
         (modes, export)
     }

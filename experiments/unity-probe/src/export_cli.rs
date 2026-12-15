@@ -1,6 +1,7 @@
 //! Shared native command line for the terminal and the desktop binary.
 
 use crate::{
+    export_progress::ExportStage,
     selection::{Components, DecorationChoice},
     sounds::{self, Category, SoundIndex},
     AssetStore,
@@ -17,6 +18,7 @@ use std::{
     iter::Peekable,
     path::{Path, PathBuf},
     slice,
+    time::Instant,
 };
 
 pub const HELP: &str = "Usage:
@@ -39,6 +41,7 @@ Export options:
   --legacy-health  --no-hit-explosions  --no-stage-lights  --tpk <path>
   --static-bottom                       Export the bottom decoration as a still image
   --short-stage-loop                    Limit long decoration loops to their first 8 seconds
+  --timings                             Report export stages and their durations on stderr
 
 With --note-export, the Gear, judgement and combo are optional,
 Coolbomb follows the note by default, and --decorations enables Gear ornaments.
@@ -67,6 +70,7 @@ struct Command {
     game: Option<PathBuf>,
     output: Option<PathBuf>,
     list: bool,
+    timings: bool,
     name: Option<String>,
     note: Option<String>,
     components: Components,
@@ -87,6 +91,7 @@ impl Command {
             game: None,
             output: None,
             list: false,
+            timings: false,
             name: None,
             note: Some(catalog::DEFAULT_NOTE.into()),
             components: Components {
@@ -150,6 +155,7 @@ impl Command {
 
     fn export_option(&mut self, flag: &str, args: &mut Args<'_>) -> Result<(), String> {
         match flag {
+            "--timings" => self.timings = true,
             "--name" => {
                 self.name =
                     Some(next_text(args, flag)?.trim().to_owned()).filter(|name| !name.is_empty())
@@ -269,12 +275,31 @@ impl Command {
     }
 
     fn save(mut self, output: &Path) -> Result<PathBuf, String> {
+        let started = Instant::now();
+        let mut current = None::<(ExportStage, Instant)>;
+        let mut progress = |next: Option<ExportStage>| {
+            if !self.timings {
+                return;
+            }
+            let now = Instant::now();
+            if let Some((stage, opened)) = current.take() {
+                eprintln!("Export: {} ({:.2} s)", stage.english_label(), (now - opened).as_secs_f64());
+            }
+            if let Some(stage) = next {
+                eprintln!("Export: {}…", stage.english_label());
+                current = Some((stage, now));
+            } else {
+                eprintln!("Export: completed in {:.2} s", (now - started).as_secs_f64());
+            }
+        };
+        progress(Some(ExportStage::Catalogue));
         let install = self.installation()?;
         let catalog = catalog::load_catalog(&install.aa).map_err(|e| e.to_string())?;
         let mut store = AssetStore::new();
         if let Some(path) = self.tpk.as_deref() {
             store.load_tpk(path)?;
         }
+        progress(Some(ExportStage::Notes));
         let mut skin = match self.note.as_deref() {
             None => osk::default_note_skin(&self.modes, &self.design, self.upscroll),
             Some(CUSTOM_NOTE) => osk::custom_skin(&self.modes, &self.design, self.upscroll),
@@ -299,11 +324,12 @@ impl Command {
         }
         for warning in self
             .components
-            .apply(&mut store, &install.aa, &catalog, &mut skin)?
+            .apply_with_progress(&mut store, &install.aa, &catalog, &mut skin, |stage| progress(Some(stage)))?
         {
             eprintln!("{warning}");
         }
         if self.fever.is_some() || self.clear.is_some() {
+            progress(Some(ExportStage::Sounds));
             let index =
                 SoundIndex::scan_with_tpk(&sounds::packs_for(&install.aa)?, self.tpk.as_deref())?;
             index.add_to_skin(
@@ -320,7 +346,9 @@ impl Command {
                 self.components.combo.as_deref(),
             )
         });
+        progress(Some(ExportStage::Archive));
         let path = osk::write_skin(&skin, output, &title, "DJMAX RESPECT V").map_err(|e| e.to_string())?;
+        progress(None);
         if skin.may_require_stable_restart() {
             eprintln!("{}", osk::STABLE_IMPORT_RESTART_WARNING);
         }
