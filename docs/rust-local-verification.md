@@ -465,3 +465,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 在 Wine stable b20261118.1 中，28,800 张合成 PNG 全部安装并通过 CRC 后出现 `StackOverflowException`。另外两份 50,400 张对照包也复现了异常。一份只引用单张静态底饰，另一份将 `skin.ini` 放到 ZIP 末尾。两份包的所有动画帧都已安装并通过 CRC。这将故障定位到导入后的客户端处理阶段，具体调用栈尚未取得。
 - 一份 12 帧的红蓝底饰样包设为 `AnimationFramerate: 6`，在 stable 录制 12 秒并取样 720 帧，完整色块持续时间的中位数是 0.1 秒，对应 60 FPS。完整导出继续保留原帧数。GUI 和 CLI 在成功导出包含至少 28,800 个 PNG 条目的皮肤时提示首次导入后退出的恢复方法。这个条数来自复现样包，客户端在其他环境中的触发条件仍待核实。对照包、录屏取样和 CRC 日志位于 `test-results/rust-stage-folder-qa/stable-frame-diagnostics/`。
 - 用 Windows EXE 导出的 Summer Gear 短循环包及同一份 10K 对照谱，在 Wine stable 里对照两份皮肤。原配置拆成两个 5K 舞台并重复了边框和底饰。只在 `Keys: 10` 配置中写入 `SplitStages: 0` 后，两侧边框包住连续的十列，底饰只绘制一次。Rust 导出器现在为 10K 统一写入该字段。对照截图位于 `test-results/rust-stage-folder-qa/Summer-10K-unspecified-Diagnostics/` 和 `Summer-10K-unified-Diagnostics/`。 [osu!stable 舞台布局字段](https://osu.ppy.sh/wiki/en/Skinning/skin.ini#mania)
+- 合并舞台后的 130 秒谱在 Wine stable Auto 获得 1,000,000 分、100% 准确率和 320 连击。提交 `0c46eb4` 的候选包通过 Linux、Windows 和原生 Windows 自检，AppImage 为 6,355,448 字节，EXE 为 5,593,600 字节且清单为 `asInvoker`。用该 AppImage 导出真实 Summer 4K、8K、10K 短循环包，2,148 个条目通过 CRC，三种布局各保留 480 帧，只有 10K 写入 `SplitStages: 0`。 [双平台候选工作流](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49490899428)
+
+## osu!stable 结算判定图
+
+- stable 结算页从归档根目录读取 `mania-hit*.png` 或同名动画首帧。PixelArt 的打歌动画帧直接用于结算时，较长的 MAX 百分比标签会顶到屏幕左边，部分等级还会挨到计数。对照样包将打歌贴图移入 `judgement/`，各键数用 `Hit0` 至 `Hit300g` 指向原贴图。根目录保留适合结算栏宽度的原图缩放版本。两次 Wine stable Auto 均以 100% 完成同一张 130 秒谱，缩放后的六项标签完整显示。测试截图位于 `test-results/rust-stage-folder-qa/Summer-10K-unified-Diagnostics/result.png` 和 `Summer-10K-Compact-Results-Diagnostics/result.png`。 [osu!mania 判定素材路径](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#hit-bursts)
+- Rust CLI 从真实 DJMAX 导出 PixelArt 4K、10K 样包，六项打歌判定的静态图和全部动画帧与 `0c46eb4` 样包逐字节一致。结算图裁去透明边缘后等比限制在 192×32，较小的原图按原尺寸保存。工作台 OSK 预览读取各键数的打歌路径。本机 26 套判定全部通过 1K–10K 的导出、CRC 和路径校验，记录位于 `test-results/rust-stage-folder-qa/stable-frame-diagnostics/`。

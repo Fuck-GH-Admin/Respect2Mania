@@ -10,7 +10,7 @@ use respect2mania::{
     original_demo::{button_tracks, DemoHit, SIDE_TRACKS},
     osk::Skin,
     scene_render::{self, Blend, Bounds, Draw, Layer, Viewport},
-    skin_effects::{JUDGEMENT_FRAME_MS, JUDGEMENT_VISIBLE_MS},
+    skin_effects::{add_judgement_animation, JUDGEMENT_FRAME_MS, JUDGEMENT_VISIBLE_MS},
     unity_curves::VisualTween,
 };
 use std::collections::BTreeMap;
@@ -384,12 +384,7 @@ impl SourceJudgements {
         ] {
             let Some(source) = source else { continue };
             match source.bake() {
-                Ok(frames) => {
-                    for (index, frame) in frames.into_iter().enumerate() {
-                        skin.images
-                            .insert(format!("mania-hit{target}-{index}.png"), Arc::new(frame));
-                    }
-                }
+                Ok(frames) => add_judgement_animation(skin, target, frames),
                 Err(error) => warnings.push(format!("Judgement {target} animation: {error}")),
             }
         }

@@ -339,8 +339,13 @@ impl PreviewImages {
             row.get(field)
                 .map_or_else(Vec::new, |prefix| animation(prefix))
         });
-        let judgements = respect2mania::practice::RESULT_ASSETS
-            .map(|result| animation(&format!("mania-hit{result}")));
+        let judgements = respect2mania::practice::RESULT_ASSETS.map(|result| {
+            if let Some(prefix) = row.get(&format!("Hit{result}")) {
+                animation(prefix)
+            } else {
+                animation(&format!("mania-hit{result}"))
+            }
+        });
         let names = row
             .iter()
             .filter(|(field, _)| {

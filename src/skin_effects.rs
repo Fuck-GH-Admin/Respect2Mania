@@ -6,6 +6,8 @@ use std::{collections::{BTreeMap,HashMap},io,sync::Arc};
 pub const JUDGEMENT_MAP:[(&str,&str);6]=[("300g","MAX"),("300","100"),("200","80"),("100","60"),("50","40"),("0","BREAK")];
 pub const JUDGEMENT_FRAME_MS: f64 = 50.0;
 pub const JUDGEMENT_VISIBLE_MS: f64 = 220.0;
+const RANKING_JUDGEMENT_WIDTH: u32 = 192;
+const RANKING_JUDGEMENT_HEIGHT: u32 = 32;
 #[derive(Clone,Debug)]
 pub struct Effect{pub frames:Vec<Arc<RgbaImage>>,pub fps:f64}
 #[derive(Clone,Debug)]
@@ -23,11 +25,47 @@ pub fn add_judgements(skin:&mut Skin,source:&BTreeMap<String,Arc<RgbaImage>>)->i
     for (target,original) in JUDGEMENT_MAP{
         if let Some(img)=source.get(original){
             if img.width()==0||img.height()==0{return Err(invalid("Empty judgement image"));}
-            skin.images.insert(format!("mania-hit{target}.png"),img.clone());count+=1;
+            let prefix = gameplay_judgement(skin, target);
+            skin.images.insert(format!("{prefix}.png"), img.clone());
+            let ranking = ranking_judgement(img);
+            skin.images.insert(format!("mania-hit{target}.png"), Arc::new(ranking));
+            count+=1;
         }else{missing.push(original.to_owned());}
     }
     if count==0{return Err(invalid("No recognized judgement artwork"));}
     Ok(missing)
+}
+
+// Stable's results screen reads the root sprite, even when gameplay uses a custom path.
+fn ranking_judgement(image: &RgbaImage) -> RgbaImage {
+    let Some([left, top, right, bottom]) = crate::decoration::alpha_bounds(image) else {
+        return RgbaImage::new(1, 1);
+    };
+    let visible = imageops::crop_imm(image, left, top, right - left, bottom - top).to_image();
+    let scale = (f64::from(RANKING_JUDGEMENT_WIDTH) / f64::from(visible.width()))
+        .min(f64::from(RANKING_JUDGEMENT_HEIGHT) / f64::from(visible.height()));
+    if scale >= 1.0 {
+        return visible;
+    }
+    let width = (f64::from(visible.width()) * scale).round().max(1.0) as u32;
+    let height = (f64::from(visible.height()) * scale).round().max(1.0) as u32;
+    imageops::resize(&visible, width, height, FilterType::Lanczos3)
+}
+
+fn gameplay_judgement(skin: &mut Skin, grade: &str) -> String {
+    let prefix = format!("judgement/mania-hit{grade}");
+    set_row(skin, &format!("Hit{grade}"), &prefix);
+    prefix
+}
+
+pub fn add_judgement_animation(skin: &mut Skin, grade: &str, frames: Vec<RgbaImage>) {
+    if frames.is_empty() {
+        return;
+    }
+    let prefix = gameplay_judgement(skin, grade);
+    for (index, frame) in frames.into_iter().enumerate() {
+        skin.images.insert(format!("{prefix}-{index}.png"), Arc::new(frame));
+    }
 }
 pub fn pad_effect(images:Vec<Option<Arc<RgbaImage>>>,fps:f64)->io::Result<Effect>{
     if images.is_empty()||images.len()>1000{return Err(invalid("Invalid effect frame count"));}

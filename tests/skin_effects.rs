@@ -32,3 +32,23 @@ fn static_judgments_and_font_baseline_archive(){
     let mut ini=String::new();zip.by_name("skin.ini").unwrap().read_to_string(&mut ini).unwrap();
     assert!(ini.contains("ComboPrefix: combo"));assert!(ini.contains("ComboOverlap: 20"));assert_eq!(ini.matches("ComboPosition: 140").count(),2);
 }
+
+#[test]
+fn ranking_judgement_fits_results_without_resizing_gameplay_frames() {
+    let mut skin = custom_skin(&[4, 10], &Default::default(), false).unwrap();
+    let visible = RgbaImage::from_pixel(320, 40, Rgba([255, 180, 0, 255]));
+    let mut source = RgbaImage::new(380, 80);
+    image::imageops::replace(&mut source, &visible, 30, 20);
+    let source = Arc::new(source);
+    let animation = RgbaImage::from_pixel(320, 50, Rgba([255, 100, 0, 255]));
+    add_judgements(&mut skin, &BTreeMap::from([("100".into(), source.clone())])).unwrap();
+    add_judgement_animation(&mut skin, "300", vec![animation.clone()]);
+
+    assert!(Arc::ptr_eq(&skin.images["judgement/mania-hit300.png"], &source));
+    assert_eq!(*skin.images["judgement/mania-hit300-0.png"], animation);
+    let summary = &skin.images["mania-hit300.png"];
+    assert_eq!(summary.dimensions(), (192, 24));
+    assert_eq!(*summary.get_pixel(0, 0), Rgba([255, 180, 0, 255]));
+    assert!(!skin.images.contains_key("mania-hit300-0.png"));
+    assert_eq!(skin.ini("Test", "Test").matches("Hit300: judgement/mania-hit300").count(), 2);
+}

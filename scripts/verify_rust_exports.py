@@ -72,7 +72,7 @@ def verify_osk(path, category, preset):
             for field, prefix in row.items():
                 if field.startswith(("NoteImage", "KeyImage")) or field in (
                     "StageHint", "StageLeft", "StageRight", "StageBottom", "StageLight",
-                    "LightingN", "LightingL",
+                    "LightingN", "LightingL", "Hit0", "Hit50", "Hit100", "Hit200", "Hit300", "Hit300g",
                 ):
                     verify_texture(prefix)
             if category == "note":
@@ -88,7 +88,10 @@ def verify_osk(path, category, preset):
             }
         elif category == "judgement":
             for grade in ("300g", "300", "200", "100", "50", "0"):
-                verify_texture(f"mania-hit{grade}")
+                summary = f"mania-hit{grade}"
+                verify_texture(summary)
+                for row in rows:
+                    require(row.get(f"Hit{grade}") == f"judgement/{summary}", f"Missing gameplay path for {summary}")
         elif category == "coolbomb":
             require(verify_texture("lightingN") == verify_texture("lightingL"), "Hit effect frame counts differ")
         elif category == "combo":
