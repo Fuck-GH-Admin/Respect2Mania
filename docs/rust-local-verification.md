@@ -445,3 +445,12 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Wine 中的隔离 osu!stable b20261118.1 用约 21 分钟处理同一份整包。客户端把皮肤设为当前皮肤，安装目录中全部 50,400 张底饰贴图通过 CRC 核对。客户端随后在进入打歌前报 `StackOverflowException`，与此前 ZIP64 样包的客户端异常一致。常规 ZIP 已通过导入与贴图完整性检查，超大整包的 stable 游玩仍未通过。记录位于 `test-results/rust-summer-all-keycounts/stable-retry/`。
 - Windows 10 新建的独立普通账号通过 32 位图形探针。直接使用官方 stable 自带的 ANGLE，默认后端、D3D11 硬件后端和 D3D11 WARP 均创建了窗口表面并提交画面。官方客户端的另一个干净副本在断网时，两种 `CompatibilityContext` 设置都停在客户端更新检查。恢复网络后，官方客户端在约 80 秒的测试窗口内仍未进入主界面。Windows 原生 stable 的导入与打歌仍未通过验收。记录位于 `test-results/rust-summer-all-keycounts/windows/`。 [ANGLE Direct3D 扩展说明](https://chromium.googlesource.com/angle/angle/+/HEAD/extensions/EGL_ANGLE_platform_angle_d3d.txt)
 - `f331201` 在 GitHub Actions 尚无推送工作流运行记录。GitHub 上的完整构建、审计与发行还需验收。此前 Windows 原生 lazer 和 Linux Wine stable 的常规 4K 实测见上文。
+
+## 大型底饰动画按布局存储
+
+- 用字节一致的素材复验 Summer Gear。50,400 个底饰帧文件有 5,040 张不同贴图，每张连续出现十帧。保留完整的 60 Hz 序列和七套 120 秒布局，将每套编号贴图放进独立子目录并改写 `StageBottom` 引用。普通规模的归档沿用原路径。
+- 在 Wine stable b20261118.1 中，平铺皮肤和分目录皮肤分别从已安装目录启动，均用完整素材跑完 4K 对照谱并获得 1,000,000 分。lazer 2026.804.2 导入同样目录结构的小样包，4K 实机显示 Summer 底饰并完成 Auto 结算。 [osu!mania 底饰文件规范](https://osu.ppy.sh/wiki/en/Skinning/osu%21mania#stage)
+- 冷启动打开分目录的常规 ZIP 样包，本机 Wine stable 用 156.54 秒将 50,400 帧装入皮肤目录，全部通过 CRC。先前同素材平铺包的处理耗时约 21 分钟。客户端在两次冷导入中都选中了新皮肤，随后报 `StackOverflowException`。样包、截图和日志位于 `test-results/rust-stage-folder-qa/`。
+- 用当前 Rust 导出器重新从本机 DJMAX 生成 Summer Gear 的 1K–10K 全长包。归档为 3,930,454,036 字节的常规 ZIP，50,721 个条目通过 CRC。5,342 份不同的图片和其他资源与平铺包逐字节一致，`skin.ini` 只改了各布局的 `StageBottom` 路径。常规自动测试通过 92 项，23 项依赖素材或环境的测试按用例默认跳过。
+- Linux 独立版 osu!lazer 2026.804.2 导入这份 Rust 成品后，素材库里的 5,040 张不同底饰贴图均通过 SHA-256 核对。10K 的 130 秒对照谱在首轮 120 秒循环之后仍然显示 Summer 底饰，Auto 得分 1,000,000、准确率 100%、262 连击。隔离客户端进程组峰值为 6,064,263,168 字节，记录包含导入和打歌。日志与截图位于 `test-results/rust-stage-folder-qa/lazer-full/`。
+- 从已启动的 Wine stable 导入等效分目录样包时，也核对了全部 50,400 张已安装贴图，本轮没有取得结算画面。直接打开 Rust 成品的另一次测试停在客户端更新检查，未开始导入。原生 Windows stable 的整包测试仍待验证。

@@ -6,6 +6,8 @@ const DENSITY:u32=2;
 const MAX_BYTES:usize=256*1024*1024;
 // Match the legacy exporter threshold before a large animation needs ZIP64.
 const LEGACY_ARCHIVE_LIMIT: u64 = 0x7fff_ffff;
+// A flat 120-second standard-resolution layout is verified in osu!stable.
+const FLAT_STAGE_FRAME_LIMIT: usize = 7_200;
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidInput,s)}
 fn dim(v:f64)->io::Result<u32>{
     if !v.is_finite()||v<0.0||v>8192.0{return Err(invalid("Stage layout dimension outside limit"));}
@@ -97,6 +99,50 @@ fn compact_large_foregrounds(skin: &mut Skin, limit: u64) -> bool {
         if archive_size < limit { break; }
     }
     reduced
+}
+
+fn group_long_stage_frames(skin: &mut Skin, flat_limit: usize) -> io::Result<()> {
+    let prefixes: HashSet<_> = skin.rows.iter().flat_map(|(_, row)| {
+        row.iter().filter_map(|(key, value)| (key == "StageBottom").then_some(value.as_str()))
+    }).collect();
+    if prefixes.len() < 2 || skin.encoded_images.len() <= flat_limit {
+        return Ok(());
+    }
+
+    let mut directories = HashMap::new();
+    let mut frames = Vec::new();
+    for filename in skin.encoded_images.keys() {
+        let Some(stem) = filename.strip_suffix(".png") else { continue };
+        let stem = stem.strip_suffix("@2x").unwrap_or(stem);
+        let Some((prefix, index)) = stem.rsplit_once('-') else { continue };
+        if !prefixes.contains(prefix) || index.parse::<u32>().is_err() {
+            continue;
+        }
+        let directory = directories.entry(prefix.to_owned())
+            .or_insert_with(|| format!("stage/{prefix}"));
+        frames.push((filename.clone(), format!("{directory}/{filename}")));
+    }
+    if directories.len() < 2 || frames.len() <= flat_limit {
+        return Ok(());
+    }
+    if frames.iter().any(|(_, target)| skin.encoded_images.contains_key(target)) {
+        return Err(invalid("Stage frame path already exists"));
+    }
+
+    for (source, target) in frames {
+        let png = skin.encoded_images.remove(&source).expect("collected stage frame");
+        skin.encoded_images.insert(target, png);
+    }
+    for (_, row) in &mut skin.rows {
+        for (field, value) in row {
+            if field == "StageBottom" {
+                if let Some(directory) = directories.get(value) {
+                    *value = format!("{directory}/{value}");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn pad_side(seq: &BakedSlot, source_bottom: f64) -> io::Result<BakedSlot> {
@@ -809,6 +855,7 @@ fn install(
     }
     if preview.is_none() {
         split_standard_layouts(skin, &layouts)?;
+        group_long_stage_frames(skin, FLAT_STAGE_FRAME_LIMIT)?;
     }
     if let Some(gear)=gear{
         warnings.extend(gear::apply_gear_with_layout(skin,gear,lr,stage_lights,source_scale,&backdrops)?);
@@ -1016,6 +1063,34 @@ mod tests {
             assert!(skin.encoded_images.contains_key(&format!("stage-layout2-{index}@2x.png")));
         }
         assert!(skin.encoded_images.contains_key("another@2x.png"));
+    }
+
+    #[test]
+    fn large_multi_layout_export_groups_numbered_frames_and_keeps_references() {
+        let mut skin = Skin::default();
+        let png = PackedFrame::encode(&RgbaImage::from_pixel(2, 2, Rgba([48, 16, 96, 255])))
+            .unwrap().png;
+        for (keys, stage) in [(4, "stage"), (5, "stage-layout2"), (6, "stage-layout2"), (7, "still")] {
+            skin.rows.push((keys, vec![("StageBottom".into(), stage.into())]));
+        }
+        for filename in ["stage-0.png", "stage-1.png", "stage-layout2-0.png", "stage-layout2-0@2x.png",
+                         "stage-layout2-1.png", "still.png", "lightingN-0.png"] {
+            skin.encoded_images.insert(filename.into(), png.clone());
+        }
+        group_long_stage_frames(&mut skin, 5).unwrap();
+        assert!(skin.encoded_images.contains_key("stage-0.png"));
+        group_long_stage_frames(&mut skin, 4).unwrap();
+        assert_eq!(skin.encoded_images.len(), 7);
+        assert!(skin.encoded_images.contains_key("lightingN-0.png"));
+        assert!(!skin.encoded_images.contains_key("stage-0.png"));
+        for ((_, row), path) in skin.rows.iter().zip([
+            "stage/stage/stage", "stage/stage-layout2/stage-layout2", "stage/stage-layout2/stage-layout2", "still",
+        ]) {
+            assert_eq!(row[0].1, path);
+            assert!(skin.preview_image(path).unwrap().is_some());
+        }
+        assert!(Arc::ptr_eq(&skin.encoded_images["stage/stage-layout2/stage-layout2-0@2x.png"], &png));
+        assert!(Arc::ptr_eq(&skin.encoded_images["stage/stage/stage-1.png"], &png));
     }
 
     #[test]
