@@ -1,12 +1,12 @@
 //! Candidate asset graph: bounded UnityFS reads, strict TypeTrees and texture pixels.
 //! Only caller-registered local bundles may be opened. No extraction of unrelated assets.
 use respect2mania::{bundle::{Archive,Entry},sprite::BottomRect,texture};
-use std::{collections::{BTreeMap,HashMap},io::{Cursor,Read,Seek,SeekFrom},path::{Path,PathBuf},sync::Arc};
+use std::{borrow::Cow,collections::{BTreeMap,HashMap},io::{Cursor,Read,Seek,SeekFrom},path::{Path,PathBuf},sync::Arc};
 use unity_asset_binary::{
-    asset::{header::SerializedFileHeader, SerializedFile,SerializedFileParser},
+    asset::{header::SerializedFileHeader, ObjectInfo, SerializedFile,SerializedFileParser, SerializedType},
     object::UnityObject,
     reader::{BinaryReader, ByteOrder},
-    typetree::{TypeTreeRegistry,TypeTreeParseMode,TypeTreeParseOptions,TypeTreeSerializer},
+    typetree::{TypeTree,TypeTreeRegistry,TypeTreeParseMode,TypeTreeParseOptions,TypeTreeSerializer},
 };
 use unity_asset_core::{UnityClass, UnityValue};
 pub mod export_cli;
@@ -21,6 +21,7 @@ const MAX_METADATA:u64=32*1024*1024;
 const MAX_CACHE:u64=512*1024*1024;
 const MAX_OBJECT:u32=128*1024*1024;
 const MAX_RESOURCE:u64=128*1024*1024;
+const GENERIC_TYPELESS_DATA_LIMIT: u32 = 1_000_000;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 pub struct ObjectId{pub cab:usize,pub path_id:i64}
@@ -93,6 +94,79 @@ fn bytes(value:&UnityValue)->Result<Vec<u8>,String>{
     }
     Err("Unsupported texture byte value".into())
 }
+
+fn object_type_tree<'a>(file: &'a SerializedFile, info: &ObjectInfo) -> Result<Cow<'a, TypeTree>, String> {
+    let internal = if info.type_index >= 0 {
+        file.types.get(info.type_index as usize)
+    } else {
+        file.types.iter().find(|serialized| serialized.class_id == info.type_id)
+    };
+    if let Some(serialized) = internal.filter(|item| file.enable_type_tree && !item.type_tree.is_empty()) {
+        return Ok(Cow::Borrowed(&serialized.type_tree));
+    }
+    file.type_tree_registry.as_ref()
+        .and_then(|registry| registry.resolve(&file.unity_version, info.type_id))
+        .map(|tree| Cow::Owned(tree.as_ref().clone()))
+        .ok_or_else(|| "Object has no complete TypeTree properties; supply a compatible TPK/schema".into())
+}
+
+fn parse_large_inline_texture(
+    tree: &TypeTree,
+    ref_types: &[SerializedType],
+    reader: &mut BinaryReader<'_>,
+    info: ObjectInfo,
+) -> Result<UnityObject, String> {
+    let (index, image) = tree.nodes.first().and_then(|root| {
+        root.children.iter().enumerate().find(|(_, field)| {
+            field.type_name == "TypelessData" && matches!(field.name.as_str(), "image data" | "m_ImageData")
+        })
+    }).ok_or("Missing inline Texture2D image field")?;
+    let options = TypeTreeParseOptions { mode: TypeTreeParseMode::Strict };
+    let mut prefix = TypeTreeSerializer::new(tree)
+        .parse_object_prefix_detailed_with_ref_types(reader, options, index, ref_types)
+        .map_err(|error| format!("Texture2D metadata: {error:?}"))?;
+    let length = reader.read_i32().map_err(|error| error.to_string())?;
+    let length = u32::try_from(length).map_err(|_| "Negative Texture2D byte count")?;
+    // The generic parser limits TypelessData to one million bytes. Texture data
+    // has its own byte budget, and the reader checks the serialized object boundary.
+    if length <= GENERIC_TYPELESS_DATA_LIMIT || u64::from(length) > MAX_RESOURCE || !prefix.warnings.is_empty() {
+        return Err("Invalid large inline texture".into());
+    }
+    let data = reader.read_bytes(length as usize).map_err(|error| error.to_string())?;
+    prefix.properties.insert(image.name.clone(), UnityValue::Bytes(data));
+    let mut class = UnityClass::new(info.type_id, "Texture2D".into(), info.path_id.to_string());
+    class.update_properties(prefix.properties);
+    Ok(UnityObject::from_info_and_class(info, class))
+}
+
+#[cfg(test)]
+mod texture_tests {
+    use super::*;
+    use unity_asset_binary::typetree::TypeTreeNode;
+
+    #[test]
+    fn inline_image_uses_the_texture_budget_and_requires_all_bytes() {
+        let mut tree = TypeTree::new();
+        let mut root = TypeTreeNode::with_info("Texture2D".into(), "Base".into(), -1);
+        root.children.push(TypeTreeNode::with_info("int".into(), "m_Width".into(), 4));
+        root.children.push(TypeTreeNode::with_info("TypelessData".into(), "image data".into(), -1));
+        tree.add_node(root);
+
+        let length = 1_036_800u32;
+        let mut data = 1920i32.to_le_bytes().to_vec();
+        data.extend_from_slice(&length.to_le_bytes());
+        data.resize(data.len() + length as usize, 17);
+        let info = ObjectInfo::new(42, 0, data.len() as u32, 28, 0);
+        let mut reader = BinaryReader::new(&data, ByteOrder::Little);
+        let result = parse_large_inline_texture(&tree, &[], &mut reader, info.clone()).unwrap();
+        assert_eq!(result.get("m_Width").and_then(UnityValue::as_i64), Some(1920));
+        assert_eq!(result.get("image data").and_then(UnityValue::as_bytes), Some(&data[8..]));
+
+        let mut truncated = BinaryReader::new(&data[..data.len() - 1], ByteOrder::Little);
+        assert!(parse_large_inline_texture(&tree, &[], &mut truncated, info).is_err());
+    }
+}
+
 impl Default for AssetStore{fn default()->Self{Self::new()}}
 impl AssetStore{
     pub fn new()->Self{Self{entries:vec![],names:BTreeMap::new(),loaded:HashMap::new(),loaded_bytes:0,registry:None}}
@@ -174,21 +248,9 @@ impl AssetStore{
             let info = object.info().clone();
             let bytes = entry_range(self.location(id.cab)?, info.byte_start, info.byte_size as usize)?;
             let file = self.load(id.cab)?;
-            let internal = if info.type_index >= 0 {
-                file.types.get(info.type_index as usize)
-            } else {
-                file.types.iter().find(|serialized| serialized.class_id == info.type_id)
-            }.filter(|serialized| file.enable_type_tree && !serialized.type_tree.is_empty());
-            let external;
-            let tree = if let Some(internal) = internal {
-                &internal.type_tree
-            } else {
-                external = file.type_tree_registry.as_ref().and_then(|registry| registry.resolve(&file.unity_version, info.type_id))
-                    .ok_or("Object has no complete TypeTree properties; supply a compatible TPK/schema")?;
-                &external
-            };
+            let tree = object_type_tree(file, &info)?;
             let mut reader = BinaryReader::new(&bytes, file.header.byte_order());
-            let serializer = TypeTreeSerializer::new(tree);
+            let serializer = TypeTreeSerializer::new(&tree);
             let output = serializer.parse_object_detailed_with_ref_types(&mut reader, options, &file.ref_types)
                 .map_err(|error| format!("TypeTree read failed: {error:?}"))?;
             if !output.warnings.is_empty() { return Err("Incomplete streamed TypeTree properties".into()); }
@@ -200,6 +262,21 @@ impl AssetStore{
         if !parsed.typetree_warnings().is_empty()||parsed.property_names().is_empty(){return Err("Object has no complete TypeTree properties; supply a compatible TPK/schema".into());}
         Ok(parsed)
     }
+
+    fn read_large_inline_texture(&mut self, id: ObjectId) -> Result<UnityObject, String> {
+        let file = self.load(id.cab)?;
+        let object = file.find_object_handle(id.path_id).ok_or("Texture2D path ID not found")?;
+        if object.class_id() != 28 || object.byte_size() <= GENERIC_TYPELESS_DATA_LIMIT || object.byte_size() > MAX_OBJECT {
+            return Err("Invalid large inline Texture2D object".into());
+        }
+        let info = object.info().clone();
+        let data = entry_range(self.location(id.cab)?, info.byte_start, info.byte_size as usize)?;
+        let file = self.load(id.cab)?;
+        let schema = object_type_tree(file, &info)?;
+        let mut reader = BinaryReader::new(&data, file.header.byte_order());
+        parse_large_inline_texture(&schema, &file.ref_types, &mut reader, info)
+    }
+
     pub fn read_resource(&self,source:usize,path:&str,offset:u64,size:u64)->Result<Vec<u8>,String>{
         if size>MAX_RESOURCE{return Err("Stream resource exceeds read budget".into());}
         let id=self.lookup(path,Some(source),false)?;
@@ -211,7 +288,7 @@ impl AssetStore{
     }
 
     fn decode_texture_pixels(&mut self, id: ObjectId, region: Option<BottomRect>) -> Result<(image::RgbaImage, [u32; 2]), String> {
-        let object=self.read(id)?;
+        let object = self.read(id).or_else(|error| self.read_large_inline_texture(id).map_err(|_| error))?;
         if object.class_id()!=28{return Err("Object is not Texture2D".into());}
         let integer=|name:&str|object.get(name).and_then(UnityValue::as_i64).ok_or_else(||format!("Missing Texture2D {name}"));
         let width=usize::try_from(integer("m_Width")?).map_err(|_|"Invalid width")?;
@@ -223,7 +300,11 @@ impl AssetStore{
             None => texture::mip0_size(format_enum, width, height),
         }.map_err(|error| format!("Texture {width}×{height} (format {format}): {error}"))?;
         let dims = [width as u32, height as u32];
-        let inline=object.get("image data").or_else(||object.get("m_ImageData")).map(bytes).transpose()?.unwrap_or_default();
+        let inline: Cow<'_, [u8]> = match object.get("image data").or_else(|| object.get("m_ImageData")) {
+            Some(UnityValue::Bytes(data)) => Cow::Borrowed(data.as_slice()),
+            Some(value) => Cow::Owned(bytes(value)?),
+            None => Cow::Borrowed(&[]),
+        };
         if !inline.is_empty() {
             if inline.len() < expected { return Err("Inline texture is smaller than mip0".into()); }
             let image = match region {

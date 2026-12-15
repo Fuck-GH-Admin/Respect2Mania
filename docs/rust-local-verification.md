@@ -7,7 +7,7 @@
 | LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam 实际安装、Windows 普通账号的 Steam 注册表与外部库目录通过。Flatpak/Snap 和 Windows 真实 Steam 安装待测 |
 | LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 本机五类视觉组件和 Fever、Clear 音效列表均与 Python 基准逐项一致 |
 | LOCAL-03 | UnityFS 真实 bundle 目录和跨块随机读取 | 本机 20 个普通 UnityFS 包逐项通过。已知共用占位头的 110 个曲目容器另见文末 |
-| LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 原版音符、特效、字体已验证。实际 TPK v2 与 BC7／RGBA32 纹理样本通过。真实紧密网格、ASTC 等专项用例待验收 |
+| LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 原版音符、特效、字体和实际 TPK v2 已验证。68 张真实紧密网格 Sprite 对照见文末。本机抽查的 Windows 游戏资源未发现 ASTC，ASTC 有合成样本测试 |
 | LOCAL-05 | 视频和音频 | Linux 已验证实际 BGA、失败视频和原版 Ogg 的预览及示范谱联动。Windows 已验证 BGA、失败视频解码和原版 Ogg 导出。双平台 miniaudio null 回调通过。物理设备延迟待验收 |
 | LOCAL-06 | OSK 与客户端兼容 | 本机 425 套游戏组件逐套通过 1K–10K 导出和归档校验。Linux 隔离客户端已实测下落和上滚。Windows 客户端结果及超大归档的复测范围见文末 |
 | LOCAL-07 | GUI 和性能 | Linux 和 Windows 完整工作台已实测启动及预览。原版演出的开场、失败、通关与结算已有本机记录。中文输入、硬件后端及性能继续验收 |
@@ -390,3 +390,10 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 原尺寸贴图在烘焙时按整像素放置，让静止的细描边保持清晰。需要缩放的动画帧继续平滑采样。760 张同尺寸帧的透明度差异中位数由 2.12% 降至 0.49%。Default 和 Live 的另外 20 张帧，Python 因小数误差多出一列透明边缘。Diein 仍有少数帧存在半像素位置差。逐帧报告、测试脚本和对照图保存在 `test-results/rust-judgement-parity/`。
 - 以 Bus／Summer／S21／RESPECT 4K 样包验证导入。在隔离的 Linux lazer 和 Wine 下的 stable 中，30 张判定帧均成功读取，客户端保存的 PNG 与导出包逐字节相同。
 - 断网 Ubuntu 24.04 的 AppImage 通过窗口自检。Windows 10 的 EXE 在虚拟机控制台环境导出同一款 4K 皮肤，归档与 Linux 逐字节一致。Windows 普通账号本次未登录，系统拒绝启动该账号的后台任务，普通账号 GUI 与 Windows stable 仍待复验。AppImage 为 6,330,872 字节，EXE 为 5,578,752 字节，清单为 `asInvoker`。候选包及开发测试记录位于 `test-results/rust-judgement-parity/final/`。
+
+## Windows 普通账号与原始纹理抽测
+
+- 隔离的 Windows 10 普通测试账号验证了 `18d0841` 的 EXE。窗口、预览贴图、自定义 `.osk` 和试玩 `.osz` 自检均通过。真实 Bus／Summer／S21／RESPECT 4K 导出与 Linux 样包逐字节一致。原生 Windows osu!lazer 2026.1117.0.0 导入同一归档，其文件库中的 30 张判定帧逐张通过 SHA-256 检查。测试后已清除临时账号和副本，并恢复虚拟机网络。证据位于 `test-results/rust-windows-standard-account/`。原生 Windows stable 的游玩验收仍受此前记录的图形初始化问题影响。
+- 枚举本机 13 个 Addressables 包和 `data.unity3d`，共见到 2,005 张 Texture2D 与 28,820 个 Sprite，其中 12,150 个使用紧密网格。抽查的 68 张紧密网格与 Python 版尺寸一致，46 张 RGBA 图逐字节一致，其余差异集中在低透明度与边缘像素。本次范围内的纹理使用 BC7、RGBA32、ARGB32、DXT5、RGB24、Alpha8 或 DXT1。
+- 真实 DXT1 素材 `bg_title` 的内嵌图像有 1,036,800 字节，超过通用 TypeTree 解析器的单字段上限。Rust 先按类型树读取纹理元数据，再在纹理上限和序列化对象的边界内读取图像数据。验证恢复了完整的 1920×1080 图，与 Python RGBA 像素逐字节一致。此前成功解码的 86 张样本保持一致。一个 8192×8192 图集超过整图解码预算，从该图集读取的 3 张 200×200 Sprite 均成功。逐项记录位于 `test-results/rust-real-sprite-audit/`。
+- 修复后的 Ubuntu 24.04 AppImage 与断网 Windows 10 普通账号 EXE 都通过窗口与导出验证。两平台的 4K 回归样包与上一候选逐字节一致。Windows 原生 lazer 再次导入并校验 30 张判定帧。9 项 Unity 适配器测试及 13 项 GUI 测试通过。AppImage 为 6,330,872 字节，EXE 为 5,588,480 字节，清单为 `asInvoker`。候选包和本轮成品验证记录位于 `test-results/rust-real-sprite-audit/final/`。
