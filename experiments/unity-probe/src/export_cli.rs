@@ -276,7 +276,7 @@ impl Command {
             store.load_tpk(path)?;
         }
         let mut skin = match self.note.as_deref() {
-            None => osk::default_note_skin(&self.modes, self.upscroll),
+            None => osk::default_note_skin(&self.modes, &self.design, self.upscroll),
             Some(CUSTOM_NOTE) => osk::custom_skin(&self.modes, &self.design, self.upscroll),
             Some(name) => {
                 let asset = catalog["note"]

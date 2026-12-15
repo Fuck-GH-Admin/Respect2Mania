@@ -1,3 +1,4 @@
+use respect2mania::gear::{apply_gear, Gear, KeyPair};
 use respect2mania::layout::{automatic_skin_name,column_widths,skin_filename,source_lanes};
 use respect2mania::note_design::{custom_note_parts,transform_lane,NoteDesign,Shape,TrackDesign};
 use respect2mania::osk::{archive_bytes,custom_skin,default_note_skin,write_skin,write_skin_file};
@@ -58,7 +59,7 @@ fn custom_1_to_10k_zip_png_and_configuration(){
 }
 #[test]
 fn archives_sound_without_images() {
-    let mut skin = default_note_skin(&[4], false).unwrap();
+    let mut skin = default_note_skin(&[4], &NoteDesign::default(), false).unwrap();
     assert!(archive_bytes(&skin, "Sound Only", "Test").is_err());
 
     let sound_path = "respect2mania/sounds/fever_start.ogg";
@@ -70,6 +71,34 @@ fn archives_sound_without_images() {
     let mut sound = Vec::new();
     archive.by_name(sound_path).unwrap().read_to_end(&mut sound).unwrap();
     assert_eq!(sound, sample);
+}
+
+#[test]
+fn client_notes_keep_each_modes_track_colours_when_gear_is_added() {
+    let mut design = NoteDesign::default();
+    let mut four_keys = vec![TrackDesign::default(); 4];
+    four_keys[1].track_colour = Some([40, 125, 187]);
+    four_keys[1].note_colour = Some([3, 22, 101]);
+    design.tracks.insert(4, four_keys);
+    let mut six_keys = vec![TrackDesign::default(); 6];
+    six_keys[5].track_colour = Some([171, 36, 81]);
+    design.tracks.insert(6, six_keys);
+
+    let mut skin = default_note_skin(&[4, 6], &design, false).unwrap();
+    let gear = Gear {
+        keys: [(4, vec![KeyPair::default(); 4]), (6, vec![KeyPair::default(); 6])].into(),
+        ..Gear::default()
+    };
+    apply_gear(&mut skin, &gear, false, false).unwrap();
+    let bytes = archive_bytes(&skin, "Client notes", "Test").unwrap();
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut ini = String::new();
+    archive.by_name("skin.ini").unwrap().read_to_string(&mut ini).unwrap();
+    let sections: Vec<_> = ini.split("[Mania]").skip(1).collect();
+    assert!(sections[0].contains("Colour2: 40,125,187,255\r\n"));
+    assert!(sections[1].contains("Colour6: 171,36,81,255\r\n"));
+    assert!(!sections[1].contains("40,125,187"));
+    assert!(!ini.contains("NoteImage") && !ini.contains("3,22,101"));
 }
 
 #[test]

@@ -987,7 +987,7 @@ impl Workbench {
                 let mut skin = match notes {
                     NoteArtwork::Original(original) => original_note_skin(&original.source, &modes, &design, upscroll, components.djmax_8k_lr),
                     NoteArtwork::Custom => custom_skin(&modes, &design, upscroll),
-                    NoteArtwork::Client => respect2mania::osk::default_note_skin(&modes, upscroll),
+                    NoteArtwork::Client => respect2mania::osk::default_note_skin(&modes, &design, upscroll),
                 }.map_err(|e|e.to_string())?;
                 let mut warnings=Vec::new();
                 if components.needs_assets(){
@@ -1104,6 +1104,7 @@ impl Workbench {
     }
     fn right(&mut self,ui:&mut egui::Ui) {
         let previous_design = self.design.clone();
+        let can_change_note_art = !matches!(self.notes, NoteArtwork::Client);
         ui.heading(tr("Note export", "音符设置"));
         if let Some(error) = &self.note_settings_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
@@ -1116,7 +1117,7 @@ impl Workbench {
         ui.horizontal(|ui|{ui.label(tr("Ball", "球"));ui.color_edit_button_srgb(&mut self.design.ball_colour);});
         ui.horizontal(|ui|{ui.label(tr("Brick", "砖"));ui.color_edit_button_srgb(&mut self.design.brick_colour);});
         });
-        ui.add(egui::Slider::new(&mut self.design.scale,50..=100).text(tr("Size %", "音符大小 %")));
+        ui.add_enabled(can_change_note_art, egui::Slider::new(&mut self.design.scale,50..=100).text(tr("Size %", "音符大小 %")));
         ui.checkbox(&mut self.upscroll,tr("Upscroll", "上滚"));
         ui.separator();
         ui.label(tr("Preview / practice keys", "预览／试玩键数"));
@@ -1145,14 +1146,14 @@ impl Workbench {
                 }));
                 let shape=track.shape.unwrap_or(self.design.shape);
                 let mut override_note=track.note_colour.is_some();
-                ui.horizontal(|ui|{
+                ui.add_enabled_ui(can_change_note_art, |ui|ui.horizontal(|ui|{
                     ui.checkbox(&mut override_note,tr("Note", "音符"));
                     if override_note{
                         let mut value=track.note_colour.unwrap_or_else(||self.design.colour(shape));
                         let reset = ui.color_edit_button_srgb(&mut value).on_hover_text(reset_hint).secondary_clicked();
                         track.note_colour = (!reset).then_some(value);
                     }else{track.note_colour=None;}
-                });
+                }));
                 let mut override_track=track.track_colour.is_some();
                 ui.horizontal(|ui|{
                     ui.checkbox(&mut override_track,tr("Track", "轨道"));

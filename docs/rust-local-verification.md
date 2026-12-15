@@ -410,3 +410,9 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - OSK 预览的按下贴图在松键后保留 80 毫秒，轨道光柱仍按自己的 250 毫秒时间衰减。试玩和试击采用相同的键帽时序。小节线以白色移动，越过判定线后继续移动并在 150 毫秒内淡出。 [lazer 键帽逻辑](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyKeyArea.cs) · [lazer 小节线逻辑](https://github.com/ppy/osu/blob/3c1c96f742e7aae2ff67a7361e058fe91ca3b955/osu.Game.Rulesets.Mania/Objects/Drawables/DrawableBarLine.cs)
 - 在隔离的 osu!lazer 2026.804.2 上用 Arcaea／Tradition 运行 4K 对照谱，流速 8.0、上滚，Auto 得到 1,000,000 分与 100.00% 准确率。判定线距舞台顶部的比例在工作台为 30.07%，在实机为 30.14%。工作台试击的按下贴图在 120 FPS 录像中持续了 18 帧，约 150 毫秒，包含试击模拟的 65 毫秒按键和松键后的 80 毫秒。隔离的 osu!stable 在 Wine 中导入同一组合的传统血条样包并核对了底饰贴图 CRC。Arcaea／Tradition 和 Bus／Summer 的 4K 上滚包均与修改前的同配置包逐字节一致。截图、录像与归档见 `test-results/rust-preview-client-geometry/`。
 - Linux 离线构建通过 87 项测试，23 项需指定素材或额外环境的测试默认跳过。成品 AppImage 通过窗口自检，为 6,334,968 字节。Windows 10 断网普通账号成功启动 5,581,312 字节的单文件 EXE，并用真实素材导出 Bus／Summer 4K 上滚包。双平台 `skin.ini` 相同，585 个归档项通过 CRC，8 张差异 PNG 的最大通道差值为 1。Windows 原生 lazer 导入后核对了包中的全部 8 张键帽贴图。单文件 EXE 的清单为 `asInvoker`。Windows 原生 stable 打歌仍待验收。
+
+## 默认音符的轨道底色与全量音符导出对照
+
+- 用本机 Bus Gear 在工作台选择「osu! 默认」，分别给 4K 第二列和 6K 第六列设色。修复前预览有色，实际 `.osk` 对应字段为黑色。修复后 `skin.ini` 与 Python 基准 `a4b20d8` 使用相同的 RGB 值，两个键数各保留自己的底色。173 个归档条目通过 CRC，只有 `skin.ini` 改变。隔离的 osu!lazer 在 4K、6K 对照谱显示了对应底色与客户端默认音符，两个 Auto 都得到 1,000,000 分。Wine 中的 osu!stable 初次导入后，`skin.ini` 与包内逐字节一致。
+- 逐套对照 85 套原版音符的 1K–10K 导出，8K 使用原版 L／R 素材。对照涵盖每列的短键、长键头身尾和全部编号帧。所有图片尺寸和序列长度一致。56,921 组去重贴图中有 55,615 组的 RGBA 逐字节一致。误差最大的 S16 贴图，归一化 alpha 误差低于 0.054%，可见区域的平均颜色误差约为 1.16／255。另用五套代表音符复验 73% 缩放。差分、截图和样包位于 `test-results/rust-note-export-parity/`。
+- Linux 离线测试 88 项通过，23 项按用例默认跳过。6,334,968 字节的 AppImage 通过离线窗口自检。5,590,528 字节的 Windows EXE 在断网普通账号中通过窗口自检，执行清单为 `asInvoker`。Windows 原生 lazer 导入 Linux 工作台生成的同一份样包，全部 20 张键帽贴图通过 SHA-256 核对。逐轨配色的实机画面对照使用 Linux 客户端。Windows 原生 stable 打歌仍待验收。

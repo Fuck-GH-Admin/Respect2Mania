@@ -1,6 +1,6 @@
 //! Native archive writing and custom-note subset of populate().
 use crate::layout::{column_widths,skin_filename,DEFAULT_NAME,REPOSITORY_URL};
-use crate::note_design::{custom_note_parts,Lane,NoteDesign,Shape,Colour};
+use crate::note_design::{custom_note_parts,Lane,NoteDesign,Shape,Colour,TrackDesign};
 use crate::original_notes::{SourceLanes,prepare_original_notes};
 use image::{codecs::png::PngEncoder,ImageEncoder,RgbaImage};
 use std::collections::{BTreeMap,HashMap,HashSet};
@@ -86,9 +86,21 @@ fn mania_row(mode: usize, upscroll: bool) -> io::Result<Vec<(String, String)>> {
     Ok(row)
 }
 
-pub fn default_note_skin(modes: &[usize], upscroll: bool) -> io::Result<Skin> {
-    let rows = modes.iter().map(|&mode| Ok((mode, mania_row(mode, upscroll)?)))
-        .collect::<io::Result<_>>()?;
+fn apply_track_colours(row: &mut Vec<(String, String)>, tracks: &[TrackDesign]) {
+    for (index, track) in tracks.iter().enumerate() {
+        if let Some([r, g, b]) = track.track_colour {
+            pair(row, &format!("Colour{}", index + 1), format!("{r},{g},{b},255"));
+        }
+    }
+}
+
+pub fn default_note_skin(modes: &[usize], design: &NoteDesign, upscroll: bool) -> io::Result<Skin> {
+    let mut rows = Vec::with_capacity(modes.len());
+    for &mode in modes {
+        let mut row = mania_row(mode, upscroll)?;
+        apply_track_colours(&mut row, &design.for_mode(mode)?);
+        rows.push((mode, row));
+    }
     Ok(Skin { rows, ..Skin::default() })
 }
 
@@ -99,7 +111,8 @@ pub fn custom_skin(modes:&[usize],design:&NoteDesign,upscroll:bool)->io::Result<
     let mut lane_names=BTreeMap::<(Shape,Colour),[String;4]>::new();
     for &mode in modes{
         let mut row = mania_row(mode, upscroll)?;
-        for (index,track) in design.for_mode(mode)?.into_iter().enumerate(){
+        let tracks = design.for_mode(mode)?;
+        for (index,track) in tracks.iter().enumerate(){
             let shape=track.shape.unwrap_or(design.shape);
             let colour=track.note_colour.unwrap_or_else(||design.colour(shape));
             if !lane_names.contains_key(&(shape,colour)){
@@ -111,11 +124,7 @@ pub fn custom_skin(modes:&[usize],design:&NoteDesign,upscroll:bool)->io::Result<
                 pair(&mut row,&format!("NoteImage{index}{suffix}"),name);
             }
         }
-        for (index,track) in design.for_mode(mode)?.iter().enumerate(){
-            if let Some([r,g,b])=track.track_colour{
-                pair(&mut row,&format!("Colour{}",index+1),format!("{r},{g},{b},255"));
-            }
-        }
+        apply_track_colours(&mut row, &tracks);
         skin.rows.push((mode,row));
     }
     Ok(skin)
@@ -135,9 +144,7 @@ pub fn original_note_skin(sources:&SourceLanes,modes:&[usize],design:&NoteDesign
                 pair(&mut row,&format!("NoteImage{index}{suffix}"),name);
             }
         }
-        for (index,track) in design.for_mode(mode)?.iter().enumerate(){
-            if let Some([r,g,b])=track.track_colour{pair(&mut row,&format!("Colour{}",index+1),format!("{r},{g},{b},255"));}
-        }
+        apply_track_colours(&mut row, &design.for_mode(mode)?);
         skin.rows.push((mode,row));
     }
     Ok(skin)
