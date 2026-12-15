@@ -4,7 +4,7 @@
 
 | ID | 范围 | 当前状态 / 复验方式 |
 | --- | --- | --- |
-| LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam、实际安装的 Flatpak Steam、Windows 普通账号的 Steam 注册表与外部库目录均已通过。Snap 和旧 Debian 的目录布局用隔离数据目录与本机游戏素材复核。实际 Snap 和 Windows Steam 客户端安装待测 |
+| LOCAL-01 | Windows/Linux Steam 自动发现 | Linux 原生 Steam、实际安装的 Flatpak 和 Snap Steam、Windows 普通账号的 Steam 注册表与外部库目录均已通过。旧 Debian 的目录布局用隔离数据目录和本机游戏素材复核。实际 Windows Steam 客户端安装待测 |
 | LOCAL-02 | 真实 catalog.bin v2 皮肤枚举 | 本机五类视觉组件和 Fever、Clear 音效列表均与 Python 基准逐项一致 |
 | LOCAL-03 | UnityFS 真实 bundle 目录和跨块随机读取 | 本机 20 个普通 UnityFS 包逐项通过。已知共用占位头的 110 个曲目容器另见文末 |
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 原版音符、特效、字体和实际 TPK v2 已验证。68 张真实紧密网格 Sprite 对照见文末。本机抽查的 Windows 游戏资源未发现 ASTC，ASTC 有合成样本测试 |
@@ -477,6 +477,7 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 用独立的临时用户目录模拟 Flatpak `data/Steam`、Snap 小写 `steam` 目录和旧 Debian 的 `~/.steam`，以只读方式引用同一套本机 DJMAX 素材。旧版在这三处均找不到游戏，修正后自动定位及枚举所得清单与显式指定本机游戏目录一致。Flatpak 的 `/run/host/` 外部库映射也通过相同检查。 [Flathub Steam 数据目录](https://github.com/flathub/com.valvesoftware.Steam/issues/480) · [Canonical Snap Steam 启动脚本](https://github.com/canonical/steam-snap/blob/main/src/desktop-launch)
 - 手动传入相对路径 `steamapps` 时，修正后的定位器能沿软链接找到改名的库目录。候选包自检增加了外部 Steam 库自动定位，Linux 使用独立 Snap 目录，Windows 使用当前用户下可恢复的 `SteamPath` 测试值。实际素材检查记录位于 `test-results/rust-steam-installation/`。
 - 实际安装的 Flathub Steam 在隔离用户目录完成自更新和启动。将现有 DJMAX 库只读挂载到 Steam 生成的目录后，离线运行 `9e32684` 的 AppImage，无需手动指定游戏路径即可枚举皮肤并导出 Summer／Bus 4K、10K。1,107 个归档条目通过 CRC。空白用户目录的对照测试返回未找到游戏。测试后卸载了隔离 Steam 应用和运行时，证据保存在 `test-results/rust-flatpak-steam/`。 [Flathub Steam](https://github.com/flathub/com.valvesoftware.Steam) · [双平台候选工作流](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49509452403)
+- Ubuntu 24.04.5 虚拟机实装 Canonical 的 Steam snap（修订 289）。首次启动时生成实际 Steam 目录。随后在网络受限的同一虚拟机中，将本机 DJMAX 游戏目录只读挂载到该目录的 `steamapps/common`，保留原 ACF 的游戏 ID 和安装目录。用 `9e32684` 的 AppImage 直接启动，工作台自动载入缩略图和 4K 预览，命令行定位结果与显式传入路径的结果一致。Summer／Bus 的 1K、4K、10K 样包共 1,330 个归档条目通过 CRC。证据位于 `test-results/rust-snap-steam/`。 [Canonical Steam Snap 安装说明](https://ubuntu.com/docs/steam/howto/install/)
 
 ## Linux 用户字体和中文输入
 
@@ -484,6 +485,7 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 将「中文皮肤」粘贴到皮肤名称并从工作台导出。生成的 `中文皮肤.osk` 含同名 `skin.ini` 配置，5 个文件通过 CRC。截图分别记录了拼音候选、提交后的搜索框和中文保存窗口。
 - 提交 `0b82c60` 的 AppImage 在隔离 X11 会话重复通过以上输入和导出。该版 AppImage 为 6,355,448 字节，Windows EXE 为 5,594,112 字节，执行清单为 `asInvoker`。校验值与双平台自检记录一致。 [双平台候选工作流](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49499503641)
 - 在没有 XWayland 的隔离 Sway 1.11 会话中，用 Fcitx5 5.1.19 提交「中文」后连接虚拟鼠标，点击皮肤名称，再断开鼠标。旧候选此时销毁了输入法连接，将下一次拼音输入当作普通字母。回移 Winit 的修复后，鼠标断开后仍能在皮肤名称中提交「测试」。工作台导出的 `测试.osk` 保留同名 `skin.ini` 和 4K、5K、6K、8K 配置，5 个条目通过 CRC。两次运行的协议日志、截图和样包位于 `test-results/rust-wayland-ime/`。 [Winit 上游修复](https://github.com/rust-windowing/winit/commit/f0a83481c233c714d061356305f89bace0106f39)
+- 在无中文字体的 Ubuntu 英文工作台中，音符搜索提示的两个汉字显示为空框。修正英文提示后，用隔离字体目录复测，提示完整显示。实际皮肤列表仍可用 `brick` 筛选砖形音符。工作台 16 项测试通过。验收截图和日志位于 `test-results/rust-snap-steam/probe/`。
 
 ## Windows 中文名称和双平台实包
 

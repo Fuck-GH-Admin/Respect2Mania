@@ -1053,7 +1053,7 @@ impl Workbench {
             self.library_tabs(ui);
             let sounds = library_sound(self.category);
             let search_hint = if self.category == "note" {
-                tr("Search name, 球 or 砖", "搜索名称、球或砖")
+                tr("Search by name, ball, or brick", "搜索名称、球或砖")
             } else if sounds.is_some() {
                 tr("Search sounds", "搜索音效")
             } else {
