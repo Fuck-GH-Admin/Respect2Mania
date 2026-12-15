@@ -434,3 +434,14 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Linux 隔离 lazer 2026.804.2 在 7 GiB 测试上限下使用 10K 全长成品跑完 130 秒对照谱，越过首轮 120 秒循环，Auto 得分 1,000,000，准确率 100%，262 连击。进程组内存峰值为 5,247,598,592 字节，约 4.89 GiB。Wine 中的独立 stable 导入下落 4K 全长样包，7,200 张贴图的 CRC 校验通过，Auto 同样得到 1,000,000 分。截图、帧检查与进程组记录位于 `test-results/rust-stage-layer-split/`。
 - Ubuntu 24.04 断网构建通过 91 项测试，23 项按用例默认跳过。AppImage 为 6,343,160 字节，断网窗口自检通过。检查了旧 1K–10K 完整导出中七种布局的实际像素，各布局均存在至少 327 行可移出的静止外饰。此轮实机打歌使用 4K 和 10K 单键数样包，完整 1K–10K 整包的重新导出及客户端验收仍待完成。
 - Windows 10 的断网普通账号通过 5,596,160 字节 EXE 的窗口与试玩文件自检，清单为 `asInvoker`。Windows 导出的 4K 全长包为 516,604,894 字节，7,200 张贴图均为 462×153。原生 lazer 2026.1117.0.0 成功导入该包并核对 720 张不同内容的贴图。测试账号的 Windows 首次启动设置仍覆盖桌面，本轮 Windows 测试验证了导入，实机游玩仍待完成。
+
+## 2026-12-15 候选验收进度
+
+以 `f331201` 构建 Linux AppImage 和 Windows EXE。应用入口、Steam 定位、Unity 资源读取、皮肤组合、两种预览、试玩、媒体、CLI 和 OSK 导出均已迁移。发行程序运行时无需 Python。全量回归曾用真实素材逐套导出 425 套组件，覆盖 1K–10K 的配置、归档及素材引用。逐套归档校验与客户端实际使用的测试范围不同。
+
+- 对同一份 6,343,160 字节 AppImage 断网执行发行流程中的成品 CLI 自检，导出并校验 1K、4K、8K、10K。原版资源窗口、预览贴图、OSK 和合成试玩谱自检通过。Windows EXE 为 5,596,160 字节，普通账号断网实测见上节。Linux 离线构建通过 91 项自动测试，另有 23 项按环境或素材条件跳过。
+- Summer Gear 全长下落 `.osk` 在 571.78 秒导出。新版为 3,927,242,514 字节，旧版为 4,993,289,254 字节。新版采用常规 ZIP，共 50,721 个条目，全部通过 CRC。十份键数配置共引用七套 120 秒动画，每套保留 7,200 帧。逐套核对 720 张不同帧，裁切后保留区域的可见像素与旧包一致。记录和样包位于 `test-results/rust-summer-all-keycounts/`。
+- Linux 隔离版 osu!lazer 2026.804.2 导入这份整包，客户端素材库中的 5,040 张不同动画贴图均通过 SHA-256 核对。用整包跑完 130 秒的 10K 对照谱，跨过首轮动画循环后正常结算。Auto 取得 1,000,000 分、100% 准确率、262 连击。客户端进程组峰值 5,794,283,520 字节，约 5.40 GiB。日志和结算截图位于 `test-results/rust-summer-all-keycounts/lazer/`。
+- Wine 中的隔离 osu!stable b20261118.1 用约 21 分钟处理同一份整包。客户端把皮肤设为当前皮肤，安装目录中全部 50,400 张底饰贴图通过 CRC 核对。客户端随后在进入打歌前报 `StackOverflowException`，与此前 ZIP64 样包的客户端异常一致。常规 ZIP 已通过导入与贴图完整性检查，超大整包的 stable 游玩仍未通过。记录位于 `test-results/rust-summer-all-keycounts/stable-retry/`。
+- Windows 10 新建的独立普通账号通过 32 位图形探针。直接使用官方 stable 自带的 ANGLE，默认后端、D3D11 硬件后端和 D3D11 WARP 均创建了窗口表面并提交画面。官方客户端的另一个干净副本在断网时，两种 `CompatibilityContext` 设置都停在客户端更新检查。恢复网络后，官方客户端在约 80 秒的测试窗口内仍未进入主界面。Windows 原生 stable 的导入与打歌仍未通过验收。记录位于 `test-results/rust-summer-all-keycounts/windows/`。 [ANGLE Direct3D 扩展说明](https://chromium.googlesource.com/angle/angle/+/HEAD/extensions/EGL_ANGLE_platform_angle_d3d.txt)
+- `f331201` 在 GitHub Actions 尚无推送工作流运行记录。GitHub 上的完整构建、审计与发行还需验收。此前 Windows 原生 lazer 和 Linux Wine stable 的常规 4K 实测见上文。
