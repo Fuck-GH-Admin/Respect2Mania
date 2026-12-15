@@ -1500,6 +1500,7 @@ impl Workbench {
                 note: note.map(str::to_owned),
                 judgement: self.components.judgement.clone(),
                 coolbomb,
+                combo: self.components.combo.clone(),
             }
         });
         if self.requested_note.is_none() && self.original_gear.as_ref().map(|preview| &preview.request) != request.as_ref() {

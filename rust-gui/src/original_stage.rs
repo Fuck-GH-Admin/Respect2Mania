@@ -11,7 +11,7 @@ use respect2mania::{
     catalog::Catalog,
     decoration::Slot,
     original_demo::{
-        button_tracks, ClearEvent, DemoProfile, DemoResult, FeverState, TRIGGER_TRACKS,
+        button_tracks, ClearEvent, ComboStreak, DemoProfile, DemoResult, FeverState, TRIGGER_TRACKS,
     },
 };
 use respect2mania_unity_probe::{
@@ -96,6 +96,7 @@ pub struct Request {
     pub note: Option<String>,
     pub judgement: Option<String>,
     pub coolbomb: Option<String>,
+    pub combo: Option<String>,
     pub mode: usize,
 }
 
@@ -161,6 +162,7 @@ enum Update {
         animated: bool,
         release: Duration,
         visual_duration: Duration,
+        combo_duration: Duration,
         demo_durations: Option<[f64; 4]>,
         button_centers: [Option<f64>; 16],
         has_side_warnings: bool,
@@ -193,6 +195,7 @@ struct FrameRequest {
     awards: Option<Arc<StageAwards>>,
     timing: Option<Arc<SourceTimingHud>>,
     fog_time: Option<f64>,
+    manual_combo: ComboStreak,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -238,6 +241,8 @@ pub struct OriginalStagePreview {
     demo_result: Option<DemoResult>,
     release: Duration,
     visual_duration: Duration,
+    combo_duration: Duration,
+    manual_combo: ComboStreak,
     animate_until: Instant,
     waiting: bool,
     animated: bool,
@@ -283,6 +288,13 @@ impl OriginalStagePreview {
         let judgement = request.judgement.as_ref().and_then(|name| {
             catalog
                 .get("judgement")?
+                .iter()
+                .find(|asset| &asset.name == name)
+                .cloned()
+        });
+        let combo = request.combo.as_ref().and_then(|name| {
+            catalog
+                .get("combo")?
                 .iter()
                 .find(|asset| &asset.name == name)
                 .cloned()
@@ -351,6 +363,18 @@ impl OriginalStagePreview {
                             Err(error) => warnings.push(format!("{name}: {error}")),
                         }
                     }
+                    let combo = combo.as_ref().and_then(|asset| {
+                        match store
+                            .load_prefab(&work.aa, asset)
+                            .and_then(|root| store.extract_source_combo(root))
+                        {
+                            Ok(source) => Some(source),
+                            Err(error) => {
+                                warnings.push(format!("{}: {error}", asset.name));
+                                None
+                            }
+                        }
+                    });
                     let fever = match store.load_source_fever(&work.aa) {
                         Ok(fever) => fever,
                         Err(error) => {
@@ -362,6 +386,7 @@ impl OriginalStagePreview {
                     let stage = OriginalStage::new(gear, notes, work.mode)?
                         .with_decoration_gears(replaced_slots, decoration_gears)
                         .with_effects(judgements, coolbombs)
+                        .with_combo(combo)
                         .with_fever(fever);
                     (stage, warnings, has_fever)
                 };
@@ -405,6 +430,8 @@ impl OriginalStagePreview {
                         .unwrap_or_default(),
                     visual_duration: Duration::try_from_secs_f64(stage.visual_duration())
                         .unwrap_or_default(),
+                    combo_duration: Duration::try_from_secs_f64(stage.combo_duration())
+                        .unwrap_or_default(),
                     frame: render(
                         StageFrame {
                             elapsed: 0.0,
@@ -433,6 +460,7 @@ impl OriginalStagePreview {
                         awards,
                         timing,
                         fog_time,
+                        manual_combo,
                     }) = receive.recv()
                     {
                         if stop.load(Ordering::Relaxed) {
@@ -452,6 +480,7 @@ impl OriginalStagePreview {
                                     .zip(demo_result.and_then(DemoResult::clear_event)),
                                 timing: timing.as_deref(),
                                 fog_time,
+                                manual_combo,
                             },
                         )?;
                         if !update(Update::Frame {
@@ -500,6 +529,8 @@ impl OriginalStagePreview {
             demo_result: None,
             release: Duration::ZERO,
             visual_duration: Duration::ZERO,
+            combo_duration: Duration::ZERO,
+            manual_combo: ComboStreak::default(),
             animate_until: Instant::now(),
             waiting: false,
             animated: false,
@@ -537,6 +568,7 @@ impl OriginalStagePreview {
                     animated,
                     release,
                     visual_duration,
+                    combo_duration,
                     demo_durations,
                     button_centers,
                     has_side_warnings,
@@ -552,7 +584,8 @@ impl OriginalStagePreview {
                 } => {
                     self.animated = animated;
                     self.release = release;
-                    self.visual_duration = visual_duration;
+                    self.visual_duration = visual_duration.max(combo_duration);
+                    self.combo_duration = combo_duration;
                     self.demo_durations = demo_durations;
                     self.button_centers = button_centers;
                     self.has_side_warnings = has_side_warnings;
@@ -642,6 +675,15 @@ impl OriginalStagePreview {
                 &mut effects.judgement,
                 &mut effects.judgement_position,
                 -2..=12,
+            );
+        }
+        if !self.combo_duration.is_zero() {
+            hud_controls(
+                ui,
+                tr("Combo", "连击"),
+                &mut effects.combo,
+                &mut effects.combo_position,
+                -14..=2,
             );
         }
         if self.has_fever {
@@ -766,9 +808,16 @@ impl OriginalStagePreview {
             None
         };
         self.keys.set(down, elapsed);
+        let clicked_track = pointer_hit.as_ref().map_or(0, |hit| 1 << hit.track);
+        let pressed_keys = (down & !previous & !clicked_track).count_ones();
+        let combo_duration = self.combo_duration.as_secs_f64();
+        for _ in 0..pressed_keys {
+            self.manual_combo.hit(elapsed, 100, self.fever.level, combo_duration);
+        }
         if let Some(hit) = pointer_hit {
             self.keys
                 .report_hit(hit.track, elapsed, hit.grade, hit.offset);
+            self.manual_combo.hit(elapsed, hit.grade, self.fever.level, combo_duration);
             self.refresh_frame();
         }
         if down & !previous != 0 || pointer_hit.is_some() {
@@ -847,6 +896,7 @@ impl OriginalStagePreview {
                     awards,
                     timing: timing.cloned(),
                     fog_time,
+                    manual_combo: self.manual_combo,
                 })
                 .is_err()
             {
@@ -1197,6 +1247,7 @@ impl OriginalStagePreview {
 
     fn stop_demo(&mut self) {
         self.demo.stop();
+        self.manual_combo = ComboStreak::default();
         self.fog_start = self
             .clock
             .map_or(0.0, |clock| clock.elapsed().as_secs_f64());

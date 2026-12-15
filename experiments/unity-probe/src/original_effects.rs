@@ -28,6 +28,8 @@ pub struct PreviewEffects {
     pub hit_explosions: bool,
     pub judgement: HudDisplay,
     pub judgement_position: i8,
+    pub combo: HudDisplay,
+    pub combo_position: i8,
     pub fever: HudDisplay,
     pub fever_position: i8,
     pub gear_transparency: u8,
@@ -42,6 +44,8 @@ impl Default for PreviewEffects {
             hit_explosions: true,
             judgement: HudDisplay::Front,
             judgement_position: 0,
+            combo: HudDisplay::Front,
+            combo_position: 0,
             fever: HudDisplay::Front,
             fever_position: 0,
             gear_transparency: 0,
@@ -412,7 +416,7 @@ impl SourceJudgements {
     }
 }
 
-fn sprite_bounds(frame: &FrameArt, units: f64) -> Bounds {
+pub(super) fn sprite_bounds(frame: &FrameArt, units: f64) -> Bounds {
     let [x, y] = frame.pivot;
     let width = f64::from(frame.image.width()) / units;
     let height = f64::from(frame.image.height()) / units;
@@ -435,7 +439,7 @@ pub(super) fn layer_order(order: i32, display: HudDisplay) -> i32 {
 #[derive(Clone, Copy)]
 pub(super) struct StageTransform {
     pub parent: Affine,
-    world: Affine,
+    pub world: Affine,
     position: [f64; 2],
     scale: [f64; 2],
 }

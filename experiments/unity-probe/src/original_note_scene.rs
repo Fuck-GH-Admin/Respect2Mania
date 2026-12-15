@@ -9,8 +9,8 @@ use respect2mania::{
     decoration::{self, AnimatedLayer, FrameArt, MaskMode, Slot, StaticMask},
     legacy_animation::Scene,
     original_demo::{
-        button_tracks, DemoChart, DemoProfile, DemoResult, FeverState, NotePosition, SIDE_TRACKS,
-        TRIGGER_TRACKS,
+        button_tracks, ComboStreak, DemoChart, DemoProfile, DemoResult, FeverState, NotePosition,
+        SIDE_TRACKS, TRIGGER_TRACKS,
     },
     scene_render::{self, Bounds, Draw, Viewport},
 };
@@ -286,6 +286,7 @@ pub struct StageOverlays<'a> {
     pub award: Option<(&'a StageAwards, respect2mania::original_demo::ClearEvent)>,
     pub timing: Option<&'a SourceTimingHud>,
     pub fog_time: Option<f64>,
+    pub manual_combo: ComboStreak,
 }
 
 pub struct OriginalStage {
@@ -297,6 +298,7 @@ pub struct OriginalStage {
     judgements: SourceJudgements,
     coolbombs: SourceCoolbombs,
     fever: Option<SourceFever>,
+    combo: Option<SourceCombo>,
 }
 
 impl OriginalStage {
@@ -323,6 +325,7 @@ impl OriginalStage {
             judgements: SourceJudgements::default(),
             coolbombs: SourceCoolbombs::default(),
             fever: None,
+            combo: None,
         })
     }
 
@@ -349,6 +352,15 @@ impl OriginalStage {
     pub fn with_fever(mut self, fever: Option<SourceFever>) -> Self {
         self.fever = fever;
         self
+    }
+
+    pub fn with_combo(mut self, combo: Option<SourceCombo>) -> Self {
+        self.combo = combo;
+        self
+    }
+
+    pub fn combo_duration(&self) -> f64 {
+        self.combo.as_ref().map_or(0.0, SourceCombo::duration)
     }
 
     pub fn visual_duration(&self) -> f64 {
@@ -456,17 +468,25 @@ impl OriginalStage {
         if state.demo_profile == DemoProfile::Failure {
             state.demo_time = state.demo_time.map(|time| time.min(chart.duration()));
         }
-        let fever = state.demo_time.map_or(state.fever, |time| {
-            let mut fever = chart.fever_with_pauses(time, state.fever.level, pauses);
-            if state.demo_profile != DemoProfile::Failure
-                && time >= chart.duration()
-                && fever.level > 0
-            {
-                fever.select(0, chart.duration());
-                fever.progress = 0.0;
+        let combo_duration = self.combo_duration();
+        let (fever, combo_pose) = match state.demo_time {
+            Some(time) => {
+                let (mut fever, combo) =
+                    chart.preview_fever_and_combo(time, state.fever.level, pauses, combo_duration);
+                if state.demo_profile != DemoProfile::Failure
+                    && time >= chart.duration()
+                    && fever.level > 0
+                {
+                    fever.select(0, chart.duration());
+                    fever.progress = 0.0;
+                }
+                (fever, combo)
             }
-            fever
-        });
+            None => (
+                state.fever,
+                overlays.manual_combo.pose(state.elapsed, combo_duration),
+            ),
+        };
         if self.gear.is_some() || !self.decoration_gears.is_empty() {
             let demo_keys;
             let (time, measure, keys, health_changes) = match state.demo_time {
@@ -559,6 +579,9 @@ impl OriginalStage {
                     .into_iter()
                     .map(|layer| Draw { layer, mask: None }),
             );
+        }
+        if let Some((combo, pose)) = self.combo.as_ref().zip(combo_pose) {
+            draws.extend(combo.draws(pose, state.effects));
         }
         if let Some((overlay, age)) = overlays.guide {
             draws.extend(

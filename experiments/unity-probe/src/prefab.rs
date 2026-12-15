@@ -387,20 +387,9 @@ impl AssetStore{
     pub fn extract_combo_digits(&mut self,root:ObjectId)->Result<std::collections::BTreeMap<char,respect2mania::skin_effects::Glyph>,String>{
         let nodes=self.walk_gameobjects(root)?;
         let first=nodes.first().ok_or("Empty combo prefab")?;
-        let mut bound=HashSet::new();
-        for &component in &first.components{
-            if self.script_name(component)?.as_deref()!=Some("GroupTweener"){continue;}
-            let group=self.read(component)?;
-            for ptr in array(property(&group,"m_subTweener")?)?{
-                if let Some(id)=self.resolve_value(component.cab,ptr)?{
-                    let tween=self.read(id)?;
-                    if let Some(go)=self.resolve_value(id.cab,property(&tween,"m_GameObject")?)?{bound.insert(go);}
-                }
-            }
-        }
-        if bound.is_empty(){return Err("Combo GroupTweener bindings missing".into());}
+        let (_, bound) = self.combo_tweeners(first)?;
         for node in nodes{
-            if !bound.contains(&node.id){continue;}
+            if !bound.contains_key(&node.id){continue;}
             let(mut mesh,mut renderer)=(None,None);
             for component in node.components{
                 match self.class_id(component)?{102=>mesh=Some(component),23=>renderer=Some(component),_=>{}}
@@ -706,6 +695,9 @@ pub use original_note_scene::{NoteColours, OriginalNoteScene, OriginalStage, Sta
 #[path = "original_effects.rs"]
 mod original_effects;
 pub use original_effects::{HudDisplay, PreviewEffects, SourceCoolbombs, SourceJudgements};
+#[path = "original_combo.rs"]
+mod original_combo;
+pub use original_combo::SourceCombo;
 #[path = "original_fever.rs"]
 mod original_fever;
 pub use original_fever::SourceFever;
