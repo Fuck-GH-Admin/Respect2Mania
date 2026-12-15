@@ -22,13 +22,13 @@ struct Preview {
     shape: Option<NoteShape>,
 }
 
-struct Search {
+pub(crate) struct Search {
     names: Vec<String>,
     shapes: Vec<NoteShape>,
 }
 
 impl Search {
-    fn new(query: &str, category: &str) -> Self {
+    pub(crate) fn new(query: &str, category: &str) -> Self {
         let mut search = Self {
             names: Vec::new(),
             shapes: Vec::new(),
@@ -44,7 +44,7 @@ impl Search {
         search
     }
 
-    fn matches_name(&self, label: &str, asset_name: &str) -> bool {
+    pub(crate) fn matches_name(&self, label: &str, asset_name: &str) -> bool {
         let label = label.to_lowercase();
         let asset_name = asset_name.to_lowercase();
         self.names

@@ -44,6 +44,8 @@ pub struct DemoOptions {
     show_fog: bool,
     #[cfg(feature = "video")]
     background_level: u8,
+    #[cfg(feature = "video")]
+    last_background_level: u8,
     interludes: Option<InterludeCache>,
 }
 
@@ -55,8 +57,32 @@ impl Default for DemoOptions {
             show_fog: false,
             #[cfg(feature = "video")]
             background_level: 0,
+            #[cfg(feature = "video")]
+            last_background_level: 2,
             interludes: None,
         }
+    }
+}
+
+#[cfg(feature = "video")]
+impl DemoOptions {
+    fn set_background_level(&mut self, level: u8) {
+        self.background_level = level;
+        if level > 0 {
+            self.last_background_level = level;
+        }
+    }
+
+    fn background_shortcut(&mut self, key: egui::Key) {
+        let level = self.background_level;
+        let next = match key {
+            egui::Key::Delete if level == 0 => self.last_background_level,
+            egui::Key::Delete => 0,
+            egui::Key::PageUp if level > 0 => (level + 1).min(4),
+            egui::Key::PageDown if level > 0 => (level - 1).max(1),
+            _ => return,
+        };
+        self.set_background_level(next);
     }
 }
 
@@ -603,7 +629,12 @@ impl OriginalStagePreview {
                 }
             }
         }
-        self.controls(ui, now, colours, options, &mut effects.key_light);
+        let stage_id = ui.make_persistent_id("DJMAX demo stage");
+        let was_playing = self.demo.phase.is_some();
+        self.controls(ui, now, colours, options, &mut effects.key_light, stage_id);
+        if !was_playing && self.demo.phase.is_some() {
+            ui.memory_mut(|memory| memory.request_focus(stage_id));
+        }
         if self.request.judgement.is_some() {
             hud_controls(
                 ui,
@@ -634,7 +665,18 @@ impl OriginalStagePreview {
             timing_controls(ui, &mut effects.timing);
         }
         #[cfg(feature = "video")]
-        self.media_controls(ui, effects, options, now);
+        {
+            if ui.is_enabled() && self.demo.phase.is_some() && ui.memory(|memory| memory.has_focus(stage_id)) {
+                if let Some(key) = ui.input_mut(|input| {
+                    [egui::Key::Delete, egui::Key::PageUp, egui::Key::PageDown]
+                        .into_iter()
+                        .find(|&key| input.consume_key(egui::Modifiers::NONE, key))
+                }) {
+                    options.background_shortcut(key);
+                }
+            }
+            self.media_controls(ui, effects, options, now);
+        }
         self.begin_demo(now, options);
         let timing = options.interludes.as_ref().and_then(InterludeCache::timing);
         let sense = if self.demo.phase.is_none() {
@@ -643,6 +685,12 @@ impl OriginalStagePreview {
             egui::Sense::hover()
         };
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), sense);
+        if self.demo.phase.is_some() {
+            let stage = ui.interact(rect, stage_id, egui::Sense::click());
+            if stage.clicked() {
+                stage.request_focus();
+            }
+        }
         let painter = ui.painter_at(rect);
         self.paint_stage(&painter, rect, options, now);
         if let Some(text) = self.error.as_deref().or_else(|| {
@@ -882,6 +930,7 @@ impl OriginalStagePreview {
         colours: &mut NoteColours,
         options: &mut DemoOptions,
         key_light: &mut KeyLight,
+        stage_id: egui::Id,
     ) {
         let clear_lead = self.clear_lead(options);
         let profile = &mut options.profile;
@@ -961,8 +1010,9 @@ impl OriginalStagePreview {
                         _ => unreachable!(),
                     };
                     let key = ui.is_enabled()
-                        && !ui.ctx().wants_keyboard_input()
-                        && ui.input(|input| input.key_pressed(egui::Key::Escape));
+                        && (ui.memory(|memory| memory.has_focus(stage_id))
+                            || !ui.ctx().wants_keyboard_input())
+                        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                     let waiting = matches!(phase, Phase::Paused { .. })
                         && options
                             .interludes
@@ -1345,9 +1395,15 @@ impl OriginalStagePreview {
                 .selected_text(labels[usize::from(options.background_level)])
                 .show_ui(ui, |ui| {
                     for (level, label) in labels.into_iter().enumerate() {
-                        ui.selectable_value(&mut options.background_level, level as u8, label);
+                        if ui.selectable_label(options.background_level == level as u8, label).clicked() {
+                            options.set_background_level(level as u8);
+                        }
                     }
-                });
+                })
+                .response.on_hover_text(tr(
+                    "During the demo, focus the stage and press Delete to toggle BGA or Page Up / Page Down to adjust brightness.",
+                    "演示时将焦点放到舞台，按 Delete 开关 BGA，按 Page Up／Page Down 调整亮度。",
+                ));
             ui.add(
                 egui::DragValue::new(&mut effects.gear_transparency)
                     .range(0..=100)
@@ -1569,4 +1625,31 @@ fn hud_controls(
                 .prefix(tr("Position ", "位置 ")),
         );
     });
+}
+
+#[cfg(all(test, feature = "video"))]
+mod tests {
+    use super::*;
+    use egui::Key;
+
+    #[test]
+    fn background_shortcuts_restore_brightness_and_stop_at_the_limits() {
+        let mut options = DemoOptions::default();
+        options.background_shortcut(Key::PageUp);
+        assert_eq!(options.background_level, 0);
+        options.background_shortcut(Key::Delete);
+        assert_eq!(options.background_level, 2);
+        options.set_background_level(4);
+        options.background_shortcut(Key::PageUp);
+        assert_eq!(options.background_level, 4);
+        options.background_shortcut(Key::PageDown);
+        options.background_shortcut(Key::Delete);
+        assert_eq!(options.background_level, 0);
+        options.background_shortcut(Key::Delete);
+        assert_eq!(options.background_level, 3);
+        for _ in 0..4 {
+            options.background_shortcut(Key::PageDown);
+        }
+        assert_eq!(options.background_level, 1);
+    }
 }

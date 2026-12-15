@@ -375,3 +375,11 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - Rust 工作台将音符大小、默认球／砖样式和颜色、各键数的逐轨样式及配色写入当前用户的 `Respect2Mania/note-design.json`。配置目录与使用引导共用。首次运行会读取 Python 版在 Linux 保存的配置文件或 Windows 的当前用户注册表。修改后将 Rust 配置完整写入并替换旧文件。 [Qt 平台配置位置](https://doc.qt.io/qt-6/qsettings.html#platform-specific-notes)
 - 用 Python 实际写入 Linux 测试配置，AppImage 打开后显示原来的 73%。改成 84% 后退出并重新打开，界面仍显示 84%，球／砖颜色和 4K、8K 的逐轨配置一致。Windows 10 断网普通账号同样从注册表读到 73%，改到 84% 后重启，验证了 Rust 配置优先，再次修改到 85% 并检查持久化。测试结束恢复了注册表中的原值。
 - Ubuntu 24.04 断网窗口自检通过。导出的 Bus／Summer 4K 静帧上滚皮肤与改动前逐字节相同。61 项核心测试及 13 项 GUI 测试通过。AppImage 为 6,322,680 字节，EXE 为 5,574,144 字节，Windows 清单为 `asInvoker`。候选包、截图和日志见 `test-results/rust-note-preferences/`。
+
+## 音效库、键盘操作和 Python 导出对照
+
+- Linux 成品实测用 Ctrl+F 搜索 Fever 的 `announcer4` 和通关的 `clear2`。方向键可以切换类别和当前预设。用 Ctrl+S 打开保存窗口后导出的三段 Ogg 与 Python 从本机游戏独立读取的素材逐字节一致。试听 `clear2` 的全准音效时，隔离的 PipeWire 输出录到了原声音频。
+- 原版演示实测用 Delete 在关闭与 2/4 之间切换，用 Page Up 加到 3/4。再次关闭并打开后恢复 3/4，按 Esc 仍可暂停。单测另外覆盖了 Page Down、亮度上下限和关闭时的行为。
+- Python 主分支 `a4b20d8` 与 Rust 导出的 Bus／Summer 4K 常规动画样包均通过 CRC。两份 `skin.ini` 的 57 个字段值中只有分键数的轨道光效资源名不同。抽样短键、长键头身尾和击中爆光的像素一致。键帽、判定线和血条尺寸一致，部分动画判定帧和缩放图仍有像素差异。
+- Ubuntu 24.04 AppImage 和 Windows 10 普通账号的 EXE 都通过断网窗口与原版皮肤导出验证。两平台各自生成的 Bus／Summer 4K 样包与上一次同配置样包逐字节一致。AppImage 为 6,330,872 字节，EXE 为 5,582,336 字节，Windows 清单为 `asInvoker`。候选包和日志位于 `test-results/rust-python-parity/final/`。
+- Windows 10 的独立普通账号再次尝试用程序目录里的 Mesa 启动官方 stable。模块加载记录显示该进程实际使用的是 `SysWOW64\opengl32.dll`。随后客户端自带的 ANGLE 创建窗口表面时仍返回 `BAD_ALLOC`。原生 Windows stable 的导入和打歌仍待验收。虚拟机网络与测试安装恢复原状。跟踪仅保留本次客户端进程的模块和图形异常，位于 `test-results/rust-python-parity/windows-stable/`。 [Mesa 程序目录部署](https://docs.mesa3d.org/drivers/llvmpipe.html) · [Microsoft DLL 装载说明](https://learn.microsoft.com/en-us/windows/desktop/Dlls/dynamic-link-library-search-order)

@@ -29,6 +29,16 @@ use respect2mania_unity_probe::{AssetStore,selection::{Components,DecorationChoi
 use std::{path::{Path, PathBuf}, sync::{mpsc,Arc}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 type LoadResult = Result<(PathBuf, PathBuf, Catalog), String>;
+const FIND_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::F);
+const SAVE_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::S);
+
+fn library_sound(category: &str) -> Option<SoundCategory> {
+    match category {
+        "fever_sound" => Some(SoundCategory::Fever),
+        "clear_sound" => Some(SoundCategory::Clear),
+        _ => None,
+    }
+}
 #[derive(Clone)]
 struct OriginalNotes { name: String, source: SourceLanes }
 type OriginalResult = Result<OriginalNotes,String>;
@@ -160,6 +170,20 @@ fn sound_event_label(event: &str) -> &str {
         "perfect" => tr("perfect", "全准"),
         _ => event,
     }
+}
+
+fn sound_audition_controls(ui: &mut egui::Ui, index: &SoundIndex, category: SoundCategory, name: &str) -> Option<String> {
+    let events = index.events(category, name).ok()?;
+    ui.horizontal_wrapped(|ui| {
+        let mut selected = None;
+        for event in events {
+            let button = egui::Button::new(tr_format!("Play {}", "试听 {}", sound_event_label(event)));
+            if ui.add_enabled(cfg!(feature = "audio"), button).clicked() {
+                selected = Some(event.to_owned());
+            }
+        }
+        selected
+    }).inner
 }
 
 fn file_picker(title: &str, directory: PathBuf) -> FileDialog {
@@ -736,6 +760,8 @@ impl Workbench {
             "judgement" => self.components.judgement.as_deref(),
             "combo" => self.components.combo.as_deref(),
             "coolbomb" => self.components.coolbomb.as_deref(),
+            "fever_sound" => self.fever_sound.as_deref(),
+            "clear_sound" => self.clear_sound.as_deref(),
             _ => None,
         }
     }
@@ -758,21 +784,115 @@ impl Workbench {
             "judgement" => self.components.judgement = name,
             "coolbomb" if self.independent_coolbomb => self.components.coolbomb = name,
             "combo" => self.components.combo = name,
+            "fever_sound" | "clear_sound" => {
+                self.stop_audition();
+                if self.category == "fever_sound" { self.fever_sound = name; }
+                else { self.clear_sound = name; }
+                return;
+            }
             _=>return,
         }
         self.update_default_name();
     }
 
     fn cycle_component(&mut self, forward: bool) {
-        let Some(catalog) = &self.catalog else { return };
         let mut names = vec![None];
-        if self.category == "note" { names.push(Some(catalog::CUSTOM_NOTE)); }
-        names.extend(catalog[self.category].iter().map(|asset| Some(asset.name.as_str())));
+        if let Some(category) = library_sound(self.category) {
+            let Some(sounds) = &self.sound_index else { return };
+            names.extend(sounds.names(category).into_iter().map(Some));
+        } else {
+            let Some(catalog) = &self.catalog else { return };
+            if self.category == "note" { names.push(Some(catalog::CUSTOM_NOTE)); }
+            names.extend(catalog[self.category].iter().map(|asset| Some(asset.name.as_str())));
+        }
         let current = names.iter().position(|&name| name == self.current_asset()).unwrap_or(0);
         let step = if forward { 1 } else { names.len() - 1 };
         let name = names[(current + step) % names.len()].map(str::to_owned);
         self.search.clear();
         self.select_component(name);
+    }
+
+    fn library_tabs(&mut self, ui: &mut egui::Ui) {
+        let categories = [
+            ("note", tr("Notes", "音符")), ("gear", "Gear"), ("judgement", tr("Judgement", "判定")),
+            ("combo", tr("Combo", "连击")), ("coolbomb", "Coolbomb"),
+            ("fever_sound", tr("Fever sounds", "Fever 音效")),
+            ("clear_sound", tr("Clear sounds", "通关音效")),
+        ];
+        let mut tabs = Vec::with_capacity(categories.len());
+        let mut shift = None;
+        let mut cycle = None;
+        ui.horizontal_wrapped(|ui| {
+            for (category, label) in categories {
+                if category == "coolbomb" && !self.independent_coolbomb { continue; }
+                let response = ui.selectable_label(self.category == category, label);
+                if response.clicked() {
+                    response.request_focus();
+                    ui.ctx().request_repaint();
+                    if self.category != category {
+                        self.category = category;
+                        self.search.clear();
+                    }
+                }
+                if ui.is_enabled() && response.has_focus() {
+                    ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, egui::EventFilter {
+                        horizontal_arrows: true, vertical_arrows: true, ..Default::default()
+                    }));
+                    let action = ui.input_mut(|input| {
+                        [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight]
+                            .into_iter().find(|&key| input.consume_key(egui::Modifiers::NONE, key))
+                    });
+                    match action {
+                        Some(Key::ArrowUp) => shift = Some((tabs.len(), -1)),
+                        Some(Key::ArrowDown) => shift = Some((tabs.len(), 1)),
+                        Some(Key::ArrowLeft) => cycle = Some((category, false)),
+                        Some(Key::ArrowRight) => cycle = Some((category, true)),
+                        _ => {}
+                    }
+                }
+                tabs.push((category, response));
+            }
+        });
+        if let Some((index, delta)) = shift {
+            let index = (index as isize + delta).rem_euclid(tabs.len() as isize) as usize;
+            self.category = tabs[index].0;
+            self.search.clear();
+            tabs[index].1.request_focus();
+        } else if let Some((category, forward)) = cycle.filter(|_| self.loading.is_none()) {
+            self.category = category;
+            self.cycle_component(forward);
+        }
+    }
+
+    fn sound_library(&mut self, ui: &mut egui::Ui, category: SoundCategory) {
+        let Some(index) = self.sound_index.clone() else {
+            ui.small(tr("Scan the local sound packs to browse presets.", "扫描本机音效后即可浏览预设。"));
+            return;
+        };
+        if ui.selectable_label(self.current_asset().is_none(), tr("No included sound", "无音效")).clicked() {
+            self.select_component(None);
+        }
+        if let Some(name) = self.current_asset().map(str::to_owned) {
+            if let Some(event) = sound_audition_controls(ui, &index, category, &name) {
+                self.start_audition(category, name, event);
+            }
+        }
+        let names = index.names(category);
+        let search = skin_library::Search::new(&self.search, self.category);
+        let mut chosen = None;
+        egui::ScrollArea::vertical().id_salt("sound presets").show(ui, |ui| {
+            for name in names {
+                let label = sound_preset_name(name);
+                if search.matches_name(label, name)
+                    && ui.selectable_label(self.current_asset() == Some(name), label).clicked()
+                {
+                    chosen = Some(name.to_owned());
+                }
+            }
+        });
+        if chosen.is_some() {
+            self.select_component(chosen);
+        }
     }
 
     fn update_default_name(&mut self){
@@ -919,28 +1039,32 @@ impl Workbench {
             });
         });
         let library = ui.add_enabled_ui(onboarding::allows(step, Step::Library), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (category, label) in [
-                    ("note", tr("Notes", "音符")), ("gear", "Gear"), ("judgement", tr("Judgement", "判定")),
-                    ("combo", tr("Combo", "连击")), ("coolbomb", "Coolbomb"),
-                ] {
-                    if category == "coolbomb" && !self.independent_coolbomb { continue; }
-                    if ui.selectable_label(self.category == category, label).clicked() && self.category != category {
-                        self.category = category;
-                        self.search.clear();
-                    }
-                }
-            });
-            let search_hint = if self.category == "note" { tr("Search name, 球 or 砖", "搜索名称、球或砖") } else { tr("Search skins", "搜索皮肤名称") };
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(search_hint));
+            self.library_tabs(ui);
+            let sounds = library_sound(self.category);
+            let search_hint = if self.category == "note" {
+                tr("Search name, 球 or 砖", "搜索名称、球或砖")
+            } else if sounds.is_some() {
+                tr("Search sounds", "搜索音效")
+            } else {
+                tr("Search skins", "搜索皮肤名称")
+            };
+            let search = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(search_hint));
+            if step.is_none() && self.file_dialog.is_none()
+                && ui.input_mut(|input| input.consume_shortcut(&FIND_SHORTCUT))
+            {
+                search.request_focus();
+            }
             let ready = self.loading.is_none();
             ui.add_enabled_ui(ready, |ui| {
                 let picked = self.current_asset().map(str::to_owned);
-                let summary = picked.as_deref().map_or(tr("osu! default", "osu! 默认"), |name| {
+                let empty = if sounds.is_some() { tr("No included sound", "无音效") } else { tr("osu! default", "osu! 默认") };
+                let summary = picked.as_deref().map_or(empty, |name| {
                     if name == catalog::CUSTOM_NOTE { tr("Custom notes", "自定义音符") }
+                    else if sounds.is_some() { sound_preset_name(name) }
                     else { respect2mania::layout::component_name(self.category, name) }
                 });
-                if self.catalog.is_some() {
+                let can_cycle = if sounds.is_some() { self.sound_index.is_some() } else { self.catalog.is_some() };
+                if can_cycle {
                     ui.horizontal(|ui| {
                         let previous = ui.button("‹").on_hover_text(tr("Previous component", "上一款")).clicked();
                         let width = (ui.available_width() - 27.0).max(0.0);
@@ -950,6 +1074,10 @@ impl Workbench {
                         let next = ui.button("›").on_hover_text(tr("Next component", "下一款")).clicked();
                         if previous || next { self.cycle_component(next); }
                     });
+                }
+                if let Some(category) = sounds {
+                    self.sound_library(ui, category);
+                    return;
                 }
                 if self.category == "note" && ui.selectable_label(
                     matches!(self.notes, NoteArtwork::Custom) && self.requested_note.is_none(),
@@ -1125,14 +1253,8 @@ impl Workbench {
                     for name in index.names(category){ui.selectable_value(choice,Some(name.to_owned()),sound_preset_name(name));}
                 });
                 if let Some(name)=choice.as_deref(){
-                    if let Ok(events)=index.events(category,name){
-                        ui.horizontal_wrapped(|ui|{
-                            for event in events{
-                                if ui.add_enabled(cfg!(feature="audio"),egui::Button::new(tr_format!("Play {}", "试听 {}", sound_event_label(event)))).clicked(){
-                                    preview_sound=Some((category,name.to_owned(),event.to_owned()));
-                                }
-                            }
-                        });
+                    if let Some(event) = sound_audition_controls(ui, index, category, name) {
+                        preview_sound=Some((category,name.to_owned(),event));
                     }
                 }
             }
@@ -1156,7 +1278,8 @@ impl Workbench {
 
     fn export_controls(&mut self, ui: &mut egui::Ui, step: Option<Step>) -> (Rect, Rect) {
         let ready = self.export_loading.is_none() && self.loading.is_none();
-        let skin_ready = ready && self.requested_note.is_none() && self.sound_loading.is_none();
+        let skin_ready = ready && self.requested_note.is_none() && self.sound_loading.is_none()
+            && self.modes.iter().any(|selected| *selected);
         let modes = ui.add_enabled_ui(onboarding::allows(step, Step::Modes), |ui| {
             ui.label(tr("Export modes", "导出键数"));
             for group in 0..2 {
@@ -1175,7 +1298,10 @@ impl Workbench {
             }
             let width = ui.available_width();
             let export = theme::action(tr("Export skin .osk…", "导出皮肤 .osk…")).min_size(vec2(width, 30.0));
-            if ui.add_enabled(skin_ready, export).clicked() {
+            let export = ui.add_enabled(skin_ready, export);
+            let save = skin_ready && step.is_none() && self.file_dialog.is_none()
+                && ui.input_mut(|input| input.consume_shortcut(&SAVE_SHORTCUT));
+            if export.clicked() || save {
                 self.choose_export_file(ExportKind::Skin);
             }
         }).response.rect;
@@ -1256,7 +1382,7 @@ impl Workbench {
                 ui.selectable_value(&mut self.show_original_gear, true, tr("DJMAX preview", "DJMAX 原版预览"));
             });
         }).response.rect;
-        ui.add_enabled_ui(step.is_none(), |ui| {
+        ui.add_enabled_ui(step.is_none() && self.file_dialog.is_none(), |ui| {
             if self.show_original_gear {
                 self.stop_practice();
                 self.clear_stage();
