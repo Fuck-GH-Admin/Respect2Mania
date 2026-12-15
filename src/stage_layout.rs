@@ -4,6 +4,8 @@ use image::{Rgba,RgbaImage,imageops::{self,FilterType}};
 use std::{collections::{BTreeMap,HashMap,HashSet},io,sync::Arc};
 const DENSITY:u32=2;
 const MAX_BYTES:usize=256*1024*1024;
+const MAX_FRAME_WORKERS: usize = 4;
+const PARALLEL_PIXEL_BUDGET: u64 = 4_000_000;
 // Match the legacy exporter threshold before a large animation needs ZIP64.
 const LEGACY_ARCHIVE_LIMIT: u64 = 0x7fff_ffff;
 // A flat 120-second standard-resolution layout is verified in osu!stable.
@@ -226,6 +228,7 @@ fn band_box(image:&RgbaImage,layout:Layout,band:(u32,u32))->(i64,i64,u32,u32){
     let width=layout.width*DENSITY;
     ((i64::from(image.width())-i64::from(width)).div_euclid(2),i64::from(top*DENSITY)-origin,width,(bottom-top)*DENSITY)
 }
+#[derive(Clone)]
 struct SideProjection {
     source: BakedSlot,
     width: u32,
@@ -244,6 +247,7 @@ impl SideProjection {
 }
 
 /// Reuses the legacy stage layout and frame selection for export and live preview.
+#[derive(Clone)]
 pub struct StageForeground {
     layout: Layout,
     footer: Option<BakedSlot>,
@@ -486,55 +490,115 @@ impl StageForeground {
     }
 
     fn bake(&mut self, byte_budget: usize) -> io::Result<Foreground> {
+        let available = std::thread::available_parallelism().map_or(1, usize::from);
+        let canvas_pixels = if self.sides.is_empty() {
+            self.layout.footer.map_or(0, |(width, height, padding, _)| {
+                u64::from(width * DENSITY) * u64::from((height + padding) * DENSITY)
+            })
+        } else {
+            u64::from(self.layout.gear_width * DENSITY + 2 * self.margin) * u64::from(STAGE_HEIGHT * DENSITY)
+        };
+        let largest_frame = self.footer.iter().chain(self.sides.values().map(|side| &side.source))
+            .flat_map(|source| &source.frames)
+            .map(|frame| u64::from(frame.dimensions[0]) * u64::from(frame.dimensions[1]))
+            .max().unwrap_or(0);
+        // Each worker holds one foreground in flight. Large images use the serial path.
+        let memory_workers = (PARALLEL_PIXEL_BUDGET / largest_frame.max(canvas_pixels).max(1)).max(1) as usize;
+        self.bake_with_workers(byte_budget, available.min(memory_workers).min(MAX_FRAME_WORKERS))
+    }
+
+    fn encode_frame(&mut self, index: usize, trim: u32, density: u32) -> io::Result<BakedFrame> {
+        let (image, backdrop) = self.render(index, index == 0)?;
+        let source_width = image.width();
+        let image = if trim == 0 {
+            image
+        } else {
+            imageops::crop_imm(&image, trim, 0, image.width() - 2 * trim, image.height()).to_image()
+        };
+        let packed = if density == DENSITY {
+            PackedFrame::encode(&image)?
+        } else {
+            PackedFrame::encode(&standard_resolution(&image)?)?
+        };
+        Ok(BakedFrame { packed, backdrop, source_width })
+    }
+
+    fn encode_batch(
+        &mut self, helpers: &mut [Self], indexes: &[usize], trim: u32, density: u32,
+    ) -> io::Result<Vec<BakedFrame>> {
+        if indexes.len() == 1 {
+            return Ok(vec![self.encode_frame(indexes[0], trim, density)?]);
+        }
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = helpers.iter_mut().zip(&indexes[1..]).map(|(worker, &index)| {
+                std::thread::Builder::new().spawn_scoped(scope, move || {
+                    worker.encode_frame(index, trim, density)
+                }).ok()
+            }).collect();
+            let mut batch = vec![self.encode_frame(indexes[0], trim, density)];
+            for (job, &index) in jobs.into_iter().zip(&indexes[1..]) {
+                batch.push(match job {
+                    Some(handle) => handle.join().map_err(|_| io::Error::other("Stage frame worker stopped"))
+                        .and_then(|result| result),
+                    None => self.encode_frame(index, trim, density),
+                });
+            }
+            batch.into_iter().collect()
+        })
+    }
+
+    fn bake_with_workers(&mut self, byte_budget: usize, workers: usize) -> io::Result<Foreground> {
         let shortened = self.shortened();
-        let frames = if shortened { self.output_frames } else { self.count };
-        let mut timeline = Vec::with_capacity(frames);
+        let frame_count = if shortened { self.output_frames } else { self.count };
+        let mut frame_ids = HashMap::new();
+        let mut indexes = Vec::new();
+        let timeline: Vec<_> = (0..frame_count).map(|frame| {
+            // Keep the source's existing cadence throughout the shortened loop.
+            let index = if shortened { self.source_index(frame) } else { frame };
+            *frame_ids.entry(self.frame_key(index)).or_insert_with(|| {
+                let id = indexes.len();
+                indexes.push(index);
+                id
+            })
+        }).collect();
+        let workers = if indexes.len() >= 24 { workers } else { 1 };
+        let mut helpers = vec![self.clone(); workers - 1];
         let mut backdrop = None;
         let mut stored = 0usize;
         let mut density = if shortened { 1 } else { DENSITY };
         let mut source_width = 0;
-        let mut cache = HashMap::<_, Arc<PackedFrame>>::new();
+        let mut cache: Vec<Arc<PackedFrame>> = Vec::with_capacity(indexes.len());
         let trim = self.transparent_edge_trim();
-        for frame in 0..frames {
-            // Keep the source's existing cadence throughout the shortened loop.
-            let index = if shortened { self.source_index(frame) } else { frame };
-            let key = self.frame_key(index);
-            timeline.push(key);
-            if cache.contains_key(&key) {
-                continue;
-            }
-            let (image, band) = self.render(index, index == 0)?;
-            if index == 0 {
-                backdrop = band;
-                source_width = image.width();
-            }
-            let image = if trim > 0 {
-                imageops::crop_imm(&image, trim, 0, image.width() - 2 * trim, image.height()).to_image()
-            } else {
-                image
-            };
-            let mut packed = if density == DENSITY {
-                PackedFrame::encode(&image)?
-            } else {
-                PackedFrame::encode(&standard_resolution(&image)?)?
-            };
-            if density == DENSITY && stored.saturating_add(packed.png.len()) > byte_budget {
-                density = 1;
-                stored = 0;
-                for frame in cache.values_mut() {
-                    let standard = PackedFrame::encode(&standard_resolution(&frame.decode()?)?)?;
-                    stored = stored.saturating_add(standard.png.len());
-                    *frame = Arc::new(standard);
+        for batch in indexes.chunks(workers) {
+            let batch_density = density;
+            let rendered = self.encode_batch(&mut helpers, batch, trim, batch_density)?;
+            // Apply the memory fallback in timeline order, including within a batch.
+            for (&index, frame) in batch.iter().zip(rendered) {
+                if index == 0 {
+                    backdrop = frame.backdrop;
+                    source_width = frame.source_width;
                 }
-                packed = PackedFrame::encode(&standard_resolution(&image)?)?;
+                let mut packed = frame.packed;
+                if density == DENSITY && stored.saturating_add(packed.png.len()) > byte_budget {
+                    density = 1;
+                    stored = 0;
+                    for frame in &mut cache {
+                        let standard = PackedFrame::encode(&standard_resolution(&frame.decode()?)?)?;
+                        stored = stored.saturating_add(standard.png.len());
+                        *frame = Arc::new(standard);
+                    }
+                }
+                if batch_density != density {
+                    packed = PackedFrame::encode(&standard_resolution(&packed.decode()?)?)?;
+                }
+                stored = stored
+                    .checked_add(packed.png.len())
+                    .filter(|&n| n <= byte_budget)
+                    .ok_or_else(|| invalid("Stage foreground PNG budget exceeded"))?;
+                cache.push(Arc::new(packed));
             }
-            stored = stored
-                .checked_add(packed.png.len())
-                .filter(|&n| n <= byte_budget)
-                .ok_or_else(|| invalid("Stage foreground PNG budget exceeded"))?;
-            cache.insert(key, Arc::new(packed));
         }
-        let mut frames: Vec<_> = timeline.into_iter().map(|key| cache[&key].clone()).collect();
+        let mut frames: Vec<_> = timeline.into_iter().map(|id| cache[id].clone()).collect();
         if frames
             .iter()
             .skip(1)
@@ -550,6 +614,12 @@ impl StageForeground {
             density,
         })
     }
+}
+
+struct BakedFrame {
+    packed: PackedFrame,
+    backdrop: Option<Arc<RgbaImage>>,
+    source_width: u32,
 }
 
 fn decode_png(png: &[u8]) -> io::Result<RgbaImage> {
@@ -895,6 +965,33 @@ mod tests {
         for (before, after) in original.frames.iter().zip(&reduced.frames) {
             assert_eq!(standard_resolution(&before.decode().unwrap()).unwrap(), after.decode().unwrap());
         }
+    }
+
+    #[test]
+    fn parallel_bake_matches_serial_across_a_resolution_fallback() {
+        let frames = (0..24).map(|index| {
+            let image = RgbaImage::from_pixel(16, 10, Rgba([index * 9, 100, 160, 255]));
+            Arc::new(PackedFrame::encode(&image).unwrap())
+        }).collect();
+        let source = BakedSlot::new(Slot::Bottom, Slot::Bottom.viewport(), frames, 6.0, 0);
+        let layout = Layout {
+            width: 110, gear_width: 216, footer: Some((80, 60, 4, 6)),
+            key: Some((428, 448)), hint: true, upscroll: false,
+        };
+        let renderer = StageForeground::new(layout, Some(&source), &BTreeMap::new(), false).unwrap();
+        let hd = renderer.clone().bake_with_workers(usize::MAX, 1).unwrap();
+        let mut seen = HashSet::new();
+        let budget = hd.frames.iter().filter(|frame| seen.insert(Arc::as_ptr(frame)))
+            .take(22).map(|frame| frame.png.len()).sum();
+        let serial = renderer.clone().bake_with_workers(budget, 1).unwrap();
+        let parallel = renderer.clone().bake_with_workers(budget, 4).unwrap();
+        assert_eq!(serial.density, 1);
+        assert_eq!(parallel.density, serial.density);
+        assert_eq!(parallel.fps, serial.fps);
+        assert_eq!(parallel.source_width, serial.source_width);
+        assert_eq!(parallel.backdrop, serial.backdrop);
+        assert_eq!(parallel.frames.len(), serial.frames.len());
+        assert!(parallel.frames.iter().zip(&serial.frames).all(|(a, b)| a.png == b.png));
     }
 
     #[test]
