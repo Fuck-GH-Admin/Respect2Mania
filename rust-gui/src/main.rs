@@ -1803,6 +1803,13 @@ fn label_key(label:&str)->Option<Key>{
 impl eframe::App for Workbench{
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         self.poll_load(ctx);self.poll_original(ctx);self.poll_export(ctx);self.poll_sound_scan(ctx);self.poll_audition(ctx);
+        if self.export_loading.is_some() && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.status = tr(
+                "Export in progress. Close the window after it finishes.",
+                "正在导出，请等导出结束后再关闭窗口。",
+            ).into();
+        }
         if self.file_dialog.is_none() {
             if let Some(Err(error)) = self.guide.keyboard(ctx) {
                 self.status = tr_format!("Could not save guide completion ({error})", "无法保存引导完成状态（{error}）");
