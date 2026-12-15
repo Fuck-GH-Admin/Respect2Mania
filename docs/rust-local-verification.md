@@ -397,3 +397,10 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 - 枚举本机 13 个 Addressables 包和 `data.unity3d`，共见到 2,005 张 Texture2D 与 28,820 个 Sprite，其中 12,150 个使用紧密网格。抽查的 68 张紧密网格与 Python 版尺寸一致，46 张 RGBA 图逐字节一致，其余差异集中在低透明度与边缘像素。本次范围内的纹理使用 BC7、RGBA32、ARGB32、DXT5、RGB24、Alpha8 或 DXT1。
 - 真实 DXT1 素材 `bg_title` 的内嵌图像有 1,036,800 字节，超过通用 TypeTree 解析器的单字段上限。Rust 先按类型树读取纹理元数据，再在纹理上限和序列化对象的边界内读取图像数据。验证恢复了完整的 1920×1080 图，与 Python RGBA 像素逐字节一致。此前成功解码的 86 张样本保持一致。一个 8192×8192 图集超过整图解码预算，从该图集读取的 3 张 200×200 Sprite 均成功。逐项记录位于 `test-results/rust-real-sprite-audit/`。
 - 修复后的 Ubuntu 24.04 AppImage 与断网 Windows 10 普通账号 EXE 都通过窗口与导出验证。两平台的 4K 回归样包与上一候选逐字节一致。Windows 原生 lazer 再次导入并校验 30 张判定帧。9 项 Unity 适配器测试及 13 项 GUI 测试通过。AppImage 为 6,330,872 字节，EXE 为 5,588,480 字节，清单为 `asInvoker`。候选包和本轮成品验证记录位于 `test-results/rust-real-sprite-audit/final/`。
+
+## 120 秒舞台动画的短循环导出
+
+- 本机 GearSummer 的底饰本身使用一条 120 秒循环。启用「长饰件使用短循环」后，OSK 预览和导出按原速播放前 8 秒并回到首帧。只对超长的前景使用标准分辨率，1K–10K 的轨道几何和饰件投影保持一致。Lazer 按 60 FPS 读取连续编号的底饰帧。 [前景加载](https://github.com/ppy/osu/blob/57991d1633e33d4e63b52eda80b7f5c448c0b58f/osu.Game.Rulesets.Mania/Skinning/Legacy/LegacyStageForeground.cs) · [帧时长](https://github.com/ppy/osu/blob/57991d1633e33d4e63b52eda80b7f5c448c0b58f/osu.Game/Skinning/LegacySkinExtensions.cs)
+- 用真实 Summer Gear 验证 1K–10K。样包由 4,993,289,254 字节降至 351,876,592 字节，包含七组各 480 帧的前景。ZIP CRC 通过，全部 3,360 帧的 CRC 与完整样包对应的前 8 秒一致。短循环样包在本机导出用时约 91 秒。
+- Linux 的隔离 stable 在 Wine 下成功导入及校验全部 3,360 张前景图，使用该皮肤 Auto 完成 4K 对照谱，获得 1,000,000 分和 100% 准确率。Linux 独立 lazer 成功导入全部 336 张不同内容的前景贴图，选用样包后 Auto 完成 10K 对照谱并进入结算。日志、截图和样包位于 `test-results/rust-stage-animation-compat/`。
+- 断网 Ubuntu 24.04 AppImage 和 Windows 10 普通账号 EXE 通过窗口自检。两平台导出的 Summer 4K 短循环样包均通过 CRC 校验，660 个归档条目的名称和 `skin.ini` 一致。480 张动画帧包含 48 张不同内容的贴图，两平台所有差异贴图的最大通道差为 1。Windows 原生 lazer 导入并逐张校验了这 48 张贴图。常规 Bus／Summer／S21 4K 回归样包与上一候选逐字节一致。AppImage 为 6,334,968 字节，EXE 为 5,587,456 字节，清单为 `asInvoker`。成品和双平台记录位于 `test-results/rust-stage-animation-compat/final/`。Windows 原生 stable 的实机验收仍待完成。

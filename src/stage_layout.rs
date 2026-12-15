@@ -24,6 +24,7 @@ fn row_set(row:&mut Vec<(String,String)>,key:&str,value:&str){
     else{row.push((key.to_owned(),value.to_owned()));}
 }
 const FRAMES_PER_SECOND: f64 = 60.0;
+const SHORT_LOOP_FRAMES: usize = 8 * 60;
 
 fn frame_index(i:usize,count:usize,period:f64,seq:&BakedSlot)->usize{
     let own=(seq.frames.len()as f64*FRAMES_PER_SECOND/seq.fps).max(1.0);
@@ -172,6 +173,8 @@ pub struct StageForeground {
     sides: BTreeMap<Slot, SideProjection>,
     period: f64,
     count: usize,
+    legacy_frames: usize,
+    output_frames: usize,
     margin: u32,
     side_shift: u32,
     displayed: Option<usize>,
@@ -182,6 +185,7 @@ impl StageForeground {
         layout: Layout,
         footer: Option<&BakedSlot>,
         sides: &BTreeMap<Slot, BakedSlot>,
+        short_loop: bool,
     ) -> io::Result<Self> {
         let periods: Vec<_> = footer
             .into_iter()
@@ -191,6 +195,9 @@ impl StageForeground {
             .collect();
         let period = decoration::loop_period(&periods)?;
         let count = decoration::sample_count(period)?;
+        let fps = count as f64 * FRAMES_PER_SECOND / period;
+        let legacy_frames = legacy_frame_count(count as f64 * FRAMES_PER_SECOND / fps)?;
+        let output_frames = if short_loop { legacy_frames.min(SHORT_LOOP_FRAMES) } else { legacy_frames };
         let mut projections = BTreeMap::new();
         let mut margin = layout.footer.map_or(0, |(width, _, _, _)| {
             (width * DENSITY)
@@ -224,6 +231,8 @@ impl StageForeground {
             sides: projections,
             period,
             count,
+            legacy_frames,
+            output_frames,
             margin,
             side_shift,
             displayed: None,
@@ -232,6 +241,14 @@ impl StageForeground {
 
     fn fps(&self) -> f64 {
         self.count as f64 * FRAMES_PER_SECOND / self.period
+    }
+
+    fn shortened(&self) -> bool {
+        self.output_frames < self.legacy_frames
+    }
+
+    fn source_index(&self, legacy_frame: usize) -> usize {
+        legacy_frame * self.count / self.legacy_frames
     }
 
     fn frame_key(&self, index: usize) -> [Option<*const PackedFrame>; 3] {
@@ -335,11 +352,10 @@ impl StageForeground {
         if !milliseconds.is_finite() {
             return Err(invalid("Invalid stage preview time"));
         }
-        let legacy_count = legacy_frame_count(self.count as f64 * FRAMES_PER_SECOND / self.fps())?;
         let frame = (milliseconds * (FRAMES_PER_SECOND / 1000.0))
             .floor()
-            .rem_euclid(legacy_count as f64) as usize;
-        let index = frame * self.count / legacy_count;
+            .rem_euclid(self.output_frames as f64) as usize;
+        let index = self.source_index(frame);
         if self
             .displayed
             .is_some_and(|old| self.frame_key(old) == self.frame_key(index))
@@ -347,18 +363,23 @@ impl StageForeground {
             return Ok(None);
         }
         let (image, _) = self.render(index, false)?;
+        let image = if self.shortened() { standard_resolution(&image)? } else { image };
         self.displayed = Some(index);
         Ok(Some(image))
     }
 
     fn bake(&mut self, byte_budget: usize) -> io::Result<Foreground> {
-        let mut timeline = Vec::with_capacity(self.count);
+        let shortened = self.shortened();
+        let frames = if shortened { self.output_frames } else { self.count };
+        let mut timeline = Vec::with_capacity(frames);
         let mut backdrop = None;
         let mut stored = 0usize;
-        let mut density = DENSITY;
+        let mut density = if shortened { 1 } else { DENSITY };
         let mut source_width = 0;
         let mut cache = HashMap::<_, Arc<PackedFrame>>::new();
-        for index in 0..self.count {
+        for frame in 0..frames {
+            // Keep the source's existing cadence throughout the shortened loop.
+            let index = if shortened { self.source_index(frame) } else { frame };
             let key = self.frame_key(index);
             timeline.push(key);
             if cache.contains_key(&key) {
@@ -400,7 +421,7 @@ impl StageForeground {
         }
         Ok(Foreground {
             frames,
-            fps: self.fps(),
+            fps: if shortened { FRAMES_PER_SECOND } else { self.fps() },
             backdrop,
             source_width,
             density,
@@ -418,7 +439,25 @@ pub fn apply_with_health(skin:&mut Skin,gear:&Gear,decos:&Decorations,lr:bool,st
 }
 /// Allow independently selected decorations without inventing a base Gear.
 pub fn apply_optional_gear(skin:&mut Skin,gear:Option<&Gear>,decos:&Decorations,lr:bool,stage_lights:bool,animate_sides:bool,upscroll:bool,native_health:bool)->io::Result<Vec<String>>{
-    install(skin, gear, decos, lr, stage_lights, animate_sides, upscroll, native_health, None)
+    apply_with_options(skin, gear, decos, StageOptions {
+        lr, stage_lights, animate_sides, upscroll, native_health, short_loop: false,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct StageOptions {
+    pub lr: bool,
+    pub stage_lights: bool,
+    pub animate_sides: bool,
+    pub upscroll: bool,
+    pub native_health: bool,
+    pub short_loop: bool,
+}
+
+pub fn apply_with_options(
+    skin: &mut Skin, gear: Option<&Gear>, decos: &Decorations, options: StageOptions,
+) -> io::Result<Vec<String>> {
+    install(skin, gear, decos, options, None)
 }
 
 /// Populate a single keymode and retain the foreground source for on-demand rendering.
@@ -426,17 +465,26 @@ pub fn apply_for_preview(
     skin: &mut Skin, gear: Option<&Gear>, decos: &Decorations, lr: bool,
     stage_lights: bool, animate_sides: bool, upscroll: bool, native_health: bool,
 ) -> io::Result<(Vec<String>, Option<StageForeground>)> {
+    apply_preview_with_options(skin, gear, decos, StageOptions {
+        lr, stage_lights, animate_sides, upscroll, native_health, short_loop: false,
+    })
+}
+
+pub fn apply_preview_with_options(
+    skin: &mut Skin, gear: Option<&Gear>, decos: &Decorations, options: StageOptions,
+) -> io::Result<(Vec<String>, Option<StageForeground>)> {
     if skin.rows.len() != 1 { return Err(invalid("Stage preview requires one keymode")); }
     let mut foreground = None;
-    let warnings = install(skin, gear, decos, lr, stage_lights, animate_sides, upscroll, native_health, Some(&mut foreground))?;
+    let warnings = install(skin, gear, decos, options, Some(&mut foreground))?;
     Ok((warnings, foreground))
 }
 
 fn install(
-    skin: &mut Skin, gear: Option<&Gear>, decos: &Decorations, lr: bool,
-    stage_lights: bool, animate_sides: bool, upscroll: bool, native_health: bool,
+    skin: &mut Skin, gear: Option<&Gear>, decos: &Decorations,
+    options: StageOptions,
     mut preview: Option<&mut Option<StageForeground>>,
 ) -> io::Result<Vec<String>> {
+    let StageOptions { lr, stage_lights, animate_sides, upscroll, native_health, short_loop } = options;
     if decos.is_empty(){
         return if let Some(gear)=gear{gear::apply_gear(skin,gear,lr,stage_lights)}else{
             if !stage_lights{gear::disable_stage_lights(skin);}Ok(vec![])
@@ -483,6 +531,7 @@ fn install(
     let mut side_names=std::collections::HashSet::new();
     let mut health_margin = 0.0_f64;
     let mut standard_only = false;
+    let mut shortened = false;
     for mode in modes{
         let widths=column_widths(mode).ok_or_else(||invalid("Invalid decoration mode"))?;
         let width=widths.iter().sum::<u32>();let gear_width=width.max(216);
@@ -499,11 +548,17 @@ fn install(
             let layout=Layout{width,gear_width,footer:footer_layout,key,hint,upscroll};
             if !layouts.contains_key(&layout){
                 let prefix=if layouts.is_empty(){"mania-stage-bottom".to_owned()}else{format!("mania-stage-bottom-layout{}",layouts.len()+1)};
-                let mut stage = StageForeground::new(layout, footer, &foreground_sides)?;
+                let mut stage = StageForeground::new(layout, footer, &foreground_sides, short_loop)?;
+                shortened |= stage.shortened();
                 let (pixel_width, backdrop) = if let Some(preview) = preview.as_deref_mut() {
                     let (image, backdrop) = stage.render(0, true)?;
                     let pixel_width = image.width();
-                    skin.images.insert(format!("{prefix}@2x.png"), Arc::new(image));
+                    let (filename, image) = if stage.shortened() {
+                        (format!("{prefix}.png"), standard_resolution(&image)?)
+                    } else {
+                        (format!("{prefix}@2x.png"), image)
+                    };
+                    skin.images.insert(filename, Arc::new(image));
                     if stage.count > 1 {
                         stage.displayed = Some(0);
                         *preview = Some(stage);
@@ -512,7 +567,7 @@ fn install(
                 } else {
                     let foreground = stage.bake(MAX_BYTES)?;
                     let hd = foreground.density == DENSITY;
-                    standard_only |= !hd;
+                    standard_only |= !hd && !stage.shortened();
                     store(skin, &prefix, &foreground.frames, foreground.fps, hd)?;
                     (foreground.source_width, foreground.backdrop)
                 };
@@ -550,6 +605,9 @@ fn install(
         }
     }
     let mut warnings = Vec::new();
+    if shortened {
+        warnings.push("Long decoration loops use their first 8 seconds at standard resolution".into());
+    }
     if compact_large_foregrounds(skin, LEGACY_ARCHIVE_LIMIT) || standard_only {
         warnings.push("Large stage animation: some layouts use standard resolution to retain every frame".into());
     }
@@ -580,7 +638,7 @@ mod tests {
         });
         let source = BakedSlot::new(Slot::Bottom, Slot::Bottom.viewport(), frames.into(), 20.0, 0);
         let layout = Layout { width: 216, gear_width: 216, footer: Some((200, 120, 0, 0)), key: None, hint: false, upscroll: false };
-        let mut renderer = StageForeground::new(layout, Some(&source), &BTreeMap::new()).unwrap();
+        let mut renderer = StageForeground::new(layout, Some(&source), &BTreeMap::new(), false).unwrap();
         let original = renderer.bake(usize::MAX).unwrap();
         let bytes: usize = original.frames.iter().map(|frame| frame.png.len()).sum();
         let reduced = renderer.bake(bytes - 1).unwrap();
@@ -591,6 +649,30 @@ mod tests {
         for (before, after) in original.frames.iter().zip(&reduced.frames) {
             assert_eq!(standard_resolution(&before.decode().unwrap()).unwrap(), after.decode().unwrap());
         }
+    }
+
+    #[test]
+    fn short_animation_keeps_the_full_loops_frame_timing_until_it_restarts() {
+        let frames = (0..200).map(|index| {
+            Arc::new(PackedFrame::encode(&RgbaImage::from_pixel(8, 8, Rgba([index, 0, 0, 255]))).unwrap())
+        }).collect();
+        let source = BakedSlot::new(Slot::Bottom, Slot::Bottom.viewport(), frames, 20.0, 0);
+        let layout = Layout { width: 216, gear_width: 216, footer: Some((4, 4, 0, 0)), key: None, hint: false, upscroll: false };
+        let mut full = StageForeground::new(layout, Some(&source), &BTreeMap::new(), false).unwrap();
+        let mut short = StageForeground::new(layout, Some(&source), &BTreeMap::new(), true).unwrap();
+        let baked = short.bake(usize::MAX).unwrap();
+        assert_eq!(baked.frames.len(), 480);
+        assert_eq!(baked.fps, 60.0);
+        assert_eq!(baked.density, 1);
+        for frame in 0..480 {
+            let source_index = full.source_index(frame);
+            let original = full.render(source_index, false).unwrap().0;
+            assert_eq!(baked.frames[frame].decode().unwrap(), standard_resolution(&original).unwrap());
+        }
+        let last = short.frame_at(7_999.0).unwrap().unwrap();
+        assert_eq!(last, baked.frames[479].decode().unwrap());
+        let first = short.frame_at(8_000.0).unwrap().unwrap();
+        assert_eq!(first, baked.frames[0].decode().unwrap());
     }
 
     #[test]

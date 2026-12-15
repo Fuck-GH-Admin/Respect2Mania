@@ -38,6 +38,7 @@ Export options:
   --note-scale <50..100>  --upscroll  --djmax-8k-lr  --animate-sides
   --legacy-health  --no-hit-explosions  --no-stage-lights  --tpk <path>
   --static-bottom                       Export the bottom decoration as a still image
+  --short-stage-loop                    Limit long decoration loops to their first 8 seconds
 
 With --note-export, the Gear, judgement and combo are optional,
 Coolbomb follows the note by default, and --decorations enables Gear ornaments.
@@ -203,6 +204,10 @@ impl Command {
             }
             "--static-bottom" => {
                 self.components.animate_bottom = false;
+                self.components.decorations = true;
+            }
+            "--short-stage-loop" => {
+                self.components.short_stage_loop = true;
                 self.components.decorations = true;
             }
             "--left" | "--right" | "--bottom" => {
@@ -403,10 +408,11 @@ mod tests {
     fn still_bottom_preserves_independent_side_motion() {
         let export = parse(&[
             "--note-export", "aa", "NoteSummer", "skin.osk",
-            "--static-bottom", "--animate-sides",
+            "--static-bottom", "--animate-sides", "--short-stage-loop",
         ]).unwrap();
         assert!(export.components.decorations);
         assert!(export.components.animate_sides);
+        assert!(export.components.short_stage_loop);
         assert!(!export.components.animate_bottom);
         assert_eq!(export.components.decoration_choices[2], DecorationChoice::Follow);
     }

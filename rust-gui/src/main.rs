@@ -1231,6 +1231,8 @@ impl Workbench {
             ui.checkbox(&mut self.components.animate_sides,tr("Animate side decorations", "侧饰动画"));
             ui.checkbox(&mut self.components.animate_bottom, tr("Animate bottom decoration", "底饰动画"))
                 .on_hover_text(tr("Clear to keep a still image of the bottom decoration in the OSK.", "关闭后，OSK 中的底饰使用原素材静帧。"));
+            ui.checkbox(&mut self.components.short_stage_loop, tr("Short loops for long animations", "长饰件使用短循环"))
+                .on_hover_text(tr("Loop only the first 8 seconds of longer stage animations at standard resolution.", "超过 8 秒的舞台动画仅循环前 8 秒，并使用标准分辨率。"));
         });
         ui.checkbox(&mut self.components.native_health,tr("Use Gear health slot (lazer)", "使用 Gear 原位血条（lazer）"))
             .on_hover_text(tr("Clear for the osu!stable health bar beside the right decoration.", "取消勾选可导出 osu!stable 使用的右侧血条。"));

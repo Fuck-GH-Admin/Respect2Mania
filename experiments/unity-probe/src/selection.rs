@@ -2,7 +2,7 @@
 use crate::{prefab::{DecorationSource, GearVariant}, AssetStore};
 use respect2mania::{
     catalog::Catalog, decoration::{Decorations, Slot}, gear::Gear, osk::Skin,
-    skin_effects, stage_layout::{self, StageForeground},
+    skin_effects, stage_layout::{self, StageForeground, StageOptions},
 };
 use std::{collections::BTreeMap, path::Path, sync::{Arc, atomic::AtomicBool}};
 
@@ -23,6 +23,7 @@ pub struct Components{
     pub decorations:bool,
     pub animate_sides:bool,
     pub animate_bottom: bool,
+    pub short_stage_loop: bool,
     pub decoration_choices:[DecorationChoice;3],
     pub native_health:bool,
     pub judgement:Option<String>,
@@ -31,7 +32,7 @@ pub struct Components{
     pub hit_explosions:bool,
 }
 impl Default for Components{
-    fn default()->Self{Self{gear:None,gear_variant:GearVariant::default(),djmax_8k_lr:false,stage_lights:true,decorations:true,animate_sides:false,animate_bottom:true,decoration_choices:std::array::from_fn(|_|DecorationChoice::Follow),native_health:true,judgement:None,coolbomb:None,combo:None,hit_explosions:true}}
+    fn default()->Self{Self{gear:None,gear_variant:GearVariant::default(),djmax_8k_lr:false,stage_lights:true,decorations:true,animate_sides:false,animate_bottom:true,short_stage_loop:false,decoration_choices:std::array::from_fn(|_|DecorationChoice::Follow),native_health:true,judgement:None,coolbomb:None,combo:None,hit_explosions:true}}
 }
 struct StageSources {
     gear: Option<Gear>,
@@ -76,10 +77,8 @@ impl PreviewSource {
     pub fn render(&self, still: bool, cancelled: &AtomicBool) -> Result<(Skin, Option<StageForeground>), String> {
         let mut skin = self.base.clone();
         let (gear, decorations, _) = self.stage.bake(still, self.components.animate_bottom, Some(cancelled))?;
-        let (_, animation) = stage_layout::apply_for_preview(
-            &mut skin, gear.as_ref(), &decorations, self.components.djmax_8k_lr,
-            self.components.stage_lights, self.components.animate_sides, upscroll(&self.base),
-            self.components.native_health,
+        let (_, animation) = stage_layout::apply_preview_with_options(
+            &mut skin, gear.as_ref(), &decorations, self.components.stage_options(&self.base),
         ).map_err(|error| error.to_string())?;
         Ok((skin, animation))
     }
@@ -95,6 +94,17 @@ fn upscroll(skin: &Skin) -> bool {
 }
 
 impl Components{
+    fn stage_options(&self, skin: &Skin) -> StageOptions {
+        StageOptions {
+            lr: self.djmax_8k_lr,
+            stage_lights: self.stage_lights,
+            animate_sides: self.animate_sides,
+            upscroll: upscroll(skin),
+            native_health: self.native_health,
+            short_loop: self.short_stage_loop,
+        }
+    }
+
     pub fn needs_assets(&self)->bool{
         let has_decoration = self.decorations && self.decoration_choices.iter().any(|choice| choice.source(self.gear.as_deref()).is_some());
         has_decoration || self.gear.is_some() || self.judgement.is_some() || self.combo.is_some() || (self.hit_explosions && self.coolbomb.is_some())
@@ -131,10 +141,9 @@ impl Components{
     pub fn apply(&self, store: &mut AssetStore, aa: &Path, catalog: &Catalog, skin: &mut Skin) -> Result<Vec<String>, String> {
         let (gear, decorations, mut warnings) = self.load_stage(store, aa, catalog, skin)?
             .bake(false, self.animate_bottom, None)?;
-        let up = upscroll(skin);
-        warnings.extend(stage_layout::apply_optional_gear(
-            skin, gear.as_ref(), &decorations, self.djmax_8k_lr, self.stage_lights, self.animate_sides, up,
-            self.native_health,
+        let options = self.stage_options(skin);
+        warnings.extend(stage_layout::apply_with_options(
+            skin, gear.as_ref(), &decorations, options,
         ).map_err(|error| error.to_string())?);
         warnings.extend(self.apply_effects(store, aa, catalog, skin)?);
         Ok(warnings)
