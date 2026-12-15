@@ -332,6 +332,24 @@ impl StageForeground {
         legacy_frame * self.count / self.legacy_frames
     }
 
+    fn source_frames(&self) -> impl Iterator<Item = &Arc<PackedFrame>> {
+        self.footer.iter().chain(self.sides.values().map(|side| &side.source))
+            .flat_map(|source| &source.frames)
+    }
+
+    /// Backing image bytes held while a prepared preview waits for frame requests.
+    pub fn retained_image_bytes(&self) -> usize {
+        let mut seen = HashSet::new();
+        let source_bytes = self.source_frames()
+            .filter(|frame| seen.insert(Arc::as_ptr(&frame.png)))
+            .map(|frame| frame.png.capacity())
+            .fold(0, usize::saturating_add);
+        self.sides.values()
+            .filter_map(|side| side.projected.as_ref())
+            .map(|(_, image)| image.as_raw().capacity())
+            .fold(source_bytes, usize::saturating_add)
+    }
+
     fn frame_key(&self, index: usize) -> [Option<*const PackedFrame>; 3] {
         [
             self.footer.as_ref(),
@@ -498,8 +516,7 @@ impl StageForeground {
         } else {
             u64::from(self.layout.gear_width * DENSITY + 2 * self.margin) * u64::from(STAGE_HEIGHT * DENSITY)
         };
-        let largest_frame = self.footer.iter().chain(self.sides.values().map(|side| &side.source))
-            .flat_map(|source| &source.frames)
+        let largest_frame = self.source_frames()
             .map(|frame| u64::from(frame.dimensions[0]) * u64::from(frame.dimensions[1]))
             .max().unwrap_or(0);
         // Each worker holds one foreground in flight. Large images use the serial path.

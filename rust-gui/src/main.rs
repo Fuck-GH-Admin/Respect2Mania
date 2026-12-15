@@ -722,10 +722,15 @@ impl Workbench {
         }
     }
 
-    fn clear_stage(&mut self) {
-        self.pending_stage = None;
-        self.previous_stage = None;
-        self.stage = None;
+    fn suspend_osk_preview(&mut self) {
+        if self.stage.as_mut().is_some_and(StagePreview::suspend) {
+            self.pending_stage = None;
+        } else {
+            self.retain_stage();
+            if self.previous_stage.as_ref().is_some_and(|scene| !scene.fits_hidden_budget(0)) {
+                self.previous_stage = None;
+            }
+        }
     }
 
     fn update_osk_preview(&mut self, ctx: &egui::Context) {
@@ -1424,12 +1429,15 @@ impl Workbench {
                     let button = egui::SelectableLabel::new(active == Some(kind), label);
                     if ui.add_enabled(enabled, button).clicked() && active != Some(kind) { requested = Some(kind); }
                 }
-                if active.is_some() && ui.button(tr("Return to skin preview", "返回皮肤预览")).clicked() { self.media = None; }
+                if active.is_some() && ui.button(tr("Return to skin preview", "返回皮肤预览")).clicked() {
+                    self.media = None;
+                    ui.ctx().request_repaint();
+                }
             });
             if let (Some(kind), Some(aa)) = (requested, self.aa.clone()) {
                 self.stop_practice();
                 self.stop_audition();
-                self.clear_stage();
+                self.suspend_osk_preview();
                 self.original_gear = None;
                 let schema = self.tpk.trim();
                 let schema = (!schema.is_empty()).then(|| PathBuf::from(schema));
@@ -1442,16 +1450,22 @@ impl Workbench {
                 return None;
             }
         }
+        let was_original = self.show_original_gear;
         let switcher = ui.add_enabled_ui(onboarding::allows(step, Step::Preview), |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.show_original_gear, false, tr("OSK preview", "OSK 预览"));
                 ui.selectable_value(&mut self.show_original_gear, true, tr("DJMAX preview", "DJMAX 原版预览"));
             });
         }).response.rect;
-        ui.add_enabled_ui(step.is_none() && self.file_dialog.is_none(), |ui| {
+        if was_original != self.show_original_gear {
             if self.show_original_gear {
                 self.stop_practice();
-                self.clear_stage();
+                self.suspend_osk_preview();
+            }
+            ui.ctx().request_repaint();
+        }
+        ui.add_enabled_ui(step.is_none() && self.file_dialog.is_none(), |ui| {
+            if self.show_original_gear {
                 self.preview_original_gear(ui);
             } else {
                 self.original_gear = None;
@@ -1529,8 +1543,11 @@ impl Workbench {
             }
             if waiting || self.stage.as_ref().is_some_and(StagePreview::loading) {
                 ui.spinner().on_hover_text(tr("Updating the OSK preview", "正在更新 OSK 预览"));
-            } else if !ready && ui.button(tr("Retry preview", "重试预览")).clicked() {
-                self.stage = None;
+            } else if self.stage.as_ref().is_some_and(StagePreview::failed)
+                && ui.button(tr("Retry preview", "重试预览")).clicked()
+            {
+                self.retain_stage();
+                ui.ctx().request_repaint();
             }
         });
         ui.add(egui::Slider::new(&mut self.speed, 1.0..=40.0).text(tr("Scroll speed", "osu! 流速")).step_by(0.1))

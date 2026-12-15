@@ -143,9 +143,15 @@ pub struct PreviewImages {
 
 enum PreviewUpdate {
     Snapshot(PreviewImages),
-    Ready(PreviewImages, bool),
+    Ready(PreviewImages, Option<usize>),
     Frame(Option<ColorImage>),
     Failed(String),
+}
+
+enum PreviewState {
+    Loading,
+    Ready { worker_bytes: usize },
+    Failed,
 }
 
 pub struct StagePreview {
@@ -154,7 +160,8 @@ pub struct StagePreview {
     updates: mpsc::Receiver<PreviewUpdate>,
     clock: mpsc::SyncSender<f64>,
     scene: Option<ExportPreview>,
-    loading: bool,
+    state: PreviewState,
+    suspended_at: Option<Instant>,
     waiting: bool,
     started: Option<Instant>,
     next_frame: Instant,
@@ -202,7 +209,8 @@ impl StagePreview {
                 let (skin, mut foreground) = source.render(false, &stop)?;
                 drop(source);
                 let images = PreviewImages::new(skin, !work.components.native_health)?;
-                if publish(PreviewUpdate::Ready(images, foreground.is_some())) {
+                let retained = foreground.as_ref().map(|stage| stage.retained_image_bytes());
+                if publish(PreviewUpdate::Ready(images, retained)) {
                     if let Some(foreground) = &mut foreground {
                         while let Ok(time) = times.recv() {
                             let frame = foreground
@@ -234,7 +242,8 @@ impl StagePreview {
             updates,
             clock,
             scene: None,
-            loading: true,
+            state: PreviewState::Loading,
+            suspended_at: None,
             waiting: false,
             started: None,
             next_frame: Instant::now(),
@@ -250,15 +259,33 @@ impl StagePreview {
     }
 
     pub fn loading(&self) -> bool {
-        self.loading
+        matches!(self.state, PreviewState::Loading)
+    }
+
+    pub fn failed(&self) -> bool {
+        matches!(self.state, PreviewState::Failed)
+    }
+
+    pub fn suspend(&mut self) -> bool {
+        let PreviewState::Ready { worker_bytes } = self.state else {
+            return false;
+        };
+        let retain = self.scene.as_ref().is_some_and(|scene| scene.fits_hidden_budget(worker_bytes));
+        if retain {
+            self.suspended_at.get_or_insert_with(Instant::now);
+        }
+        retain
     }
 
     pub fn update(&mut self, ctx: &Context, practice_ms: Option<f64>) -> Result<(), String> {
+        if let (Some(hidden_at), Some(started)) = (self.suspended_at.take(), &mut self.started) {
+            *started += hidden_at.elapsed();
+        }
         loop {
             let update = match self.updates.try_recv() {
                 Ok(update) => update,
-                Err(mpsc::TryRecvError::Disconnected) if self.loading || self.started.is_some() => {
-                    self.loading = false;
+                Err(mpsc::TryRecvError::Disconnected) if self.loading() || self.started.is_some() => {
+                    self.state = PreviewState::Failed;
                     self.started = None;
                     return Err("Stage preview worker stopped".into());
                 }
@@ -266,10 +293,10 @@ impl StagePreview {
             };
             match update {
                 PreviewUpdate::Snapshot(images) => self.scene = Some(images.upload(ctx)),
-                PreviewUpdate::Ready(images, animated) => {
+                PreviewUpdate::Ready(images, retained) => {
                     self.scene = Some(images.upload(ctx));
-                    self.loading = false;
-                    self.started = animated.then(Instant::now);
+                    self.state = PreviewState::Ready { worker_bytes: retained.unwrap_or(0) };
+                    self.started = retained.map(|_| Instant::now());
                 }
                 PreviewUpdate::Frame(frame) => {
                     self.waiting = false;
@@ -280,7 +307,7 @@ impl StagePreview {
                     }
                 }
                 PreviewUpdate::Failed(error) => {
-                    self.loading = false;
+                    self.state = PreviewState::Failed;
                     self.started = None;
                     return Err(error);
                 }
@@ -299,6 +326,7 @@ impl StagePreview {
             let time = practice_ms.unwrap_or_else(|| started.elapsed().as_secs_f64() * 1000.0);
             if self.clock.try_send(time).is_err() {
                 self.started = None;
+                self.state = PreviewState::Failed;
                 return Err("Stage preview worker stopped".into());
             }
             self.waiting = true;
@@ -439,6 +467,12 @@ fn additive_tint(colour: Color32, opacity: f64) -> Color32 {
 }
 
 impl ExportPreview {
+    pub fn fits_hidden_budget(&self, worker_bytes: usize) -> bool {
+        const MAX_HIDDEN_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+        self.textures.values().map(|(texture, _)| texture.byte_size())
+            .fold(worker_bytes, usize::saturating_add) <= MAX_HIDDEN_IMAGE_BYTES
+    }
+
     fn set_foreground(&mut self, image: ColorImage) {
         if let Some(name) = self.row.get("StageBottom") {
             if let Some((texture, _)) = self.textures.get_mut(name) {
@@ -792,6 +826,57 @@ impl ExportPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_preview_suspends_within_the_budget_and_keeps_a_frame_on_failure() {
+        let request = PreviewRequest {
+            aa: PathBuf::new(),
+            schema: String::new(),
+            components: Components::default(),
+            keys: 4,
+            upscroll: false,
+        };
+        let (sender, updates) = mpsc::channel();
+        let (clock, times) = mpsc::sync_channel(1);
+        let mut preview = StagePreview {
+            request,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            updates,
+            clock,
+            scene: None,
+            state: PreviewState::Loading,
+            suspended_at: None,
+            waiting: false,
+            started: None,
+            next_frame: Instant::now(),
+        };
+        let images = || {
+            let skin = custom_skin(&[4], &NoteDesign::default(), false).unwrap();
+            PreviewImages::new(skin, true).unwrap()
+        };
+        let ctx = Context::default();
+
+        assert!(sender.send(PreviewUpdate::Snapshot(images())).is_ok());
+        preview.update(&ctx, None).unwrap();
+        assert!(preview.scene.is_some());
+        assert!(!preview.suspend());
+
+        assert!(sender.send(PreviewUpdate::Ready(images(), Some(1024))).is_ok());
+        preview.update(&ctx, None).unwrap();
+        assert!(times.try_recv().is_ok());
+        assert!(preview.suspend());
+        let original_start = preview.started.unwrap();
+        preview.suspended_at = Some(Instant::now() - Duration::from_secs(10));
+        preview.update(&ctx, None).unwrap();
+        assert!(preview.started.unwrap() >= original_start + Duration::from_secs(10));
+
+        preview.state = PreviewState::Ready { worker_bytes: 64 * 1024 * 1024 + 1 };
+        assert!(!preview.suspend());
+        assert!(sender.send(PreviewUpdate::Failed("frame decode failed".into())).is_ok());
+        assert_eq!(preview.update(&ctx, None).unwrap_err(), "frame decode failed");
+        assert!(preview.failed());
+        assert!(preview.into_scene().is_some());
+    }
 
     #[test]
     fn manual_hits_keep_combo_until_a_miss_then_start_again() {
