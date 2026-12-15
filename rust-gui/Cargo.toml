@@ -30,6 +30,10 @@ eframe = { version = "=0.31.1", default-features = false, features = ["wgpu", "d
 wgpu = { version = "=24.0.5", default-features = false, features = ["dx12"] }
 winreg = { version = "=0.55.0", default-features = false }
 
+[patch.crates-io]
+# Keep Wayland input methods alive when a mouse or touch device disconnects.
+winit = { path = "vendor/winit-0.30.13" }
+
 [profile.release]
 opt-level = "s"
 lto = "thin"

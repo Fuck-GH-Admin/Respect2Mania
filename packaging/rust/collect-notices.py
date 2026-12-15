@@ -15,10 +15,10 @@ def main():
     packages = sorted(metadata["packages"], key=lambda package: (package["name"], package["version"]))
     with (destination / "cargo-dependencies.txt").open("w", encoding="utf-8") as index:
         for package in packages:
-            if package["id"] not in selected or package["source"] is None:
+            upstream = package["repository"] or package["homepage"] or package["source"]
+            if package["id"] not in selected or upstream is None:
                 continue
             name = f'{package["name"]}-{package["version"]}'
-            upstream = package["repository"] or package["homepage"] or package["source"]
             print(name, package["license"] or "see license file", upstream, file=index)
             root = Path(package["manifest_path"]).parent
             notices = {file for file in root.iterdir() if file.is_file() and file.name.casefold().startswith(prefixes)}

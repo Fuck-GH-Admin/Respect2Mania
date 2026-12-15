@@ -10,7 +10,7 @@
 | LOCAL-04 | SerializedFile、TypeTree/TPK、PPtr 与纹理 | 原版音符、特效、字体和实际 TPK v2 已验证。68 张真实紧密网格 Sprite 对照见文末。本机抽查的 Windows 游戏资源未发现 ASTC，ASTC 有合成样本测试 |
 | LOCAL-05 | 视频和音频 | Linux 已验证实际 BGA、失败视频和原版 Ogg 的预览及示范谱联动。Windows 已验证 BGA、失败视频解码和原版 Ogg 导出。双平台 miniaudio null 回调通过。物理设备延迟待验收 |
 | LOCAL-06 | OSK 与客户端兼容 | 本机 425 套游戏组件逐套通过 1K–10K 导出和归档校验。Linux 隔离客户端已实测下落和上滚。Windows 客户端结果及超大归档的复测范围见文末 |
-| LOCAL-07 | GUI 和性能 | Linux 和 Windows 完整工作台已实测启动及预览。原版演出的开场、失败、通关与结算已有本机记录。Linux X11 已验证用户中文字体和 Fcitx5 拼音输入。Wayland、Windows 输入法和其他硬件后端继续验收 |
+| LOCAL-07 | GUI 和性能 | Linux 和 Windows 完整工作台已实测启动及预览。原版演出的开场、失败、通关与结算已有本机记录。Linux 已在 X11 和 Sway Wayland 验证用户中文字体、Fcitx5 拼音和中文文件名导出。其他 Wayland 合成器、Windows 输入法和其他硬件后端继续验收 |
 | LOCAL-08 | 发行候选 | Ubuntu 24.04 AppImage 与 Windows x64 EXE 均在 10,000,000 字节以内，已离线启动并导出真实皮肤。正式发行需完成客户端验收 |
 
 不得用上述表格中的“待测”作为停止实现其他独立模块的理由。记录每次实际测试的版本、命令、平台、结果和证据链接，敏感路径按需脱敏。
@@ -481,3 +481,5 @@ Ubuntu 24.04 环境生成的 AppImage 实测为 6,056,440 字节。最初在本�
 
 - 在隔离的 X11 会话中隐藏常用系统字体目录，只通过 Fontconfig 提供安装于用户目录的中文字体。旧候选虽然能通过 `fc-match` 找到字体，工作台仍显示英文和方框。修正后保留简体中文界面。在同一隔离会话中用 Fcitx5 拼音输入 `zhongwen` 并提交候选，工作台搜索框显示「中文」，复制回来的 UTF-8 字节也一致。截图和记录位于 `test-results/rust-cjk-fontconfig/`。 [Fontconfig 字体与语言匹配](https://www.freedesktop.org/software/fontconfig/fontconfig-user.html)
 - 将「中文皮肤」粘贴到皮肤名称并从工作台导出。生成的 `中文皮肤.osk` 含同名 `skin.ini` 配置，5 个文件通过 CRC。截图分别记录了拼音候选、提交后的搜索框和中文保存窗口。
+- 提交 `0b82c60` 的 AppImage 在隔离 X11 会话重复通过以上输入和导出。该版 AppImage 为 6,355,448 字节，Windows EXE 为 5,594,112 字节，执行清单为 `asInvoker`。校验值与双平台自检记录一致。 [双平台候选工作流](https://github.com/Fuck-GH-Admin/Respect2Mania/actions/runs/49499503641)
+- 在没有 XWayland 的隔离 Sway 1.11 会话中，用 Fcitx5 5.1.19 提交「中文」后连接虚拟鼠标，点击皮肤名称，再断开鼠标。旧候选此时销毁了输入法连接，将下一次拼音输入当作普通字母。回移 Winit 的修复后，鼠标断开后仍能在皮肤名称中提交「测试」。工作台导出的 `测试.osk` 保留同名 `skin.ini` 和 4K、5K、6K、8K 配置，5 个条目通过 CRC。两次运行的协议日志、截图和样包位于 `test-results/rust-wayland-ime/`。 [Winit 上游修复](https://github.com/rust-windowing/winit/commit/f0a83481c233c714d061356305f89bace0106f39)
