@@ -37,9 +37,13 @@ fn four_key_slots_centre_both_states_without_changing_the_hit_position() {
         KeyPair { idle: Some(art.clone()), down: Some(art), beam: None }
     }).collect());
     let mut skin = custom_skin(&[4], &Default::default(), false).unwrap();
+    assert!(skin.rows[0].1.contains(&("JudgementLine".into(), "1".into())));
     apply_gear(&mut skin, &gear, false, true).unwrap();
     assert!(skin.rows[0].1.contains(&("ColumnWidth".into(), "54,54,54,54".into())));
     assert!(skin.rows[0].1.contains(&("HitPosition".into(), "335".into())));
+    assert!(skin.rows[0].1.contains(&("JudgementLine".into(), "0".into())));
+    assert!(skin.rows[0].1.contains(&("StageHint".into(), "mania-stage-hint".into())));
+    assert!(skin.images["mania-stage-hint.png"].pixels().all(|pixel| pixel[3] == 0));
     for index in 0..4 {
         for state in ["", "d"] {
             let cap = &skin.images[&format!("gear-4k-key{index}{state}.png")];
@@ -75,9 +79,11 @@ fn gear_archive_preserves_custom_colour_and_source_modes(){
     assert!(row.contains(&("HitPosition".into(),"335".into())));
     assert!(skin.images.contains_key("gear-8k-key7.png"));
     assert!(skin.images.contains_key("mania-stage-hint@2x.png"));
+    assert!(skin.images["mania-stage-hint@2x.png"].pixels().any(|pixel| pixel[1] == 255 && pixel[3] == 255));
     assert!(skin.images.contains_key("scorebar-colour.png"));
     let mut zip=zip::ZipArchive::new(Cursor::new(archive_bytes(&skin,"Gear test","Test").unwrap())).unwrap();
     let mut ini=String::new();zip.by_name("skin.ini").unwrap().read_to_string(&mut ini).unwrap();
     assert!(ini.contains("StageLight: mania-stage-light-8k"));assert!(ini.contains("KeyImage0D: gear-1k-key0"));
+    assert_eq!(ini.matches("JudgementLine: 0").count(), 3);
     assert_eq!(ini.matches("UpsideDown: 1").count(),3);
 }

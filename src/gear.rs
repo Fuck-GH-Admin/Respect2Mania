@@ -274,6 +274,10 @@ pub fn apply_gear_with_layout(skin:&mut Skin,gear:&Gear,lr:bool,stage_lights:boo
     let hint=if let Some(image)=&gear.line{
         if let Some(line)=compact_hit_line(image)?{put_hd(skin,"mania-stage-hint",line)?;true}else{false}
     }else{false};
+    if !hint {
+        // Preserve Gear without a separate line sprite without drawing a client fallback.
+        put_hd(skin, "mania-stage-hint", RgbaImage::new(2, 2))?;
+    }
     if let Some(health)=&gear.health{add_health(skin,health)?;}
     let transparent=Arc::new(RgbaImage::new(16,16));
     let colour=gear.colour.map(|v|(f64::from(v)*0.48).round_ties_even()as u8);
@@ -284,7 +288,8 @@ pub fn apply_gear_with_layout(skin:&mut Skin,gear:&Gear,lr:bool,stage_lights:boo
         let total=widths.iter().sum::<u32>();
         set(row,"ColourColumnLine","255,255,255,70");
         set(row,"HitPosition",FIXED_HIT_POSITION);
-        if hint{set(row,"StageHint","mania-stage-hint");}
+        set(row,"StageHint","mania-stage-hint");
+        set(row,"JudgementLine",0);
         let band=key_band(gear,mode,lr,hint,source_scale)?;
         let cap_height=lanes.iter().flat_map(|(_,_,pair)|[pair.idle.as_ref(),pair.down.as_ref()]).flatten().filter(|a|bbox(&a.image).is_some()).map(|a|a.image.height()).max().unwrap_or(0);
         let mut missing=0;let mut offset=0u32;
